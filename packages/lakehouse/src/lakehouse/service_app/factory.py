@@ -5,6 +5,7 @@
 
 import logging
 import os
+from collections import defaultdict
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Final, override
@@ -12,6 +13,7 @@ from typing import Final, override
 from fastapi import APIRouter, FastAPI
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import HTMLResponse
+from fastapi.routing import APIRoute, iter_route_contexts
 from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
@@ -119,6 +121,24 @@ async def _probes_beside(app: FastAPI, ready_check: ReadyCheck, port: int | None
         yield
 
 
+def _operation_name(route: APIRoute) -> str:
+    """The operation's name, from its route function's: `create_table_tag` is `CreateTableTag`, as the spec spells its own.
+
+    A generated client names its methods by it, so renaming a route function renames a method of every client.
+    """
+    return "".join(word.capitalize() for word in route.name.split("_"))
+
+
+def _require_one_operation_a_name(app: FastAPI) -> None:
+    """Refuse an app two of whose operations share a name; FastAPI only warns, and a generated client keeps one of them."""
+    doors: defaultdict[str, list[str]] = defaultdict(list)
+    for route in iter_route_contexts(app.routes):
+        if isinstance(route.original_route, APIRoute) and route.include_in_schema:
+            doors[route.unique_id] += [f"{method} {route.path_format}" for method in sorted(route.methods or ())]
+    if shared := [f"{name}: {', '.join(at)}" for name, at in doors.items() if len(at) > 1]:
+        raise ValueError(f"operations sharing a name, so rename a route function: {'; '.join(shared)}")
+
+
 def _mount_docs(app: FastAPI) -> None:
     """Serve `/docs` and `/redoc`, each fetching the schema beside itself."""
 
@@ -152,7 +172,7 @@ def build_service_app(
     outer_middleware: Sequence[Middleware] = (),
     entry_middleware: Sequence[Middleware] = (),
 ) -> FastAPI:
-    """Build one lakehouse service's app, with the probes at its root.
+    """Build one lakehouse service's app, with the probes at its root; `ValueError` when two operations share a name.
 
     A request passes these layers, outermost first:
 
@@ -198,6 +218,7 @@ def build_service_app(
         redoc_url=None,
         openapi_url="/openapi.json" if docs_enabled else None,
         servers=[{"url": _SERVED_BESIDE_THE_SCHEMA}],
+        generate_unique_id_function=_operation_name,
     )
     app.entry_middleware = tuple(entry_middleware)
     if docs_enabled:
@@ -216,6 +237,7 @@ def build_service_app(
     for router in routers:
         app.include_router(router)
     app.include_router(make_probes_router(ready_check, live_check))
+    _require_one_operation_a_name(app)
     return app
 
 

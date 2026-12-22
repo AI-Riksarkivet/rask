@@ -148,7 +148,7 @@ def _why_not_asked(body: DecisionCheck) -> str | None:
 
 
 @management_router.post("/check")
-async def decide_check(
+async def check_decision(
     *, caller: SignedInCaller, client: WiredFgaClient, settings: SettingsDep, resolver: ResolverDep, body: DecisionCheck
 ) -> DecisionCheckResult:
     """Answer whether a user holds a permission on each of the objects and tables named.
@@ -196,7 +196,7 @@ async def decide_check(
 
 
 @management_router.post("/list-users", dependencies=[Depends(require_can_expand_members)])
-async def decide_list_users(*, client: WiredFgaClient, settings: SettingsDep, token: CurrentToken, body: DecisionListUsers) -> DecisionListUsersResult:
+async def list_decision_users(*, client: WiredFgaClient, settings: SettingsDep, token: CurrentToken, body: DecisionListUsers) -> DecisionListUsersResult:
     """List the people in a role or a project.
 
     Requires `can_expand_members` on the estate. The object is `role:<id>` with the relation `assignee`, or `project:<id>`

@@ -110,8 +110,8 @@ func transport() *http.Transport {
 
 // ReadProject is the read door's record of project id, or ErrNotFound where the operator may read none.
 func (c *Client) ReadProject(ctx context.Context, id string) (*doors.ProjectResponse, error) {
-	read, err := c.api.GetProjectManagementV1ProjectsProjectIdGetWithResponse(ctx, id,
-		&doors.GetProjectManagementV1ProjectsProjectIdGetParams{})
+	read, err := c.api.GetProjectWithResponse(ctx, id,
+		&doors.GetProjectParams{})
 	if err != nil {
 		return nil, fmt.Errorf("reading project %q: %w", id, err)
 	}
@@ -129,8 +129,8 @@ func (c *Client) ReadProject(ctx context.Context, id string) (*doors.ProjectResp
 func (c *Client) CreateProject(ctx context.Context, id string, adopt bool) error {
 	managed := doors.CreateProjectRequestManagedByGit
 
-	created, err := c.api.CreateProjectManagementV1ProjectsPostWithResponse(ctx,
-		&doors.CreateProjectManagementV1ProjectsPostParams{},
+	created, err := c.api.CreateProjectWithResponse(ctx,
+		&doors.CreateProjectParams{},
 		doors.CreateProjectRequest{Id: id, ManagedBy: &managed, Adopt: &adopt})
 	if err != nil {
 		return fmt.Errorf("declaring project %q: %w", id, err)
@@ -142,8 +142,8 @@ func (c *Client) CreateProject(ctx context.Context, id string, adopt bool) error
 
 // SetProtection sets or clears project id's deletion protection.
 func (c *Client) SetProtection(ctx context.Context, id string, protected bool) error {
-	set, err := c.api.SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse(ctx, id,
-		&doors.SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams{},
+	set, err := c.api.SetProjectProtectionWithResponse(ctx, id,
+		&doors.SetProjectProtectionParams{},
 		doors.SetProtectionRequest{Protected: protected})
 	if err != nil {
 		return fmt.Errorf("setting the protection of project %q: %w", id, err)
@@ -155,8 +155,8 @@ func (c *Client) SetProtection(ctx context.Context, id string, protected bool) e
 
 // Members are project id's direct grants of rung.
 func (c *Client) Members(ctx context.Context, id string, rung doors.Rung) ([]Member, error) {
-	listed, err := c.api.ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse(ctx, id,
-		&doors.ListMembersManagementV1ProjectsProjectIdMembersGetParams{})
+	listed, err := c.api.ListMembersWithResponse(ctx, id,
+		&doors.ListMembersParams{})
 	if err != nil {
 		return nil, fmt.Errorf("reading the members of project %q: %w", id, err)
 	}
@@ -173,8 +173,8 @@ func (c *Client) Members(ctx context.Context, id string, rung doors.Rung) ([]Mem
 // does not. The members door answers that identity for any well-formed project id, standing or not, and refuses every
 // caller without a rung on the project. Check it before reading ErrNotFound as an absence.
 func (c *Client) Authorized(ctx context.Context, project string) error {
-	listed, err := c.api.ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse(ctx, project,
-		&doors.ListMembersManagementV1ProjectsProjectIdMembersGetParams{})
+	listed, err := c.api.ListMembersWithResponse(ctx, project,
+		&doors.ListMembersParams{})
 	if err != nil {
 		return fmt.Errorf("proving the operator's role at the members of project %q: %w", project, err)
 	}
@@ -194,8 +194,8 @@ func (c *Client) Authorized(ctx context.Context, project string) error {
 
 // GrantMember grants principal (dex~alice, or role:<id>#assignee) rung on project id, as git's grant.
 func (c *Client) GrantMember(ctx context.Context, id, principal string, rung doors.Rung) error {
-	granted, err := c.api.GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse(ctx, id,
-		&doors.GrantMemberManagementV1ProjectsProjectIdMembersPutParams{},
+	granted, err := c.api.GrantMemberWithResponse(ctx, id,
+		&doors.GrantMemberParams{},
 		doors.GrantRequest{User: principal, Relation: rung})
 	if err != nil {
 		return fmt.Errorf("granting %q %s on project %q: %w", principal, rung, id, err)
@@ -208,8 +208,8 @@ func (c *Client) GrantMember(ctx context.Context, id, principal string, rung doo
 // RevokeMember takes back the grant of rung git made to user, the subject as Members answers it. The catalog leaves a
 // grant made at a door, and refuses an administrator's whose removal would leave the project with none.
 func (c *Client) RevokeMember(ctx context.Context, id, user string, rung doors.Rung) error {
-	revoked, err := c.api.RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse(ctx, id,
-		&doors.RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams{},
+	revoked, err := c.api.RevokeMemberWithResponse(ctx, id,
+		&doors.RevokeMemberParams{},
 		doors.GrantRequest{User: user, Relation: rung})
 	if err != nil {
 		return fmt.Errorf("revoking %q %s on project %q: %w", user, rung, id, err)
@@ -221,8 +221,8 @@ func (c *Client) RevokeMember(ctx context.Context, id, user string, rung doors.R
 
 // ReleaseProject hands project id back to its doors, clearing git's mark; its data and grants stay.
 func (c *Client) ReleaseProject(ctx context.Context, id string) error {
-	released, err := c.api.ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse(ctx, id,
-		&doors.ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams{})
+	released, err := c.api.ReleaseProjectWithResponse(ctx, id,
+		&doors.ReleaseProjectParams{})
 	if err != nil {
 		return fmt.Errorf("releasing project %q: %w", id, err)
 	}
@@ -233,8 +233,8 @@ func (c *Client) ReleaseProject(ctx context.Context, id string) error {
 
 // DeleteProject deletes project id without force, so a protected or non-empty project is refused and stays.
 func (c *Client) DeleteProject(ctx context.Context, id string) error {
-	deleted, err := c.api.DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse(ctx, id,
-		&doors.DeleteProjectManagementV1ProjectsProjectIdDeleteParams{})
+	deleted, err := c.api.DeleteProjectWithResponse(ctx, id,
+		&doors.DeleteProjectParams{})
 	if err != nil {
 		return fmt.Errorf("deleting project %q: %w", id, err)
 	}

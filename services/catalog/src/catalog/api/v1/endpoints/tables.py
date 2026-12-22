@@ -1180,7 +1180,7 @@ async def get_table_protection(
 
 
 @management_router.get("/{id}/tasks", response_model_exclude_none=True)
-async def table_tasks(
+async def get_table_tasks(
     *,
     id: str,
     resolver: ResolverDep,

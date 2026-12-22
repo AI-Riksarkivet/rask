@@ -1,24 +1,30 @@
 """One corpus of requests, and the audit trail it must leave for a query to answer who did what to which table."""
 
+import json
 import logging
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator, FormatChecker
 from lance import blob_array, blob_field
 from pydantic import BaseModel, SecretStr
 
 from catalog.api.dependencies import get_vendor
 from catalog.core.vending import Tier, VendedSession
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.governed.audit import AUDIT_FORMAT, AUDIT_LOGGER, AuditAction, AuditOutcome
+from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.credential import S3KeyPair
 from tests.traces import trace_named, traceparent_named
 
+
+#: The record's schema as a store or a reader takes it.
+_PUBLISHED = Path(__file__).resolve().parents[3] / "docs" / "audit-records.schema.json"
 
 _PAYLOAD = b"hello-world"
 _ROWS = encode_arrow_stream(
@@ -301,12 +307,18 @@ def test_every_door_leaves_a_record_in_the_vocabulary_and_every_read_names_what_
         answer = catalog.client.request(door.method, door.path, headers=headers, **{k: v for k, v in door.keywords.items() if k != "headers"})
         assert answer.status_code == door.status, f"{door.request_id}: {answer.status_code} {answer.text}"
 
-    outside = [
-        r
-        for r in _trail(caplog)
-        if r.get("audit.format") != AUDIT_FORMAT or r.get("audit.action") not in set(AuditAction) or r.get("audit.outcome") not in set(AuditOutcome)
-    ]
-    assert outside == [], "records outside the format or the closed vocabularies"
+    published = json.loads(_PUBLISHED.read_text(encoding="utf-8"))
+    record_schemas = {
+        definition["properties"]["audit.action"]["const"]: Draft202012Validator({"$defs": published["$defs"], **definition}, format_checker=FormatChecker())
+        for definition in published["$defs"].values()
+        if "properties" in definition
+    }
+    assert record_schemas.keys() == set(AuditAction)
+    outside = [(r["audit.action"], error.message) for r in _trail(caplog) for error in record_schemas[r["audit.action"]].iter_errors(r)]
+    assert outside == [], "records outside the published schema"
+    ids = [UUID(r["audit.id"]) for r in _trail(caplog)]
+    assert {one.version for one in ids} == {7}
+    assert len(set(ids)) == len(ids), "records sharing an id"
     assert [r for r in _trail(caplog) if not r["audit.subject"]] == [], "records naming no subject"
     by_request = {door.request_id: [r for r in _trail(caplog) if r["audit.trace_id"] == trace_named(door.request_id)] for door in _CORPUS}
     unauthenticated = [rid for rid, records in by_request.items() if not any(r["audit.action"] == AuditAction.AUTHN for r in records)]

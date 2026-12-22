@@ -95,6 +95,9 @@ RUN --network=none --mount=type=bind,source=.docker/pool-gate.py,target=/tmp/poo
 # no other failure.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + || true
 
+# The catalog answers it at /management/v1/me.
+ENV RASK_IMAGE_VERSION="${VERSION}"
+
 # A number, because the kubelet refuses a pod with `runAsNonRoot` whose image names its user (CreateContainerConfigError).
 USER 10001
 EXPOSE 2333

@@ -47,8 +47,8 @@ func (d DeclaredRole) Assignees() []string {
 func (c *Client) DeclareRole(ctx context.Context, wanted Role) (DeclaredRole, error) {
 	managed := doors.RoleCreateRequestManagedByGit
 
-	created, err := c.api.CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse(ctx, wanted.Project,
-		&doors.CreateRoleManagementV1ProjectsProjectIdRolesPostParams{},
+	created, err := c.api.CreateRoleWithResponse(ctx, wanted.Project,
+		&doors.CreateRoleParams{},
 		doors.RoleCreateRequest{Name: wanted.Name, Description: wanted.Description, ManagedBy: &managed, Adopt: &wanted.Adopt})
 	if err != nil {
 		return DeclaredRole{}, fmt.Errorf("declaring role %q of project %q: %w", wanted.Name, wanted.Project, err)
@@ -68,8 +68,8 @@ func (c *Client) DeclareRole(ctx context.Context, wanted Role) (DeclaredRole, er
 
 // ReadRole is the read door's record of role id of project, or ErrNotFound where none stands that git declares.
 func (c *Client) ReadRole(ctx context.Context, project string, id openapi_types.UUID) (*doors.Role, error) {
-	read, err := c.api.GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse(ctx, project, id,
-		&doors.GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams{})
+	read, err := c.api.GetRoleWithResponse(ctx, project, id,
+		&doors.GetRoleParams{})
 	if err != nil {
 		return nil, fmt.Errorf("reading role %s of project %q: %w", id, project, err)
 	}
@@ -84,8 +84,8 @@ func (c *Client) ReadRole(ctx context.Context, project string, id openapi_types.
 
 // AssignRole puts principal (dex~alice) in role id of project.
 func (c *Client) AssignRole(ctx context.Context, project string, id openapi_types.UUID, principal string) error {
-	assigned, err := c.api.AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse(ctx, project, id,
-		&doors.AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams{},
+	assigned, err := c.api.AssignRoleWithResponse(ctx, project, id,
+		&doors.AssignRoleParams{},
 		doors.AssigneeRequest{User: principal})
 	if err != nil {
 		return fmt.Errorf("putting %q in role %s of project %q: %w", principal, id, project, err)
@@ -98,8 +98,8 @@ func (c *Client) AssignRole(ctx context.Context, project string, id openapi_type
 // UnassignRole takes assignee, as the catalog stores it, out of role id of project. The catalog refuses a removal that
 // would leave the project with no administrator.
 func (c *Client) UnassignRole(ctx context.Context, project string, id openapi_types.UUID, assignee string) error {
-	unassigned, err := c.api.UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse(ctx, project, id,
-		&doors.UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams{},
+	unassigned, err := c.api.UnassignRoleWithResponse(ctx, project, id,
+		&doors.UnassignRoleParams{},
 		doors.AssigneeRequest{User: assignee})
 	if err != nil {
 		return fmt.Errorf("taking %q out of role %s of project %q: %w", assignee, id, project, err)
@@ -112,8 +112,8 @@ func (c *Client) UnassignRole(ctx context.Context, project string, id openapi_ty
 // ReleaseRole hands role id of project back to its project's role doors, clearing git's mark; its assignees and every
 // grant made to it stay.
 func (c *Client) ReleaseRole(ctx context.Context, project string, id openapi_types.UUID) error {
-	released, err := c.api.ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse(ctx, project, id,
-		&doors.ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams{})
+	released, err := c.api.ReleaseRoleWithResponse(ctx, project, id,
+		&doors.ReleaseRoleParams{})
 	if err != nil {
 		return fmt.Errorf("releasing role %s of project %q: %w", id, project, err)
 	}
@@ -125,8 +125,8 @@ func (c *Client) ReleaseRole(ctx context.Context, project string, id openapi_typ
 // DeleteRole ends role id of project as the role door does: every grant naming it and made on it is revoked. The catalog
 // refuses an end that would leave the project with no administrator.
 func (c *Client) DeleteRole(ctx context.Context, project string, id openapi_types.UUID) error {
-	deleted, err := c.api.DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse(ctx, project, id,
-		&doors.DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams{})
+	deleted, err := c.api.DeleteRoleWithResponse(ctx, project, id,
+		&doors.DeleteRoleParams{})
 	if err != nil {
 		return fmt.Errorf("deleting role %s of project %q: %w", id, project, err)
 	}

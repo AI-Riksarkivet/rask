@@ -61,16 +61,16 @@ func (c *Client) access(ctx context.Context, a Access, revoking bool) (Outcome, 
 	raw := c.api.ClientInterface
 	byKind := map[string][2]accessDoor{
 		KindProject: {
-			door(raw.GrantProjectAccessManagementV1ProjectsIdAccessGrantPost),
-			door(raw.RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost),
+			door(raw.GrantProjectAccess),
+			door(raw.RevokeProjectAccess),
 		},
 		KindWarehouse: {
-			door(raw.GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost),
-			door(raw.RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost),
+			door(raw.GrantWarehouseAccess),
+			door(raw.RevokeWarehouseAccess),
 		},
 		KindNamespace: {
-			door(raw.GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost),
-			door(raw.RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost),
+			door(raw.GrantNamespaceAccess),
+			door(raw.RevokeNamespaceAccess),
 		},
 	}
 
@@ -132,9 +132,9 @@ func read[P any](send generatedRead[P]) declaredDoor {
 func (c *Client) DeclaredGrants(ctx context.Context, kind, id string) ([]doors.DeclaredGrant, error) {
 	raw := c.api.ClientInterface
 	byKind := map[string]declaredDoor{
-		KindProject:   read(raw.ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet),
-		KindWarehouse: read(raw.WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet),
-		KindNamespace: read(raw.NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet),
+		KindProject:   read(raw.ListProjectDeclaredGrants),
+		KindWarehouse: read(raw.ListWarehouseDeclaredGrants),
+		KindNamespace: read(raw.ListNamespaceDeclaredGrants),
 	}
 
 	send, ok := byKind[kind]

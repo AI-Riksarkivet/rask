@@ -7,6 +7,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -24,6 +25,7 @@ from lakehouse.governed.principal import Principal
 from lakehouse.problems.ns_errors import DatabaseUnansweredError
 from tests.callers import person
 from tests.catalog_settings import catalog_settings, governed_settings
+from tests.governed_catalog import governed_catalog_app
 
 
 def _settings(*, fga_enabled: bool = False) -> Settings:
@@ -133,6 +135,29 @@ def test_the_caller_is_told_their_standing_and_their_projects(
     me = answered.json()
     assert (me["estate_admin"], me["can_create_project"]) == (estate_admin, can_create_project), me
     assert [(project["project"], project["role"]) for project in me["projects"]] == projects, me
+
+
+@pytest.mark.parametrize(
+    ("env", "catalog_version", "read_only"),
+    [
+        pytest.param({"RASK_IMAGE_VERSION": "0.4.0", "LANCE_MAINTENANCE_READ_ONLY": "true"}, "0.4.0", True, id="a-released-image-in-a-window"),
+        pytest.param({"RASK_IMAGE_VERSION": ""}, None, False, id="an-image-built-without-a-version"),
+    ],
+)
+def test_the_caller_is_told_the_catalogs_version_and_whether_it_takes_writes(  # noqa: PLR0913 — the fixtures of a governed catalog
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    catalog_version: str | None,
+    read_only: bool,
+) -> None:
+    with governed_catalog_app(openfga_store, dex_issuer, tmp_path, monkeypatch, **env) as catalog:
+        answered = catalog.client.get("/management/v1/me", headers=catalog.bearer("carol"))
+
+    me = answered.json()
+    assert (answered.status_code, me.get("catalog_version"), me.get("read_only")) == (200, catalog_version, read_only), me
 
 
 def test_estate_check_outage_degrades_to_false(monkeypatch: pytest.MonkeyPatch) -> None:

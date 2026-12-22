@@ -529,7 +529,7 @@ async def require_warehouse_declared_read(id: str, *, request: Request, context:
 
 
 @project_router.get(f"/{{id}}/{DECLARED_GRANTS_SUFFIX}", dependencies=[Depends(require_project_declared_read)])
-async def project_declared_grants(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> DeclaredGrantList:
+async def list_project_declared_grants(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> DeclaredGrantList:
     """List the grants on the project that git declares.
 
     Requires `can_read_assignments` on the project, or `can_declare_grants` on the estate, which the identity that applies
@@ -541,7 +541,7 @@ async def project_declared_grants(*, id: str, context: AuthzContextDep, database
 
 
 @warehouse_router.get(f"/{{id}}/{DECLARED_GRANTS_SUFFIX}", dependencies=[Depends(require_warehouse_declared_read)])
-async def warehouse_declared_grants(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> DeclaredGrantList:
+async def list_warehouse_declared_grants(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> DeclaredGrantList:
     """List the grants on the warehouse that git declares.
 
     Requires `can_read_assignments` on the warehouse, or `can_declare_grants` on the estate, which the identity that
@@ -553,7 +553,7 @@ async def warehouse_declared_grants(*, id: str, context: AuthzContextDep, databa
 
 
 @namespace_router.get(f"/{{id}}/{DECLARED_GRANTS_SUFFIX}")
-async def namespace_declared_grants(*, id: str, context: AuthzContextDep, resolver: ResolverDep, database: DatabaseDep) -> DeclaredGrantList:
+async def list_namespace_declared_grants(*, id: str, context: AuthzContextDep, resolver: ResolverDep, database: DatabaseDep) -> DeclaredGrantList:
     """List the grants on the namespace that git declares.
 
     Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
@@ -689,7 +689,7 @@ def _pair(relation: str, obj: str) -> str:
 
 
 @table_router.post("/{id}/access/my-permissions")
-async def my_table_permissions(
+async def list_my_table_permissions(
     *,
     id: str,
     context: AuthzContextDep,
@@ -704,7 +704,7 @@ async def my_table_permissions(
 
 
 @namespace_router.post("/{id}/access/my-permissions")
-async def my_namespace_permissions(
+async def list_my_namespace_permissions(
     *,
     id: str,
     context: AuthzContextDep,
@@ -719,7 +719,7 @@ async def my_namespace_permissions(
 
 
 @warehouse_router.post("/{id}/access/my-permissions")
-async def my_warehouse_permissions(
+async def list_my_warehouse_permissions(
     *,
     id: str,
     context: AuthzContextDep,
@@ -735,7 +735,7 @@ async def my_warehouse_permissions(
 
 
 @project_router.post("/{id}/access/my-permissions")
-async def my_project_permissions(
+async def list_my_project_permissions(
     *,
     id: str,
     context: AuthzContextDep,
@@ -1270,7 +1270,7 @@ async def revoke_classification_access(
 
 
 @classification_router.post("/{id}/access/my-permissions")
-async def my_classification_permissions(
+async def list_my_classification_permissions(
     *,
     id: str,
     context: AuthzContextDep,
@@ -1310,7 +1310,7 @@ async def _asked_object(resolver: Resolver, item: SelfViewItem) -> str | None:
 
 
 @self_view_router.post("/my-permissions")
-async def my_permissions_on_many(*, context: AuthzContextDep, resolver: ResolverDep, body: MyPermissionsBatchRequest) -> MyPermissionsBatchResponse:
+async def list_my_permissions(*, context: AuthzContextDep, resolver: ResolverDep, body: MyPermissionsBatchRequest) -> MyPermissionsBatchResponse:
     """Tell the caller which `can_*` actions it holds on each of many objects.
 
     An item names a table or namespace by its name, or a warehouse, project or classification label by its id, and the

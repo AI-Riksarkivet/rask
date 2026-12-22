@@ -9960,11 +9960,22 @@
         "type": "object"
       },
       "MeResponse": {
-        "description": "Who the caller is, and what it may do across the estate.",
+        "description": "Who the caller is, what it may do across the estate, and the catalog that answers it.",
         "properties": {
           "can_create_project": {
             "title": "Can Create Project",
             "type": "boolean"
+          },
+          "catalog_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Version"
           },
           "email": {
             "anyOf": [
@@ -9999,6 +10010,10 @@
             "title": "Projects",
             "type": "array"
           },
+          "read_only": {
+            "title": "Read Only",
+            "type": "boolean"
+          },
           "sub": {
             "title": "Sub",
             "type": "string"
@@ -10017,7 +10032,9 @@
           "email",
           "estate_admin",
           "can_create_project",
-          "projects"
+          "projects",
+          "catalog_version",
+          "read_only"
         ],
         "title": "MeResponse",
         "type": "object"
@@ -14677,7 +14694,7 @@
   "paths": {
     "/livez": {
       "get": {
-        "operationId": "livez_livez_get",
+        "operationId": "Livez",
         "responses": {
           "200": {
             "content": {
@@ -14719,7 +14736,7 @@
     "/management/v1/access/check": {
       "post": {
         "description": "Check whether a subject holds a relation on an object of any type.\n\nRequires `can_administer_authz` on the estate. A table or namespace may be given by its name or its uuid, and `checked`\nanswers which object was asked about. A userset such as `role:<id>#assignee` is checked as a member who holds nothing\nelse. `context` gives the values a condition reads: set `current_time` to ask about another moment than now.\n\nRefused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by\nits name does not exist.",
-        "operationId": "check_access_management_v1_access_check_post",
+        "operationId": "CheckAccess",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -14814,7 +14831,7 @@
     "/management/v1/access/expand": {
       "post": {
         "description": "Explain which grants give a relation on an object, as a tree.\n\nRequires `can_administer_authz` on the estate. The tree keeps the model's `union`, `intersection` and `difference`\nsteps, and follows grants through parent objects up to `depth` steps. `tree` is `null` when nobody can hold the relation.\nA table or namespace may be given by its name or its uuid.\n\nRefused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by\nits name does not exist.",
-        "operationId": "expand_access_management_v1_access_expand_post",
+        "operationId": "ExpandAccess",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -14909,7 +14926,7 @@
     "/management/v1/access/list-objects": {
       "post": {
         "description": "List the objects of a type on which a subject holds a relation, directly or through another grant.\n\nRequires `can_administer_authz` on the estate. A userset such as `role:<id>#assignee` is asked about as a member who holds\nnothing else. `names` gives the current name of each table and namespace, and `truncated` is true when the answer may be\nmissing objects. Refused with 400 for a type or relation the model does not define.",
-        "operationId": "list_access_objects_management_v1_access_list_objects_post",
+        "operationId": "ListAccessObjects",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -15004,7 +15021,7 @@
     "/management/v1/access/list-users": {
       "post": {
         "description": "List the subjects that hold a relation on an object, directly or through another grant.\n\nRequires `can_administer_authz` on the estate. `user_type` and `user_relation` choose the kind of subject listed, such as\n`user`, or `role` with `assignee`. A table or namespace may be given by its name or its uuid. `truncated` is true when the\nanswer may be missing subjects.\n\nRefused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by\nits name does not exist.",
-        "operationId": "list_access_users_management_v1_access_list_users_post",
+        "operationId": "ListAccessUsers",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -15099,7 +15116,7 @@
     "/management/v1/access/model": {
       "get": {
         "description": "Return the authorization model as text, its id, and the parameters of its conditions.\n\nRequires `can_administer_authz` on the estate.",
-        "operationId": "get_access_model_management_v1_access_model_get",
+        "operationId": "GetAccessModel",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -15184,7 +15201,7 @@
     "/management/v1/access/my-permissions": {
       "post": {
         "description": "Tell the caller which `can_*` actions it holds on each of many objects.\n\nAn item names a table or namespace by its name, or a warehouse, project or classification label by its id, and the\nactions to answer: all of them when it names none. Each action is false on an object you may not see\n(`can_get_metadata`, or `member` of a project) and on a name no object has, so the answer does not tell the two apart.\n\nOne request asks about at most 1000 pairs of action and object, where the check that you may see an object counts as\none pair unless you ask for it yourself, and about at most 100 tables and namespaces. Refused with 400 (code 13) past\neither limit, and for an unknown action or a malformed name; 401 when not signed in, 406 where authorization is off,\nand 503 when a store does not answer.",
-        "operationId": "my_permissions_on_many_management_v1_access_my_permissions_post",
+        "operationId": "ListMyPermissions",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -15270,7 +15287,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "My Permissions On Many",
+        "summary": "List My Permissions",
         "tags": [
           "access"
         ]
@@ -15279,7 +15296,7 @@
     "/management/v1/access/principals/{principal}": {
       "delete": {
         "description": "Offboard a person or account: revoke every grant to it, on any object, and record the deletion.\n\nRequires `can_administer_authz` on the estate. `revoked` counts the grants this call removed. Calling it again revokes\nwhat was granted since and keeps the first deletion's record; one that finds nothing to revoke is not announced again.\n\nRefused with 400 for a malformed principal, for the caller itself, and for a principal that git or the catalog's settings\ndeclare, which must be removed there first; and with 409 (code 14) when it is the last admin of a project. That is\nchecked before anything is revoked, and again for each grant. A call that fails after that leaves some grants revoked:\ncall it again to finish.",
-        "operationId": "delete_principal_management_v1_access_principals__principal__delete",
+        "operationId": "DeletePrincipal",
         "parameters": [
           {
             "description": "The principal, as `<idp-id>~<subject>`: the identity provider's id and the subject it vouches for, such as `dex~alice`.",
@@ -15373,7 +15390,7 @@
       },
       "get": {
         "description": "Return the record of an offboarded principal.\n\nRequires `can_administer_authz` on the estate. Refused with 404 when the principal was never offboarded, and with 400\nwhen it is malformed.",
-        "operationId": "read_principal_management_v1_access_principals__principal__get",
+        "operationId": "ReadPrincipal",
         "parameters": [
           {
             "description": "The principal, as `<idp-id>~<subject>`: the identity provider's id and the subject it vouches for, such as `dex~alice`.",
@@ -15469,7 +15486,7 @@
     "/management/v1/access/simulate": {
       "post": {
         "description": "Check a relation as if the tuples in `hypothetical` were stored, without storing them.\n\nRequires `can_administer_authz` on the estate. `allowed` is the answer with those tuples and `baseline` the answer without\nthem, so the same value in both means the tuples change nothing for this check. A table or namespace may be given by its\nname or its uuid.\n\nRefused with 400 for a type or relation the model does not define and for a hypothetical tuple that could not be\nstored, and with 404 when a table or namespace given by its name does not exist.",
-        "operationId": "simulate_access_management_v1_access_simulate_post",
+        "operationId": "SimulateAccess",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -15564,7 +15581,7 @@
     "/management/v1/access/tuples": {
       "delete": {
         "description": "Delete one authorization tuple, and answer it as removed.\n\nRequires `can_administer_authz` on the estate. A tuple that is not stored is answered the same way. The body may be a\ntuple as the list answered it: its `name` and `since` are not read, and `object` decides what is revoked.\n\nRefused with 400 for a type or relation the model does not define or that no tuple can name, 404 when the table or\nnamespace named does not exist, and 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps\nfor itself.",
-        "operationId": "delete_access_tuple_management_v1_access_tuples_delete",
+        "operationId": "DeleteAccessTuple",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -15657,7 +15674,7 @@
       },
       "get": {
         "description": "List the stored authorization tuples, a page at a time.\n\nRequires `can_administer_authz` on the estate. Filter by `object`, by `user` with `object` or `object_type`, or not\nat all. Each table and namespace is answered with its current name. Refused with 400 for `user` or `object_type`\nalone and for an unknown type, and with 404 when a table or namespace given by its name does not exist.",
-        "operationId": "read_access_tuples_management_v1_access_tuples_get",
+        "operationId": "ReadAccessTuples",
         "parameters": [
           {
             "description": "Only tuples on objects of this type, such as `table`. Needs `user`.",
@@ -15830,7 +15847,7 @@
       },
       "post": {
         "description": "Write one authorization tuple, and answer it as stored.\n\nRequires `can_administer_authz` on the estate. A tuple that is already stored is accepted again. A table or namespace may\nbe given by its name and is stored by its uuid.\n\nRefused with 400 for a type or relation the model does not define, a `can_*` permission, which is derived and\ncannot be stored, a subject the relation cannot name, or a condition the relation does not take or that lacks a\nparameter. Refused with 400 too for a role of a project on anything that is not that project's, the estate included,\nbecause the project's own managers decide who is in the role, for a `project` relation that moves a role or a\nwarehouse to another project, and for a role nested in itself or in a chain of more than 10 roles. Refused with 404 when\nthe `object` does not exist, and with 400 when the `user` is a role that does not exist; with 409 when the project or\nwarehouse is being deleted; and with 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps\nfor itself, and for the estate role `operator`, which only git may name.",
-        "operationId": "write_access_tuple_management_v1_access_tuples_post",
+        "operationId": "WriteAccessTuple",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -15925,7 +15942,7 @@
     "/management/v1/classification/{id}/access/grant": {
       "post": {
         "description": "Let a user or a role's assignees apply this classification label (`apply`), or grant it on (`pass_grants`).\n\nEach label is granted on its own, so somebody trusted with `pii` need not be trusted with `restricted`. Requires\n`can_grant_<relation>`: the label's curators and the estate's admins may grant both, and a holder of `pass_grants` only\n`apply`, where it holds that itself without a time limit. Refused with 403 (code 15) for any other relation and for a\ngrant that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer, 406 where\nauthorization is off, and 503 when the authorization service does not answer. A repeat answers `changed: false`.\nAnnounced as `grant_added`.",
-        "operationId": "grant_classification_access_management_v1_classification__id__access_grant_post",
+        "operationId": "GrantClassificationAccess",
         "parameters": [
           {
             "in": "path",
@@ -16029,7 +16046,7 @@
     "/management/v1/classification/{id}/access/my-permissions": {
       "post": {
         "description": "Tell the caller which `can_*` actions it holds on the classification label.\n\nRequires `can_get_metadata`, which whoever may apply the label holds. Refused with 406 where authorization is off, and\n503 when the authorization service does not answer.",
-        "operationId": "my_classification_permissions_management_v1_classification__id__access_my_permissions_post",
+        "operationId": "ListMyClassificationPermissions",
         "parameters": [
           {
             "in": "path",
@@ -16114,7 +16131,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "My Classification Permissions",
+        "summary": "List My Classification Permissions",
         "tags": [
           "access"
         ]
@@ -16123,7 +16140,7 @@
     "/management/v1/classification/{id}/access/revoke": {
       "post": {
         "description": "Revoke `apply` or `pass_grants` on this classification label from a user or from a role's assignees.\n\nRequires `can_revoke_grant`, which the label's curators and the estate's admins hold. Refused with 406 where\nauthorization is off, and 503 when the authorization service does not answer. A revoke of a relation the subject does\nnot hold answers `changed: false`. Announced as `grant_revoked`.",
-        "operationId": "revoke_classification_access_management_v1_classification__id__access_revoke_post",
+        "operationId": "RevokeClassificationAccess",
         "parameters": [
           {
             "in": "path",
@@ -16227,7 +16244,7 @@
     "/management/v1/clone-endings": {
       "get": {
         "description": "List the endings of registered clones that were never completed, oldest first.\n\nRequires `can_reclaim_trash`. Complete each with its `finish` operation.",
-        "operationId": "list_clone_endings_management_v1_clone_endings_get",
+        "operationId": "ListCloneEndings",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -16312,7 +16329,7 @@
     "/management/v1/clone-endings/{digest}/{filing}/finish": {
       "post": {
         "description": "Release what an ended clone still holds, chiefly its tags on its source tables, then remove its ending.\n\nRequires `can_reclaim_trash`. Refused with 409 (code 19) while the request that ended the clone, or another finish,\nmay still be acting on it, and while another table or the clone itself stands at the location. A clone still standing\na day after its ending was recorded is kept: the ending is removed, nothing is released, and the answer says `kept`.\nRefused with 409 (code 14) when another finish took the ending over first, and with 404 when there is no such ending.\nAfter a 503 the ending stands and can be finished again.",
-        "operationId": "finish_clone_ending_management_v1_clone_endings__digest___filing__finish_post",
+        "operationId": "FinishCloneEnding",
         "parameters": [
           {
             "in": "path",
@@ -16417,7 +16434,7 @@
     "/management/v1/commit-events": {
       "get": {
         "description": "List the commits made since a cursor, on the tables the caller may see.\n\nAny signed-in caller may ask. An event is served to a caller holding `can_get_metadata` on every table it names. A caller\nholding `can_read_event_feed` on the estate is served every event, including those that name data outside the catalog.\nPass `cursor` back as the next `since`, also after a page without events: it moves past the events that were left out.\n`reset` is true when the events that followed `since` are no longer kept.\n\nRefused with 401 when nobody is signed in; 404 when a filter names a table or namespace that does not exist or that the\ncaller may not see; 400 when `namespace` names a warehouse; 429 with `Retry-After` when too many pages are being read at\nonce; and 503 when the events or the permissions cannot be read.",
-        "operationId": "follow_commit_events_management_v1_commit_events_get",
+        "operationId": "FollowCommitEvents",
         "parameters": [
           {
             "description": "The cursor of the last page the caller read. Omit it for the newest events; 0 reads from the oldest event still kept.",
@@ -16572,7 +16589,7 @@
     "/management/v1/decisions/check": {
       "post": {
         "description": "Answer whether a user holds a permission on each of the objects and tables named.\n\nAny signed-in caller may ask. It is answered about the objects on which it holds `can_decide_access`, or about every\nobject when it holds that on the estate. An object outside that scope is answered as not allowed, exactly as one that\ndoes not exist, and so is a table name that names no table now or lies in a deactivated warehouse. An allowed table is\nanswered with its uuid and its namespace's.\n\nAn object given by its uuid in `objects` is decided from the grants alone, so a table in the trash or in a deactivated\nwarehouse can be answered as allowed. Asked about by name in `tables`, such a table is answered as not allowed, whatever\nthe `relation`.\n\n`relation` is a `can_*` permission or `member`. Refused with 400 for any other relation, for one the named objects do not\nhave, and for a user that is no principal; with 401 when nobody is signed in, 406 when authorization is off, and 503 when\nthe permissions or a table's name cannot be read. A refused or failed call answers no part of the question.",
-        "operationId": "decide_check_management_v1_decisions_check_post",
+        "operationId": "CheckDecision",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -16658,7 +16675,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Decide Check",
+        "summary": "Check Decision",
         "tags": [
           "decisions"
         ]
@@ -16667,7 +16684,7 @@
     "/management/v1/decisions/list-users": {
       "post": {
         "description": "List the people in a role or a project.\n\nRequires `can_expand_members` on the estate. The object is `role:<id>` with the relation `assignee`, or `project:<id>`\nwith the relation `member`; anything else is refused with 400. `truncated` is true when the answer may be missing people.\nRefused with 403 without the permission, 406 when authorization is off, and 503 when the permissions cannot be read.",
-        "operationId": "decide_list_users_management_v1_decisions_list_users_post",
+        "operationId": "ListDecisionUsers",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -16753,7 +16770,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Decide List Users",
+        "summary": "List Decision Users",
         "tags": [
           "decisions"
         ]
@@ -16762,7 +16779,7 @@
     "/management/v1/erasures": {
       "get": {
         "description": "The erasure obligations, open and released, a page at a time, the earliest deadline first.\n\nEach says what is still owed, whether it is overdue, and the release it scheduled. An obligation is listed when the\ncaller holds `can_maintain` on its table, under the table's current name; one whose table is gone is not listed.\nDerived tables the caller may not see are counted, not named. A page may be short, or empty, while more obligations\nfollow: read on while the answer has a `page_token`.",
-        "operationId": "list_erasure_obligations_management_v1_erasures_get",
+        "operationId": "ListErasureObligations",
         "parameters": [
           {
             "in": "query",
@@ -16877,7 +16894,7 @@
     "/management/v1/events": {
       "get": {
         "description": "List the governance changes made anywhere in the estate since a cursor.\n\nRequires `can_observe_events` on the estate. The answer carries the cursor to pass next time, and `reset` is true when\nthe events that followed `since` are no longer kept. An event says that something changed: read the object itself for its\nstate. Refused with 403 without the permission, and with 503 when the events or the permission cannot be read.",
-        "operationId": "poll_control_events_management_v1_events_get",
+        "operationId": "PollControlEvents",
         "parameters": [
           {
             "description": "The last cursor the caller was answered. 0 answers the newest events.",
@@ -16976,7 +16993,7 @@
     "/management/v1/events-owed/refused": {
       "get": {
         "description": "List the events the message bus refused, oldest first, a page at a time.\n\nRequires `can_read_parked_events` on the estate. `next` is the `after` of the following page, and `null` on the last.\nA retried event leaves the list, and comes back if the bus refuses it again.",
-        "operationId": "list_refused_events_management_v1_events_owed_refused_get",
+        "operationId": "ListRefusedEvents",
         "parameters": [
           {
             "description": "The `next` an earlier page answered, to read the page after it.",
@@ -17093,7 +17110,7 @@
     "/management/v1/events-owed/{event_id}": {
       "delete": {
         "description": "Delete a refused event, which is then never sent.\n\nRequires `can_replay_parked_events` on the estate. Refused with 404 when no refused event has the id, which includes an\nevent still waiting to be sent.",
-        "operationId": "end_refused_event_management_v1_events_owed__event_id__delete",
+        "operationId": "EndRefusedEvent",
         "parameters": [
           {
             "in": "path",
@@ -17187,7 +17204,7 @@
     "/management/v1/events-owed/{event_id}/retry": {
       "post": {
         "description": "Send a refused event to the message bus again.\n\nRequires `can_replay_parked_events` on the estate. The event is sent shortly after the answer, so read the refused\nevents to learn whether the bus refused it again, and why. Refused with 404 when no refused event has the id.",
-        "operationId": "retry_refused_event_management_v1_events_owed__event_id__retry_post",
+        "operationId": "RetryRefusedEvent",
         "parameters": [
           {
             "in": "path",
@@ -17281,7 +17298,7 @@
     "/management/v1/grants/census": {
       "get": {
         "description": "How many grants each object holds, by object type, the deployment's own root objects left out.\n\n`parents` and `named_by` are the two halves of the link between each table or namespace and its container.\n\nThe count is whole: grants that cannot all be read within the request deadline (300 s by default) are answered 503\n(code 17). `enabled` is false when the catalog runs with authorization off, and nothing was counted. Asks\n`can_reconcile_grants` on the estate root.",
-        "operationId": "grant_census_management_v1_grants_census_get",
+        "operationId": "GetGrantCensus",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -17357,7 +17374,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Grant Census",
+        "summary": "Get Grant Census",
         "tags": [
           "grant-reconcile"
         ]
@@ -17366,7 +17383,7 @@
     "/management/v1/grants/ghosts/revoke": {
       "post": {
         "description": "Revoke every grant on each object that no longer exists, and delete whatever else the catalog keeps under it.\n\nThe catalog judges each object again. One that still exists, a dropped one in the trash included, is answered in\n`refused` with the reason and keeps its grants, and so is a table or namespace whose id is not a lower-case,\nhyphenated uuid. A namespace is ended together with everything beneath it, each object answered in `revoked`, and is\nrefused while anything beneath it still exists.\n\n`limit` bounds how many objects one request ends, those beneath a named namespace included. What it leaves is\nanswered in `deferred`; ask for those again. While the request runs, a recoverable drop of a namespace it names, and\na change of that namespace's labels, answer 409 (code 14); if the request is cut short, that lasts about 15 minutes\nmore. Asks `can_reconcile_grants` on the estate root.",
-        "operationId": "revoke_ghost_grants_management_v1_grants_ghosts_revoke_post",
+        "operationId": "RevokeGhostGrants",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -17461,7 +17478,7 @@
     "/management/v1/grants/links/rebuild": {
       "post": {
         "description": "Write back the link between each named table or namespace and its container, and never a grant.\n\nThe link is `<container> parent <object>` and `<object> child <container>`. The container is the namespace or warehouse\nthat the object's own name says. Only the missing tuples are written, and `written` names them.\n\nThe catalog judges each object again as it writes. One that is gone, in the trash or being changed is answered in\n`refused` with the reason, and so is one whose link stands or whose `parent` tuple names another container. While the\nrequest runs, a recoverable drop of a namespace it names, and a change of that namespace's labels, answer 409 (code\n14); if the request is cut short, that lasts about 15 minutes more. Asks `can_reconcile_grants` on the estate root.",
-        "operationId": "rebuild_links_management_v1_grants_links_rebuild_post",
+        "operationId": "RebuildContainerLinks",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -17547,7 +17564,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Rebuild Links",
+        "summary": "Rebuild Container Links",
         "tags": [
           "grant-reconcile"
         ]
@@ -17556,7 +17573,7 @@
     "/management/v1/grants/tenancy/rebuild": {
       "post": {
         "description": "Write the edge from each named warehouse to the project it belongs to, `project:<p> project warehouse:<id>`.\n\nA warehouse that does not exist is answered in `unjustified` with the reason. Asks `can_reconcile_grants` on the\nestate root.",
-        "operationId": "rebuild_warehouse_tenancy_management_v1_grants_tenancy_rebuild_post",
+        "operationId": "RebuildWarehouseTenancy",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -17651,7 +17668,7 @@
     "/management/v1/maintenance/due": {
       "get": {
         "description": "The tables due a compaction or an index update, a page at a time, with what made each due and the policy it follows.\n\nThe catalog runs neither job. Run each table's jobs in the order given on your own compute, and commit them through\n`POST /v1/table/{id}/version/create`.\n\nA table is listed when the caller holds `can_maintain` on it, under its current name. One in the trash is not listed.\nA page may be short, or empty, while more tables follow: read on while the answer has a `page_token`.",
-        "operationId": "list_due_maintenance_management_v1_maintenance_due_get",
+        "operationId": "ListDueMaintenance",
         "parameters": [
           {
             "in": "query",
@@ -17765,8 +17782,8 @@
     },
     "/management/v1/me": {
       "get": {
-        "description": "Describe the signed-in caller: who they are, whether they administer the estate, and the projects they belong to.\n\nAny verified token is answered; a call without one is refused with 401. When an authorization lookup does not answer in\ntime, the call still succeeds: `unanswered` names the lookup, and its field reads as false or empty. With authorization\nswitched off, `estate_admin` and `can_create_project` are true and `projects` is empty.\n\nThe call also records the caller's name and email from the token, so that others can find them with\n`POST /management/v1/principals/search`.",
-        "operationId": "get_me_management_v1_me_get",
+        "description": "Describe the signed-in caller: who they are, whether they administer the estate, and the projects they belong to.\n\nAny verified token is answered; a call without one is refused with 401. When an authorization lookup does not answer in\ntime, the call still succeeds: `unanswered` names the lookup, and its field reads as false or empty. With authorization\nswitched off, `estate_admin` and `can_create_project` are true and `projects` is empty.\n\n`catalog_version` is the version of the catalog that answers, null when it was built without one. While `read_only` is\ntrue, every request that writes is refused with 503.\n\nThe call also records the caller's name and email from the token, so that others can find them with\n`POST /management/v1/principals/search`.",
+        "operationId": "GetMe",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -17851,7 +17868,7 @@
     "/management/v1/namespace/{id}/access/check": {
       "post": {
         "description": "Tell whether `user` holds `relation` on the namespace.\n\nRequires `can_review_access`. `relation` is a `can_*` action of a namespace, and any other is refused with 400\n(code 13). A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused\nwith 403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when\nthe authorization service does not answer.",
-        "operationId": "check_namespace_access_management_v1_namespace__id__access_check_post",
+        "operationId": "CheckNamespaceAccess",
         "parameters": [
           {
             "in": "path",
@@ -17955,7 +17972,7 @@
     "/management/v1/namespace/{id}/access/declared": {
       "get": {
         "description": "List the grants on the namespace that git declares.\n\nRequires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that\napplies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that\nidentity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as\nwithout the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and\n503 when a store does not answer.",
-        "operationId": "namespace_declared_grants_management_v1_namespace__id__access_declared_get",
+        "operationId": "ListNamespaceDeclaredGrants",
         "parameters": [
           {
             "in": "path",
@@ -18040,7 +18057,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Namespace Declared Grants",
+        "summary": "List Namespace Declared Grants",
         "tags": [
           "access"
         ]
@@ -18049,7 +18066,7 @@
     "/management/v1/namespace/{id}/access/grant": {
       "post": {
         "description": "Grant one relation on the namespace to a user or to a role's assignees.\n\nRequires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`\nonly one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.\n\nThe identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is\nrecorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant\nthat would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another\nproject, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's\ndeclaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat\nanswers `changed: false`. Announced as `grant_added`.",
-        "operationId": "grant_namespace_access_management_v1_namespace__id__access_grant_post",
+        "operationId": "GrantNamespaceAccess",
         "parameters": [
           {
             "in": "path",
@@ -18153,7 +18170,7 @@
     "/management/v1/namespace/{id}/access/graph": {
       "post": {
         "description": "Return the namespace's direct grants and the namespace or warehouse that contains it, as a graph.\n\nAn edge runs from a subject to the namespace for a grant, and from the namespace to its container. Ask again on the\ncontainer for what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such namespace, as\nwithout the permission, 406 where authorization is off, and 503 when the authorization service does not answer.",
-        "operationId": "graph_namespace_access_management_v1_namespace__id__access_graph_post",
+        "operationId": "GraphNamespaceAccess",
         "parameters": [
           {
             "in": "path",
@@ -18247,7 +18264,7 @@
     "/management/v1/namespace/{id}/access/list": {
       "post": {
         "description": "List who may do what on the namespace: the subjects holding each `can_*` action.\n\nRequires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.\n`truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403\n(code 15) for no such namespace, as without the permission, and 503 when the authorization service does not answer.",
-        "operationId": "list_namespace_access_management_v1_namespace__id__access_list_post",
+        "operationId": "ListNamespaceAccess",
         "parameters": [
           {
             "in": "path",
@@ -18341,7 +18358,7 @@
     "/management/v1/namespace/{id}/access/my-permissions": {
       "post": {
         "description": "Tell the caller which `can_*` actions it holds on the namespace.\n\nRequires `can_get_metadata`. Refused with 404 (code 1) for no such namespace, 406 where authorization is off, and 503\nwhen the authorization service does not answer.",
-        "operationId": "my_namespace_permissions_management_v1_namespace__id__access_my_permissions_post",
+        "operationId": "ListMyNamespacePermissions",
         "parameters": [
           {
             "in": "path",
@@ -18426,7 +18443,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "My Namespace Permissions",
+        "summary": "List My Namespace Permissions",
         "tags": [
           "access"
         ]
@@ -18435,7 +18452,7 @@
     "/management/v1/namespace/{id}/access/revoke": {
       "post": {
         "description": "Revoke one relation on the namespace from a user or from a role's assignees.\n\nRequires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no\nnamespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the\ngrant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.\n\nThe identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant\nit made, on the namespace that has the name and on every dropped one that had it.\n\nRefused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's\ndeclaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a\nrelation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.",
-        "operationId": "revoke_namespace_access_management_v1_namespace__id__access_revoke_post",
+        "operationId": "RevokeNamespaceAccess",
         "parameters": [
           {
             "in": "path",
@@ -18557,7 +18574,7 @@
     "/management/v1/namespace/{id}/grants": {
       "get": {
         "description": "List every grant made on the namespace and on each namespace and table beneath it.\n\nRequires `can_review_access` on the namespace. A dropped object that can still be restored is listed only where you\nhold that permission on it too. Refused with 403 (code 15) for no such namespace, as without the permission, 400\n(code 13) for a malformed `user` or a `relation` nobody can be granted there, 406 where authorization is off, and 503\nwhen a store does not answer.",
-        "operationId": "list_namespace_grants_management_v1_namespace__id__grants_get",
+        "operationId": "ListNamespaceGrants",
         "parameters": [
           {
             "in": "path",
@@ -18742,7 +18759,7 @@
     "/management/v1/namespace/{id}/labels/describe": {
       "post": {
         "description": "The labels the namespace carries, who set each and when, and the labels of its project it could carry.\n\nRequires `can_get_metadata`. The root and a warehouse carry no labels: the root is refused with 403, a warehouse\nwith 400.",
-        "operationId": "describe_namespace_labels_management_v1_namespace__id__labels_describe_post",
+        "operationId": "DescribeNamespaceLabels",
         "parameters": [
           {
             "in": "path",
@@ -18836,7 +18853,7 @@
     "/management/v1/namespace/{id}/labels/remove": {
       "post": {
         "description": "Remove a label from the namespace, and answer the labels it still carries.\n\nRequires `can_label`. A label the namespace does not carry is answered the same way.",
-        "operationId": "remove_namespace_label_management_v1_namespace__id__labels_remove_post",
+        "operationId": "RemoveNamespaceLabel",
         "parameters": [
           {
             "in": "path",
@@ -18940,7 +18957,7 @@
     "/management/v1/namespace/{id}/labels/set": {
       "post": {
         "description": "Attach a label to the namespace, or change the value it carries, and answer the namespace's labels.\n\nRequires `can_label`. Refused with 400 when the namespace's project does not define the label for namespaces, or the\ndefinition does not allow the value. Setting the value the label already has changes nothing and is not announced.",
-        "operationId": "set_namespace_label_management_v1_namespace__id__labels_set_post",
+        "operationId": "SetNamespaceLabel",
         "parameters": [
           {
             "in": "path",
@@ -19044,7 +19061,7 @@
     "/management/v1/namespace/{id}/managed-access/describe": {
       "post": {
         "description": "Tell whether managed access is on for the namespace: whether owners beneath it have lost the right to grant.\n\nRequires `can_get_metadata`. Answers for this namespace's own setting, and not for one inherited from above. False\nwhere authorization is off. Refused with 404 (code 1) for no such namespace, and 503 when the authorization service\ndoes not answer.",
-        "operationId": "get_namespace_managed_access_management_v1_namespace__id__managed_access_describe_post",
+        "operationId": "GetNamespaceManagedAccess",
         "parameters": [
           {
             "in": "path",
@@ -19138,7 +19155,7 @@
     "/management/v1/namespace/{id}/managed-access/set": {
       "post": {
         "description": "Switch managed access on or off for everything beneath the namespace.\n\nWhile it is on, owners of what lies beneath keep their data and may no longer grant access to it, nor may a holder of\n`pass_grants` there. A holder of `manage_grants` on this namespace or above still may. Requires\n`can_set_managed_access`, which an owner of this namespace lacks while managed access is on above it. Refused with\n403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when the\nauthorization service does not answer. A repeat changes nothing.",
-        "operationId": "set_namespace_managed_access_management_v1_namespace__id__managed_access_set_post",
+        "operationId": "SetNamespaceManagedAccess",
         "parameters": [
           {
             "in": "path",
@@ -19242,7 +19259,7 @@
     "/management/v1/namespace/{id}/policy/delete": {
       "post": {
         "description": "Remove the namespace's maintenance policy; one with none answers the same. Asks `can_delete` on the namespace.",
-        "operationId": "delete_namespace_policy_management_v1_namespace__id__policy_delete_post",
+        "operationId": "DeleteNamespacePolicy",
         "parameters": [
           {
             "in": "path",
@@ -19336,7 +19353,7 @@
     "/management/v1/namespace/{id}/policy/describe": {
       "post": {
         "description": "The namespace's maintenance policy, or `set: false` when it has none. Asks `can_get_metadata` on the namespace.",
-        "operationId": "describe_namespace_policy_management_v1_namespace__id__policy_describe_post",
+        "operationId": "DescribeNamespacePolicy",
         "parameters": [
           {
             "in": "path",
@@ -19379,7 +19396,7 @@
                       "$ref": "#/components/schemas/PolicyUnset"
                     }
                   ],
-                  "title": "Response Describe Namespace Policy Management V1 Namespace  Id  Policy Describe Post"
+                  "title": "Response Describenamespacepolicy"
                 }
               }
             },
@@ -19438,7 +19455,7 @@
     "/management/v1/namespace/{id}/policy/set": {
       "post": {
         "description": "Set the namespace's maintenance policy, for every table under it at any depth.\n\nA field the body omits keeps the value it has. A table's own policy, or a nearer namespace's, applies instead of\nthis one. Asks `can_delete` on the namespace; one that ends meanwhile answers 409 (code 14), and the root is\nrefused 403.",
-        "operationId": "set_namespace_policy_management_v1_namespace__id__policy_set_post",
+        "operationId": "SetNamespacePolicy",
         "parameters": [
           {
             "in": "path",
@@ -19542,7 +19559,7 @@
     "/management/v1/namespace/{id}/protection": {
       "get": {
         "description": "Return whether a namespace is protected from being dropped, and who protected it.\n\nRequires `can_get_metadata` on the namespace. Refused with 404 when it does not exist.",
-        "operationId": "get_namespace_protection_management_v1_namespace__id__protection_get",
+        "operationId": "GetNamespaceProtection",
         "parameters": [
           {
             "in": "path",
@@ -19634,7 +19651,7 @@
       },
       "post": {
         "description": "Protect a namespace from being dropped, or stop protecting it.\n\nRequires `can_set_protection` on the namespace. A drop of a protected namespace, or of a namespace above it, is\nrefused with 409 unless it is forced. Refused with 403 when the namespace does not exist, as without the\npermission, and with 409 when it was replaced while the request ran. Protecting it is refused with 409 too while it is\nbeing dropped.",
-        "operationId": "set_namespace_protection_management_v1_namespace__id__protection_post",
+        "operationId": "SetNamespaceProtection",
         "parameters": [
           {
             "in": "path",
@@ -19738,7 +19755,7 @@
     "/management/v1/namespace/{id}/tasks": {
       "get": {
         "description": "List the dropped namespaces that held a name, with the time each can be restored until.\n\nRequires `can_get_metadata` on the dropped namespace. Several namespaces may have held the name, one after another; each\nentry's uuid tells them apart, and `uuid` narrows the answer to one.",
-        "operationId": "namespace_tasks_management_v1_namespace__id__tasks_get",
+        "operationId": "ListNamespaceTasks",
         "parameters": [
           {
             "in": "path",
@@ -19794,7 +19811,7 @@
                   "items": {
                     "$ref": "#/components/schemas/TrashEntry"
                   },
-                  "title": "Response Namespace Tasks Management V1 Namespace  Id  Tasks Get",
+                  "title": "Response Listnamespacetasks",
                   "type": "array"
                 }
               }
@@ -19845,7 +19862,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Namespace Tasks",
+        "summary": "List Namespace Tasks",
         "tags": [
           "namespace-management"
         ]
@@ -19854,7 +19871,7 @@
     "/management/v1/namespace/{id}/undrop": {
       "post": {
         "description": "Restore a dropped namespace and everything dropped with it.\n\nRequires `can_delete` on the dropped namespace. The namespace, the ones inside it and their tables come back under their\nold names with their data, grants and protection. When several dropped namespaces held the name, `uuid` says which.\n\nAn undrop that fails part way keeps what it restored and leaves the rest in the trash, to be restored by undrops of its\nown, except where the parent changed while it ran: then all it restored goes back to the trash.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request.\n\nRefused with 403, as without the permission, when neither a dropped namespace nor an existing one has the name, and\nwith 404 when only an existing one has it; with 409 when its time to be restored has ended, when several held the\nname and `uuid` is missing (the answer lists them), when another object has taken the name of the namespace, of its\nparent or of something in it, or when a namespace above it is being dropped.",
-        "operationId": "undrop_namespace_management_v1_namespace__id__undrop_post",
+        "operationId": "UndropNamespace",
         "parameters": [
           {
             "in": "path",
@@ -19985,7 +20002,7 @@
     "/management/v1/principals/names": {
       "post": {
         "description": "The name and email behind each principal key, where the caller may already see that key.\n\nA caller may see itself, the assignees and owners of roles in a project where it holds `can_list_roles`, and the members\nof a project where it holds `can_read_assignments`. An estate admin may see everybody.\n\nA key the caller may not see is answered like an unknown one, with no name and no email. A machine has neither, and a\nperson has them only after calling `GET /management/v1/me`. A malformed key is refused with 400.",
-        "operationId": "name_principals_management_v1_principals_names_post",
+        "operationId": "GetPrincipalNames",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -20071,7 +20088,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Name Principals",
+        "summary": "Get Principal Names",
         "tags": [
           "principals"
         ]
@@ -20080,7 +20097,7 @@
     "/management/v1/principals/search": {
       "post": {
         "description": "Find principals to grant to, by part of their key, name or email, a page at a time.\n\nOpen to a caller who may grant on at least one object. A principal is found only once it has called\n`GET /management/v1/me`, which records the name and email in its own token. A text with a NUL character and a\n`page_token` this endpoint did not give are refused with 400.",
-        "operationId": "search_principals_management_v1_principals_search_post",
+        "operationId": "SearchPrincipals",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -20175,7 +20192,7 @@
     "/management/v1/project/{id}/policy/delete": {
       "post": {
         "description": "Remove the project's maintenance policy; a project with none answers the same.\n\nAsks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the\nestate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller\nwho was admitted.",
-        "operationId": "delete_project_policy_management_v1_project__id__policy_delete_post",
+        "operationId": "DeleteProjectPolicy",
         "parameters": [
           {
             "in": "path",
@@ -20269,7 +20286,7 @@
     "/management/v1/project/{id}/policy/describe": {
       "post": {
         "description": "The project's maintenance policy, or `set: false` when it has none.\n\nAsks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity\nthat applies git's declaration reads the policy of a project git declares.",
-        "operationId": "describe_project_policy_management_v1_project__id__policy_describe_post",
+        "operationId": "DescribeProjectPolicy",
         "parameters": [
           {
             "in": "path",
@@ -20312,7 +20329,7 @@
                       "$ref": "#/components/schemas/PolicyUnset"
                     }
                   ],
-                  "title": "Response Describe Project Policy Management V1 Project  Id  Policy Describe Post"
+                  "title": "Response Describeprojectpolicy"
                 }
               }
             },
@@ -20371,7 +20388,7 @@
     "/management/v1/project/{id}/policy/set": {
       "post": {
         "description": "Set the project's maintenance policy, for every table that no table or namespace policy governs.\n\nIt covers every warehouse of the project, those made later included, so it may be set before the first one. A field the\nbody omits keeps the value it has.\n\nAsks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the\nestate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a\nproject that does not exist 404 to a caller who was admitted.",
-        "operationId": "set_project_policy_management_v1_project__id__policy_set_post",
+        "operationId": "SetProjectPolicy",
         "parameters": [
           {
             "in": "path",
@@ -20475,7 +20492,7 @@
     "/management/v1/projects": {
       "get": {
         "description": "List the projects the caller is a member or an admin of, oldest first, a page at a time.\n\nA caller with `can_list_all_projects` on the estate gets every project. `admins` names everyone who may administer\nthe project, through roles included. It is empty with `admins_unanswered: true` when that could not be looked up, and\nempty when authorization is off.\n\nA page may be short, or empty, while more projects follow: read on while the answer has a `page_token`.",
-        "operationId": "list_projects_management_v1_projects_get",
+        "operationId": "ListProjects",
         "parameters": [
           {
             "in": "query",
@@ -20593,7 +20610,7 @@
       },
       "post": {
         "description": "Create a project and make its creator an admin of it.\n\nRequires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine\nmust name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so\na retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.\n\nWith `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and\ngrants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,\nunless `adopt` is set.",
-        "operationId": "create_project_management_v1_projects_post",
+        "operationId": "CreateProject",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -20688,7 +20705,7 @@
     "/management/v1/projects/{id}/access/check": {
       "post": {
         "description": "Tell whether `user` holds `relation` on the project.\n\nRequires `can_read_assignments`, which the project's security admins hold. `relation` is a `can_*` action of a\nproject, and any other is refused with 400 (code 13). A role's assignees (`role:<id>#assignee`) are answered for one\nassignee who holds nothing else. Refused with 406 where authorization is off, and 503 when the authorization service\ndoes not answer.",
-        "operationId": "check_project_access_management_v1_projects__id__access_check_post",
+        "operationId": "CheckProjectAccess",
         "parameters": [
           {
             "in": "path",
@@ -20792,7 +20809,7 @@
     "/management/v1/projects/{id}/access/declared": {
       "get": {
         "description": "List the grants on the project that git declares.\n\nRequires `can_read_assignments` on the project, or `can_declare_grants` on the estate, which the identity that applies\ngit's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that\nidentity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a\nstore does not answer.",
-        "operationId": "project_declared_grants_management_v1_projects__id__access_declared_get",
+        "operationId": "ListProjectDeclaredGrants",
         "parameters": [
           {
             "in": "path",
@@ -20877,7 +20894,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Project Declared Grants",
+        "summary": "List Project Declared Grants",
         "tags": [
           "access"
         ]
@@ -20886,7 +20903,7 @@
     "/management/v1/projects/{id}/access/grant": {
       "post": {
         "description": "Grant one relation on the project to a user or to a role's assignees.\n\nThe relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;\n`security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and\n`describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and\nrefused here with 400 (code 13).\n\nRequires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate\ninstead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that\nwould raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403\n(code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409\n(code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does\nnot answer. A repeat answers `changed: false`. Announced as `grant_added`.",
-        "operationId": "grant_project_access_management_v1_projects__id__access_grant_post",
+        "operationId": "GrantProjectAccess",
         "parameters": [
           {
             "in": "path",
@@ -20990,7 +21007,7 @@
     "/management/v1/projects/{id}/access/graph": {
       "post": {
         "description": "Return the project's direct grants, its admins and members included, as a graph.\n\nAn edge runs from a subject to the project. Requires `can_read_assignments`, which the project's security admins hold.\nRefused with 406 where authorization is off, and 503 when the authorization service does not answer.",
-        "operationId": "graph_project_access_management_v1_projects__id__access_graph_post",
+        "operationId": "GraphProjectAccess",
         "parameters": [
           {
             "in": "path",
@@ -21084,7 +21101,7 @@
     "/management/v1/projects/{id}/access/list": {
       "post": {
         "description": "List who may do what on the project: the subjects holding each `can_*` action.\n\nRequires `can_read_assignments`, which the project's security admins hold. Counts what is held through a role.\n`truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is\noff, and 503 when the authorization service does not answer.",
-        "operationId": "list_project_access_management_v1_projects__id__access_list_post",
+        "operationId": "ListProjectAccess",
         "parameters": [
           {
             "in": "path",
@@ -21178,7 +21195,7 @@
     "/management/v1/projects/{id}/access/my-permissions": {
       "post": {
         "description": "Tell the caller which `can_*` actions it holds on the project.\n\nRequires `member`, so a 200 also says that the caller belongs to the project, and `can_administer` that it administers\nit. Anybody else is refused with 403 (code 15), whether or not the project exists. Refused with 406 where\nauthorization is off, and 503 when the authorization service does not answer.",
-        "operationId": "my_project_permissions_management_v1_projects__id__access_my_permissions_post",
+        "operationId": "ListMyProjectPermissions",
         "parameters": [
           {
             "in": "path",
@@ -21263,7 +21280,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "My Project Permissions",
+        "summary": "List My Project Permissions",
         "tags": [
           "access"
         ]
@@ -21272,7 +21289,7 @@
     "/management/v1/projects/{id}/access/revoke": {
       "post": {
         "description": "Revoke one relation on the project from a user or from a role's assignees.\n\nRequires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration\nneeds `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at\nthe project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when\nthe authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.\nAnnounced as `grant_revoked`.",
-        "operationId": "revoke_project_access_management_v1_projects__id__access_revoke_post",
+        "operationId": "RevokeProjectAccess",
         "parameters": [
           {
             "in": "path",
@@ -21376,7 +21393,7 @@
     "/management/v1/projects/{id}/grants": {
       "get": {
         "description": "List what one subject was granted on the project, its roles and warehouses, and every namespace and table in them.\n\nThe subject is the caller unless `user` names another. To ask about yourself you must be a `member` of the project,\nand you are shown your grants on the objects you can see. To ask about anybody else requires `can_read_assignments` on\nthe project, and shows their grants only on objects where you hold that permission too: a security admin of the\nproject does not hold it on the warehouses, namespaces and tables by that role. Refused with 400 (code 13) for a\nmalformed `user` or a `relation` nobody can be granted there, 406 where authorization is off, and 503 when a store does\nnot answer.",
-        "operationId": "list_project_grants_management_v1_projects__id__grants_get",
+        "operationId": "ListProjectGrants",
         "parameters": [
           {
             "in": "path",
@@ -21561,7 +21578,7 @@
     "/management/v1/projects/{id}/labels": {
       "get": {
         "description": "Every label the project defines, in the order of their names.\n\nOpen to a member of the project and to whoever may list every project; anyone else is answered 404.",
-        "operationId": "list_label_definitions_management_v1_projects__id__labels_get",
+        "operationId": "ListLabelDefinitions",
         "parameters": [
           {
             "in": "path",
@@ -21599,7 +21616,7 @@
                   "items": {
                     "$ref": "#/components/schemas/LabelDefinition"
                   },
-                  "title": "Response List Label Definitions Management V1 Projects  Id  Labels Get",
+                  "title": "Response Listlabeldefinitions",
                   "type": "array"
                 }
               }
@@ -21659,7 +21676,7 @@
     "/management/v1/projects/{id}/labels/define": {
       "post": {
         "description": "Define a label in the project, extend the definition of that name, or rename one.\n\nRequires `can_administer` on the project. Labels already attached must stay valid, so a change of the label's kind, or\na smaller scope or set of allowed values, is refused with 400. Sending the definition again as it stands changes\nnothing.\n\n`renamed_from` names the label to rename to `name`, and the rest of the body is its definition from then on, under the\nsame rules. The objects that carry the label keep it. Refused with 404 when the project defines no label of that name,\nand with 409 (code 2) when it defines another one named `name`.",
-        "operationId": "define_label_management_v1_projects__id__labels_define_post",
+        "operationId": "DefineLabel",
         "parameters": [
           {
             "in": "path",
@@ -21763,7 +21780,7 @@
     "/management/v1/projects/{id}/labels/objects": {
       "get": {
         "description": "The project's labelled tables and namespaces with their labels, a page at a time.\n\nOpen to a member of the project and to whoever may list every project; anyone else is answered 404. An object is\nlisted when the caller holds `can_get_metadata` on it, under its current name. One in the trash is not listed. A page\nmay be short, or empty, while more objects follow: read on while the answer has a `page_token`.",
-        "operationId": "list_labelled_objects_management_v1_projects__id__labels_objects_get",
+        "operationId": "ListLabelledObjects",
         "parameters": [
           {
             "in": "path",
@@ -21905,7 +21922,7 @@
     "/management/v1/projects/{id}/labels/{name}/delete": {
       "post": {
         "description": "Delete a label definition of the project.\n\nRequires `can_administer` on the project. Refused with 409 while a table or namespace of the project carries the\nlabel; the refusal says how many and names up to five. An object in the trash does not count, and has lost the\nlabel if it is restored later.",
-        "operationId": "delete_label_definition_management_v1_projects__id__labels__name__delete_post",
+        "operationId": "DeleteLabelDefinition",
         "parameters": [
           {
             "in": "path",
@@ -22008,7 +22025,7 @@
     "/management/v1/projects/{id}/policies": {
       "get": {
         "description": "Every maintenance policy set on the project and on the tables and namespaces of its warehouses.\n\nDeactivated warehouses are included, and a table is listed under the name it has now. Asks `can_administer` on the\nproject.",
-        "operationId": "list_project_policies_management_v1_projects__id__policies_get",
+        "operationId": "ListProjectPolicies",
         "parameters": [
           {
             "in": "path",
@@ -22102,7 +22119,7 @@
     "/management/v1/projects/{project_id}": {
       "delete": {
         "description": "Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.\n\nRequires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with\n`can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.\n\nRefused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which\n`holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with\n`DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.\n\nIf the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only\nthe caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can\nfinish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same\n`Idempotency-Key` is answered as the first was and deletes nothing.",
-        "operationId": "delete_project_management_v1_projects__project_id__delete",
+        "operationId": "DeleteProject",
         "parameters": [
           {
             "in": "path",
@@ -22223,7 +22240,7 @@
       },
       "get": {
         "description": "Describe one project, with its warehouses and its admins.\n\nAnswered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project\ngit declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that\ndoes not exist.",
-        "operationId": "get_project_management_v1_projects__project_id__get",
+        "operationId": "GetProject",
         "parameters": [
           {
             "in": "path",
@@ -22317,7 +22334,7 @@
     "/management/v1/projects/{project_id}/members": {
       "delete": {
         "description": "Revoke `admin` or `member` on the project from a user or a role, and answer the members left.\n\nRequires the same permission as granting it. Refused with 409 when it would leave the project without an\nadministrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes\nnothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With\nauthorization switched off, or not answering, the answer is 503.",
-        "operationId": "revoke_member_management_v1_projects__project_id__members_delete",
+        "operationId": "RevokeMember",
         "parameters": [
           {
             "in": "path",
@@ -22422,7 +22439,7 @@
       },
       "get": {
         "description": "Who holds `admin` or `member` directly on the project, and whether git declares each grant.\n\nRequires `can_read_assignments`, or `can_declare_grants` on the estate. A role is listed as itself; the people in it\nare listed by the role's assignees. The list is empty when authorization is switched off.",
-        "operationId": "list_members_management_v1_projects__project_id__members_get",
+        "operationId": "ListMembers",
         "parameters": [
           {
             "in": "path",
@@ -22517,7 +22534,7 @@
       },
       "put": {
         "description": "Grant `admin` or `member` on the project to a user or a role, and answer the project's members.\n\nRequires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to\nitself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.\n\nGranting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),\nbecause that project decides who is in it, and so is a subject that is neither a user nor a role's assignees\n(`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by\nanother request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization\nswitched off, or not answering, the answer is 503.",
-        "operationId": "grant_member_management_v1_projects__project_id__members_put",
+        "operationId": "GrantMember",
         "parameters": [
           {
             "in": "path",
@@ -22624,7 +22641,7 @@
     "/management/v1/projects/{project_id}/protection": {
       "post": {
         "description": "Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.\n\nRequires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with\n`can_declare_projects` on the estate may change it, and its admins are refused with 403.\n\nA change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.\nProtecting a protected project keeps who protected it first.",
-        "operationId": "set_project_protection_management_v1_projects__project_id__protection_post",
+        "operationId": "SetProjectProtection",
         "parameters": [
           {
             "in": "path",
@@ -22728,7 +22745,7 @@
     "/management/v1/projects/{project_id}/release": {
       "post": {
         "description": "Stop a project from being declared in git, so that its own admins manage it again.\n\nThe project keeps its warehouses, data, grants and deletion protection. A later declaration does not take back the\ngrants that git had made on it. A project git does not declare is answered unchanged.\n\nRequires `can_declare_projects` on the estate while git declares the project, and `can_administer` on the project\notherwise. An admin of a project git declares is refused with 403, and anyone else gets 404. Refused with 409 while\nthe project holds a role git declares.",
-        "operationId": "release_project_management_v1_projects__project_id__release_post",
+        "operationId": "ReleaseProject",
         "parameters": [
           {
             "in": "path",
@@ -22822,7 +22839,7 @@
     "/management/v1/projects/{project_id}/roles": {
       "get": {
         "description": "List a project's roles by name, without who is in them or owns them.\n\nRequires `can_list_roles` on the project. Refused with 404 when the project does not exist or the caller may not list\nits roles.",
-        "operationId": "list_roles_management_v1_projects__project_id__roles_get",
+        "operationId": "ListRoles",
         "parameters": [
           {
             "in": "path",
@@ -22917,7 +22934,7 @@
       },
       "post": {
         "description": "Create a role in a project, with nobody in it and the person who creates it as its owner.\n\nAn owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.\n\nRequires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404\nwhen the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a\nrole of the name, and 400 when the name is not valid.\n\n`managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it\na caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one\nthat git declares, or it is refused with 409. When a declared role of the name exists, it is given the description\nsent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,\nunless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared\ntoo. A 409 with code 14 means the role changed during the call: send it again.",
-        "operationId": "create_role_management_v1_projects__project_id__roles_post",
+        "operationId": "CreateRole",
         "parameters": [
           {
             "in": "path",
@@ -23034,7 +23051,7 @@
     "/management/v1/projects/{project_id}/roles/{role_id}": {
       "delete": {
         "description": "Delete a role and every grant made to it.\n\nRequires `can_delete` on the role, and `can_grant_admin` on each project the role makes people admins of. A role git\ndeclares is deleted only by the identity that applies the declaration, with 403 for others who could otherwise delete\nit. Refused with 404 when the role does not exist or the caller may not delete it, and with 409 (code 14), before\nanything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some\nof the grants; the role is still listed, and deleting it again finishes the work.",
-        "operationId": "delete_role_management_v1_projects__project_id__roles__role_id__delete",
+        "operationId": "DeleteRole",
         "parameters": [
           {
             "in": "path",
@@ -23139,7 +23156,7 @@
       },
       "get": {
         "description": "Return one role with its owners and the people and roles directly in it.\n\nRequires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.",
-        "operationId": "get_role_management_v1_projects__project_id__roles__role_id__get",
+        "operationId": "GetRole",
         "parameters": [
           {
             "in": "path",
@@ -23246,7 +23263,7 @@
     "/management/v1/projects/{project_id}/roles/{role_id}/assignees": {
       "delete": {
         "description": "Remove a person or a role from a role.\n\nRequires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.\nRemoving someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may\nnot change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409\n(code 14) when a project would be left without an admin.",
-        "operationId": "unassign_role_management_v1_projects__project_id__roles__role_id__assignees_delete",
+        "operationId": "UnassignRole",
         "parameters": [
           {
             "in": "path",
@@ -23361,7 +23378,7 @@
       },
       "put": {
         "description": "Add a person, or another role of the project, to a role.\n\nRequires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,\n`security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the\nproject's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for\n`member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already\nin the role changes nothing. Name a role as `role:<id>#assignee`.\n\nRefused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own\naccess, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the\nassignee is neither a person nor another role of the project, when git declares this role but not that one, and when the\nroles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the\ncall: send it again.",
-        "operationId": "assign_role_management_v1_projects__project_id__roles__role_id__assignees_put",
+        "operationId": "AssignRole",
         "parameters": [
           {
             "in": "path",
@@ -23478,7 +23495,7 @@
     "/management/v1/projects/{project_id}/roles/{role_id}/description": {
       "put": {
         "description": "Change a role's description, keeping its name, its owners, who is in it and its grants.\n\nRequires `can_update` on the role, which its project's security admins hold and an owner does not. Refused with 404 when\nthe role does not exist or the caller may not change it, with 403 when git declares the role and the caller is not the\nidentity that applies the declaration, and with 409 (code 14) when git took the role over during the call.",
-        "operationId": "describe_role_management_v1_projects__project_id__roles__role_id__description_put",
+        "operationId": "SetRoleDescription",
         "parameters": [
           {
             "in": "path",
@@ -23586,7 +23603,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Describe Role",
+        "summary": "Set Role Description",
         "tags": [
           "roles"
         ]
@@ -23595,7 +23612,7 @@
     "/management/v1/projects/{project_id}/roles/{role_id}/owners": {
       "delete": {
         "description": "Take a role from one of its owners, who stays in the role if they are in it.\n\nRequires `can_manage_owners` on the role. Naming someone who does not own the role changes nothing, and a role may be\nleft without an owner. Refused with 404 when the role does not exist or the caller may not say who owns it, and with 403\nwhen git declares the role and the caller is not the identity that applies the declaration.",
-        "operationId": "remove_role_owner_management_v1_projects__project_id__roles__role_id__owners_delete",
+        "operationId": "RemoveRoleOwner",
         "parameters": [
           {
             "in": "path",
@@ -23710,7 +23727,7 @@
       },
       "put": {
         "description": "Make a person an owner of a role, who may then fill and empty it and nothing more.\n\nRequires `can_manage_owners` on the role, which its project's security admins hold and an owner does not. An owner is\nnot in the role, and needs what anyone else does to fill or empty one that holds a project's `admin`, `security_admin`\nor `role_creator`. Naming someone who already owns the role changes nothing.\n\nRefused with 404 when the role does not exist or the caller may not say who owns it; with 403 when the caller names\nthemselves and does not own the role, or when git declares the role and the caller is not the identity that applies the\ndeclaration; and with 400 when `user` is not a person.",
-        "operationId": "add_role_owner_management_v1_projects__project_id__roles__role_id__owners_put",
+        "operationId": "AddRoleOwner",
         "parameters": [
           {
             "in": "path",
@@ -23827,7 +23844,7 @@
     "/management/v1/projects/{project_id}/roles/{role_id}/release": {
       "post": {
         "description": "Stop managing a role from git, keeping the people in it and its grants.\n\nRequires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does\nnot declare, a caller holding `can_update` is answered the role unchanged. Refused with 404 when the role does\nnot exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming\nthem in `holds`, while the role is in roles git declares: take it out of them first.",
-        "operationId": "release_role_management_v1_projects__project_id__roles__role_id__release_post",
+        "operationId": "ReleaseRole",
         "parameters": [
           {
             "in": "path",
@@ -23934,7 +23951,7 @@
     "/management/v1/table/{id}/access/check": {
       "post": {
         "description": "Tell whether `user` holds `relation` on the table.\n\nRequires `can_review_access`. `relation` is a `can_*` action of a table, and any other is refused with 400 (code 13).\nA role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused with 403\n(code 15) for no such table, as without the permission, 406 where authorization is off, and 503 when the\nauthorization service does not answer.",
-        "operationId": "check_table_access_management_v1_table__id__access_check_post",
+        "operationId": "CheckTableAccess",
         "parameters": [
           {
             "in": "path",
@@ -24038,7 +24055,7 @@
     "/management/v1/table/{id}/access/grant": {
       "post": {
         "description": "Grant one relation on the table to a user or to a role's assignees.\n\nRequires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`\nonly one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`. Refused with 403\n(code 15) for a relation that cannot be granted on a table and for a grant that would raise the caller's own access,\n400 (code 13) for a subject of an unknown issuer or a role of another project, 403 (code 15) for no such table,\nas without the permission, 406 where authorization is off, and 503 when the authorization service does not answer. A\nrepeat answers `changed: false`. Announced as `grant_added`.",
-        "operationId": "grant_table_access_management_v1_table__id__access_grant_post",
+        "operationId": "GrantTableAccess",
         "parameters": [
           {
             "in": "path",
@@ -24142,7 +24159,7 @@
     "/management/v1/table/{id}/access/graph": {
       "post": {
         "description": "Return the table's direct grants and the namespace that contains it, as a graph.\n\nAn edge runs from a subject to the table for a grant, and from the table to its container. Ask again on the container\nfor what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such table, as\nwithout the permission, 406 where authorization is off, and 503 when the authorization service does not answer.",
-        "operationId": "graph_table_access_management_v1_table__id__access_graph_post",
+        "operationId": "GraphTableAccess",
         "parameters": [
           {
             "in": "path",
@@ -24236,7 +24253,7 @@
     "/management/v1/table/{id}/access/list": {
       "post": {
         "description": "List who may do what on the table: the subjects holding each `can_*` action.\n\nRequires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.\n`truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403\n(code 15) for no such table, as without the permission, and 503 when the authorization service does not answer.",
-        "operationId": "list_table_access_management_v1_table__id__access_list_post",
+        "operationId": "ListTableAccess",
         "parameters": [
           {
             "in": "path",
@@ -24330,7 +24347,7 @@
     "/management/v1/table/{id}/access/my-permissions": {
       "post": {
         "description": "Tell the caller which `can_*` actions it holds on the table.\n\nRequires `can_get_metadata`. Refused with 404 (code 4) for no such table, 406 where authorization is off, and 503 when\nthe authorization service does not answer.",
-        "operationId": "my_table_permissions_management_v1_table__id__access_my_permissions_post",
+        "operationId": "ListMyTablePermissions",
         "parameters": [
           {
             "in": "path",
@@ -24415,7 +24432,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "My Table Permissions",
+        "summary": "List My Table Permissions",
         "tags": [
           "access"
         ]
@@ -24424,7 +24441,7 @@
     "/management/v1/table/{id}/access/revoke": {
       "post": {
         "description": "Revoke one relation on the table from a user or from a role's assignees.\n\nRequires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no table\nhas the name, the revoke acts on the dropped table that had it, because restoring the table would bring the grant\nback. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them. Refused\nwith 403 (code 15) for no such table, as without the permission, 406 where authorization is off, and 503 when the\nauthorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.\nAnnounced as `grant_revoked`.",
-        "operationId": "revoke_table_access_management_v1_table__id__access_revoke_post",
+        "operationId": "RevokeTableAccess",
         "parameters": [
           {
             "in": "path",
@@ -24546,7 +24563,7 @@
     "/management/v1/table/{id}/blobs": {
       "get": {
         "description": "Return the bytes of one blob, without needing storage credentials.\n\nRequires `can_read_data` on the table. `row` is the row's position in the version read, counted from 0. Positions change\nbetween versions, so name a `version` to read the same row again; without one the latest is read.\n\n`Range` takes one range of bytes. To resume a download, send the response's `ETag` back as `If-Range`: if the table has\nchanged, the whole blob is sent. To read many blobs, get storage credentials for the table and read them with Lance,\nwhich plans them together.\n\nRefused with 400 when the column holds no blobs or the row does not exist, and with 404 when the table, version or\ncolumn does not exist.",
-        "operationId": "read_table_blob_management_v1_table__id__blobs_get",
+        "operationId": "ReadTableBlob",
         "parameters": [
           {
             "in": "path",
@@ -24729,7 +24746,7 @@
     "/management/v1/table/{id}/branches/deleted/list": {
       "post": {
         "description": "List the deleted branches of the table that can still be restored, each with the time it is deleted for good.\n\nRequires `can_get_metadata`.",
-        "operationId": "list_deleted_table_branches_management_v1_table__id__branches_deleted_list_post",
+        "operationId": "ListDeletedTableBranches",
         "parameters": [
           {
             "in": "path",
@@ -24823,7 +24840,7 @@
     "/management/v1/table/{id}/branches/restore": {
       "post": {
         "description": "Bring back a deleted branch, with every commit made on it.\n\nRequires `can_drop`. Answered 404 (code 22) when no deleted branch of that name is kept. Refused with 409 once its\ndeadline has passed, while an erasure of the table is open, and while its delete is still being finished. Each branch\nbrought back is announced as a `table_branch_created` event. If the store or the database fails part-way the answer\nis 503, and the catalog finishes the restore itself.",
-        "operationId": "restore_table_branch_management_v1_table__id__branches_restore_post",
+        "operationId": "RestoreTableBranch",
         "parameters": [
           {
             "in": "path",
@@ -24927,7 +24944,7 @@
     "/management/v1/table/{id}/changes": {
       "post": {
         "description": "Return the rows that changed after one version and up to another, as an Arrow IPC file.\n\nRequires `can_read_data` on the table. The range leaves out `begin_version` and includes `end_version`, which is the\nlatest version when omitted. `kind` chooses the rows inserted, updated or deleted; for deleted rows only their row ids\nare answered. Every row is read as it is at the end of the range. The file is streamed and has no size limit.\n\nRefused with 400 when `begin_version` is negative or after the end, or when the range starts after version 0 and\nholds more than 1000 versions, 404 when the table, branch or version does not exist, and 409 (code 19) when the\nchanges cannot be told: the table was created without stable row ids, a version of the range has been cleaned up,\nor one replaced the whole table or rewrote a column in place. In the last two cases, start again from\n`begin_version` 0, which answers every row as inserted.",
-        "operationId": "table_changes_management_v1_table__id__changes_post",
+        "operationId": "ReadTableChanges",
         "parameters": [
           {
             "in": "path",
@@ -25023,7 +25040,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Table Changes",
+        "summary": "Read Table Changes",
         "tags": [
           "data-management"
         ]
@@ -25032,7 +25049,7 @@
     "/management/v1/table/{id}/contract/delete": {
       "post": {
         "description": "Delete the table's data contract, so that its commits are held to none.\n\nRequires `can_set_contract`. A table without a contract is answered the same way.",
-        "operationId": "delete_table_contract_management_v1_table__id__contract_delete_post",
+        "operationId": "DeleteTableContract",
         "parameters": [
           {
             "in": "path",
@@ -25126,7 +25143,7 @@
     "/management/v1/table/{id}/contract/describe": {
       "post": {
         "description": "The table's data contract, an ODCS v3 document; `contract` is null when it has none.\n\nRequires `can_get_metadata`.",
-        "operationId": "describe_table_contract_management_v1_table__id__contract_describe_post",
+        "operationId": "DescribeTableContract",
         "parameters": [
           {
             "in": "path",
@@ -25220,7 +25237,7 @@
     "/management/v1/table/{id}/contract/set": {
       "post": {
         "description": "Set the table's data contract: an ODCS v3 document naming the columns its consumers rely on.\n\nRequires `can_set_contract`, which the table's owner and modifiers hold. From then on, any commit that drops, renames,\nretypes or loosens a contracted column is refused with 409 (code 19).\n\nA quality or service-level rule is refused with 406, because the catalog checks only the schema. The table must\nmeet the contract now, on every branch, or it is refused with 409 (code 19). A changed contract must carry a higher\nversion than the current one, and a higher major version when it takes back what the current one promises, or it is\nrefused with 400. Of two sets at once the second is refused with 409 (code 14) and can be sent again. A refusal\nleaves the current contract as it was. Setting the contract the table already has changes nothing and is not\nannounced.",
-        "operationId": "set_table_contract_management_v1_table__id__contract_set_post",
+        "operationId": "SetTableContract",
         "parameters": [
           {
             "in": "path",
@@ -25326,7 +25343,7 @@
     "/management/v1/table/{id}/credentials": {
       "post": {
         "description": "Vend a short-lived storage credential for one table.\n\nRequires the permission of the tier asked for. With `mode` `direct`, the answer holds storage options limited to\nthe table's files, the table's `location`, and the version a writer's commit follows. With `mode` `server_mediated`\nit holds no credential: read and write the table through its data endpoints. That is the answer for a table with a\nclassified column, except in the `maintain` tier, for one that keeps files where no credential can be given, and in\nan estate that vends none.\n\nRefused with 404 when the branch does not exist; when the table does not, with 404 for the `read` tier and with 403\nfor the others, as without the permission; with 409 when the table was replaced while the call ran, when it refers\nto a storage location the catalog has not approved for it, and for the `maintain` tier when its maintenance policy\nkeeps the whole history (code 19); and with 503 when the store does not issue the credential.",
-        "operationId": "vend_credentials_management_v1_table__id__credentials_post",
+        "operationId": "VendCredentials",
         "parameters": [
           {
             "in": "path",
@@ -25449,7 +25466,7 @@
     "/management/v1/table/{id}/downstream": {
       "get": {
         "description": "List the tables that were written from a table, and the links between them.\n\nRequires `can_get_metadata` on the table. The answer goes forward at most `depth` links and holds at most 500 tables,\nand each link carries the newest commit that declared it. Tables the caller may not see are left out with their links.\n`complete` is false when any was left out or more lie beyond.",
-        "operationId": "table_downstream_management_v1_table__id__downstream_get",
+        "operationId": "GetTableDownstream",
         "parameters": [
           {
             "in": "path",
@@ -25548,7 +25565,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Table Downstream",
+        "summary": "Get Table Downstream",
         "tags": [
           "lineage"
         ]
@@ -25557,7 +25574,7 @@
     "/management/v1/table/{id}/erasure": {
       "post": {
         "description": "Record the obligation to erase every row that matches a predicate, on main and every branch.\n\nRequires `can_drop`. No row is deleted here: run your own job, which deletes the rows, compacts the fragments that held\nthem and drops the table's indexes, then call `POST /management/v1/table/{id}/erasure/{obligation_id}/verify`, and\nrebuild the indexes once the obligation is released. The obligation keeps a digest of the predicate and never the\npredicate itself, so keep it: the verification needs the same text. Open obligations are listed with their deadline at\n`GET /management/v1/erasures`.\n\nTwo things change at once. Every `lance.auto_cleanup.*` config key is removed from every branch, because the job's\ncommits would be refused with one set. Every deleted branch that could still be restored is deleted for good, because\nits files may hold the rows.\n\n`follows` names an obligation on a table this one was derived from, which stays open until every derived table has an\nobligation following it.\n\nA predicate Lance cannot parse, and a `follows` that names no obligation, are refused with 400. If the store cannot be\nread the answer is 503. Either way no obligation is recorded.",
-        "operationId": "erase_subject_management_v1_table__id__erasure_post",
+        "operationId": "EraseSubject",
         "parameters": [
           {
             "in": "path",
@@ -25679,7 +25696,7 @@
     "/management/v1/table/{id}/erasure/{obligation_id}/verify": {
       "post": {
         "description": "Check the table's stored files for the erased rows, and release the obligation when they are gone.\n\nRequires `can_maintain`. Send the predicate the obligation was recorded with; another one is refused with 400. An\nobligation of another table, or one already released, is refused with 409.\n\nA 200 does not mean the erasure is done: read `report.settled`. It is true when no branch's current version holds the\nrows, deleted rows and indexes included, and whatever is left in older versions is held only by the tags and branches\n`report.pinned_by` names. The obligation is then released. If anything is still held, the release of what holds it is\nscheduled, and the requester and each owner of the table are named in an `erasure_release_scheduled` event.\nOtherwise the obligation stays open and `obligation.open_surfaces` names what is still owed. An index built after the\nobligation was recorded always keeps it open, so drop the table's indexes and rebuild them after the release.\n\nThe call deletes the tags that hold the rows, lists them in `report.untagged` and announces each as deleted. It also\ndeletes the old versions nothing holds any more.\n\nEach table derived from this one is a surface `derived:<uuid>`, open until an obligation recorded on that table\nfollows this one. Derived tables the caller may not see are not named, only counted in one surface `derived`.\n\n`report.complete` covers every version kept on every branch. A data file that no version names and that is younger\nthan 7 days is not checked, because it may belong to a write still running.",
-        "operationId": "verify_erasure_management_v1_table__id__erasure__obligation_id__verify_post",
+        "operationId": "VerifyErasure",
         "parameters": [
           {
             "in": "path",
@@ -25792,7 +25809,7 @@
     "/management/v1/table/{id}/history": {
       "get": {
         "description": "The commit log of the table's main branch, newest first, a page at a time: what changed, when and by whom.\n\nRequires `can_get_metadata`. A delete's or an update's `predicate` names row values, so it is left out for a caller\nwithout `can_read_data`. A `page_token` that is not a version number is refused with 400.",
-        "operationId": "table_history_management_v1_table__id__history_get",
+        "operationId": "GetTableHistory",
         "parameters": [
           {
             "in": "path",
@@ -25907,7 +25924,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Table History",
+        "summary": "Get Table History",
         "tags": [
           "version-management"
         ]
@@ -25916,7 +25933,7 @@
     "/management/v1/table/{id}/labels/describe": {
       "post": {
         "description": "The labels the table carries, who set each and when, and the labels of its project it could carry.\n\nRequires `can_get_metadata`. A label that is only a marker has no value.",
-        "operationId": "describe_table_labels_management_v1_table__id__labels_describe_post",
+        "operationId": "DescribeTableLabels",
         "parameters": [
           {
             "in": "path",
@@ -26010,7 +26027,7 @@
     "/management/v1/table/{id}/labels/remove": {
       "post": {
         "description": "Remove a label from the table, and answer the labels it still carries.\n\nRequires `can_label`. A label the table does not carry is answered the same way.",
-        "operationId": "remove_table_label_management_v1_table__id__labels_remove_post",
+        "operationId": "RemoveTableLabel",
         "parameters": [
           {
             "in": "path",
@@ -26114,7 +26131,7 @@
     "/management/v1/table/{id}/labels/set": {
       "post": {
         "description": "Attach a label to the table, or change the value it carries, and answer the table's labels.\n\nRequires `can_label`, which the table's owner and modifiers hold. Refused with 400 when the table's project does not\ndefine the label for tables, or the definition does not allow the value. Setting the value the label already has\nchanges nothing and is not announced.",
-        "operationId": "set_table_label_management_v1_table__id__labels_set_post",
+        "operationId": "SetTableLabel",
         "parameters": [
           {
             "in": "path",
@@ -26218,7 +26235,7 @@
     "/management/v1/table/{id}/maintenance/disarm": {
       "post": {
         "description": "Remove every `lance.auto_cleanup.*` key from the branch's config, and answer the keys removed.\n\nRequires `can_maintain`. While such a key is set, Lance deletes old versions inside an ordinary commit, whatever\nshould have kept them. A new version is committed only when a key was set.",
-        "operationId": "disarm_commit_path_cleanup_management_v1_table__id__maintenance_disarm_post",
+        "operationId": "DisarmCommitPathCleanup",
         "parameters": [
           {
             "in": "path",
@@ -26330,7 +26347,7 @@
     "/management/v1/table/{id}/maintenance/preview": {
       "post": {
         "description": "The old versions `maintenance/run` would delete with the same body, and the tags that protect others.\n\nRequires `can_drop`. Changes nothing.",
-        "operationId": "preview_maintenance_management_v1_table__id__maintenance_preview_post",
+        "operationId": "PreviewMaintenance",
         "parameters": [
           {
             "in": "path",
@@ -26452,7 +26469,7 @@
     "/management/v1/table/{id}/maintenance/run": {
       "post": {
         "description": "Delete the table's old versions and the files only they use. This cannot be undone.\n\nRequires `can_drop`. A tagged version is kept, and so is one that a credential the catalog issued may still be\nreading. Refused with 409 (code 14) while a tag or branch of the table is being written.",
-        "operationId": "run_maintenance_management_v1_table__id__maintenance_run_post",
+        "operationId": "RunMaintenance",
         "parameters": [
           {
             "in": "path",
@@ -26574,7 +26591,7 @@
     "/management/v1/table/{id}/policy/delete": {
       "post": {
         "description": "Remove the table's maintenance policy; a table with none answers the same. Asks `can_drop` on the table.",
-        "operationId": "delete_table_policy_management_v1_table__id__policy_delete_post",
+        "operationId": "DeleteTablePolicy",
         "parameters": [
           {
             "in": "path",
@@ -26668,7 +26685,7 @@
     "/management/v1/table/{id}/policy/describe": {
       "post": {
         "description": "The table's maintenance policy, or `set: false` when it has none, and what governs the table now.\n\nThat is its own policy, else its nearest namespace's, else its project's, else the estate's defaults. Asks\n`can_get_metadata` on the table.",
-        "operationId": "describe_table_policy_management_v1_table__id__policy_describe_post",
+        "operationId": "DescribeTablePolicy",
         "parameters": [
           {
             "in": "path",
@@ -26711,7 +26728,7 @@
                       "$ref": "#/components/schemas/PolicyUnset"
                     }
                   ],
-                  "title": "Response Describe Table Policy Management V1 Table  Id  Policy Describe Post"
+                  "title": "Response Describetablepolicy"
                 }
               }
             },
@@ -26770,7 +26787,7 @@
     "/management/v1/table/{id}/policy/set": {
       "post": {
         "description": "Set the table's maintenance policy; a field the body omits keeps the value it has.\n\nAsks `can_drop` on the table, since a policy decides which versions are deleted. A table that ends meanwhile answers\n409 (code 14).",
-        "operationId": "set_table_policy_management_v1_table__id__policy_set_post",
+        "operationId": "SetTablePolicy",
         "parameters": [
           {
             "in": "path",
@@ -26874,7 +26891,7 @@
     "/management/v1/table/{id}/protection": {
       "get": {
         "description": "Read whether a table is protected from being dropped.\n\nRequires `can_get_metadata` on the table. `set_by` names who protected it.",
-        "operationId": "get_table_protection_management_v1_table__id__protection_get",
+        "operationId": "GetTableProtection",
         "parameters": [
           {
             "in": "path",
@@ -26966,7 +26983,7 @@
       },
       "post": {
         "description": "Protect a table from being dropped, or stop protecting it.\n\nRequires `can_set_protection` on the table. While it is protected, dropping, deregistering or renaming it is refused\nwith 409 unless the request sends `force=true`. It can still be written to. The table gets no new version. Protecting\nit is refused with 409 while it is being dropped or deregistered.",
-        "operationId": "set_table_protection_management_v1_table__id__protection_post",
+        "operationId": "SetTableProtection",
         "parameters": [
           {
             "in": "path",
@@ -27070,7 +27087,7 @@
     "/management/v1/table/{id}/provenance": {
       "get": {
         "description": "Describe the commit that made one version of a table, and the tables it read.\n\nRequires `can_get_metadata` on the table. Tables the caller may not see are left out, and `complete` is then false. A\nbranch that was deleted and created again under its name answers only for the versions it has had since.\n\nRefused with 404 when the table has no such branch or no commit of that version is recorded, and with 503 when the\ntable's branches cannot be read.",
-        "operationId": "version_provenance_management_v1_table__id__provenance_get",
+        "operationId": "GetVersionProvenance",
         "parameters": [
           {
             "in": "path",
@@ -27186,7 +27203,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Version Provenance",
+        "summary": "Get Version Provenance",
         "tags": [
           "lineage"
         ]
@@ -27195,7 +27212,7 @@
     "/management/v1/table/{id}/tasks": {
       "get": {
         "description": "Read what is pending for a table and how its last maintenance went.\n\nRequires `can_get_metadata` on the table. `trash` holds one entry for each dropped table of this name that the caller\nmay see, with the `uuid` an undrop takes. After its `expires_at` it cannot be restored, its grants are revoked and its\ndata is deleted. `maintenance` is the last maintenance pass of the table that holds the name now, and is left out when\nthere was none, or when `uuid` names a dropped table.",
-        "operationId": "table_tasks_management_v1_table__id__tasks_get",
+        "operationId": "GetTableTasks",
         "parameters": [
           {
             "in": "path",
@@ -27298,7 +27315,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Table Tasks",
+        "summary": "Get Table Tasks",
         "tags": [
           "table-management"
         ]
@@ -27307,7 +27324,7 @@
     "/management/v1/table/{id}/undrop": {
       "post": {
         "description": "Restore a dropped table under the name it had.\n\nRequires `can_drop` on the dropped table. Its data, versions, grants and records come back as they were; the caller is\ngranted nothing. When several tables were dropped under the name, `uuid` says which one.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request.\n\nRefused with 403, as without the permission, when neither a dropped table nor an existing one has the name, and\nwith 404 when only an existing one has it. It is refused with 409 after the recovery window ended, when several\ntables were dropped under the name and `uuid` is not sent (the error lists them), when another table holds the\nname, and when the namespace was replaced or is being dropped. A refused restore leaves the table in the trash.",
-        "operationId": "undrop_table_management_v1_table__id__undrop_post",
+        "operationId": "UndropTable",
         "parameters": [
           {
             "in": "path",
@@ -27438,7 +27455,7 @@
     "/management/v1/table/{id}/upstream": {
       "get": {
         "description": "List the tables a table was written from, and the links between them.\n\nRequires `can_get_metadata` on the table. The answer goes back at most `depth` links and holds at most 500 tables, and\neach link carries the newest commit that declared it. Tables the caller may not see are left out with their links.\n`complete` is false when any was left out or more lie beyond.",
-        "operationId": "table_upstream_management_v1_table__id__upstream_get",
+        "operationId": "GetTableUpstream",
         "parameters": [
           {
             "in": "path",
@@ -27537,7 +27554,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Table Upstream",
+        "summary": "Get Table Upstream",
         "tags": [
           "lineage"
         ]
@@ -27546,7 +27563,7 @@
     "/management/v1/tables": {
       "get": {
         "description": "Search the tables of every warehouse, a page at a time.\n\nA table is answered when it matches every filter given and the caller holds `can_get_metadata` on it. With no\nfilter, every such table is listed. A page may be short, or empty, while more tables follow: read on while the answer\nhas a `page_token`. A page token this search did not give is refused with 400.",
-        "operationId": "search_tables_management_v1_tables_get",
+        "operationId": "SearchTables",
         "parameters": [
           {
             "description": "Text a table's name holds, whatever its case (`orders` finds `acme$sales$Orders`), or a table's uuid, which finds that table. At most 255 characters.",
@@ -27743,7 +27760,7 @@
     "/management/v1/trash/{kind}/{uuid}": {
       "delete": {
         "description": "Remove a trash entry whose bytes are gone, with every grant and record still kept for the object.\n\n`event` is the signed event that tells the object is purged. The catalog publishes it once the entry is removed, and\nrefuses with 400 a request without one and an event that names another object or another action.\n\nRequires `can_reclaim_trash`. Refused with 409 (code 19) while the object's location or one of its data directories\nstill holds a file, before the entry is released, for a location that is not the trashed table's own, and when a\nlive object holds its name or location again. A uuid with no trash entry is answered 404.",
-        "operationId": "end_trash_management_v1_trash__kind___uuid__delete",
+        "operationId": "EndTrash",
         "parameters": [
           {
             "in": "path",
@@ -27860,7 +27877,7 @@
     "/management/v1/trash/{kind}/{uuid}/credentials": {
       "post": {
         "description": "Issue a credential that can delete the bytes of one trashed table, at its location and in its data directories only.\n\nRequires `can_reclaim_trash`. Refused with 409 (code 19) before the entry is released, for a location that is not\nthe trashed table's own, and while a live table or a registered clone still uses the bytes. A uuid with no trash\nentry is answered 404. Once the bytes are gone, end the entry with `DELETE /management/v1/trash/{kind}/{uuid}`.",
-        "operationId": "vend_reclaim_credentials_management_v1_trash__kind___uuid__credentials_post",
+        "operationId": "VendReclaimCredentials",
         "parameters": [
           {
             "in": "path",
@@ -27967,7 +27984,7 @@
     "/management/v1/trash/{kind}/{uuid}/refusals": {
       "post": {
         "description": "Count a failed attempt to reclaim a trash entry, with its reason, and answer the number of attempts.\n\nRequires `can_reclaim_trash`. Entries refused often are taken up after the others; the count decides nothing else. A\nuuid with no trash entry is answered 404.",
-        "operationId": "note_trash_refusal_management_v1_trash__kind___uuid__refusals_post",
+        "operationId": "NoteTrashRefusal",
         "parameters": [
           {
             "in": "path",
@@ -28084,7 +28101,7 @@
     "/management/v1/trash/{kind}/{uuid}/release": {
       "post": {
         "description": "Release a dropped table or namespace whose undrop deadline has passed: every grant on it is revoked, for good.\n\nRequires `can_reclaim_trash`. Each person who loses a grant is named in an event. The bytes stay until the trash entry\nis reclaimed.\n\nRefused with 409 (code 19) before the deadline, while another request is still acting on the object or its events are\nnot sent yet, and when a live object holds its name or location again. An undrop racing this at the deadline is\ndecided for exactly one of them. A uuid with no trash entry is answered 404. After a failure the release can be sent\nagain.",
-        "operationId": "release_trash_management_v1_trash__kind___uuid__release_post",
+        "operationId": "ReleaseTrash",
         "parameters": [
           {
             "in": "path",
@@ -28191,7 +28208,7 @@
     "/management/v1/warehouse/{id}/access/check": {
       "post": {
         "description": "Tell whether `user` holds `relation` on the warehouse.\n\nRequires `can_read_assignments`. `relation` is a `can_*` action of a warehouse, and any other is refused with 400\n(code 13). A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused\nwith 406 where authorization is off, and 503 when the authorization service does not answer.",
-        "operationId": "check_warehouse_access_management_v1_warehouse__id__access_check_post",
+        "operationId": "CheckWarehouseAccess",
         "parameters": [
           {
             "in": "path",
@@ -28295,7 +28312,7 @@
     "/management/v1/warehouse/{id}/access/declared": {
       "get": {
         "description": "List the grants on the warehouse that git declares.\n\nRequires `can_read_assignments` on the warehouse, or `can_declare_grants` on the estate, which the identity that\napplies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that\nidentity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a\nstore does not answer.",
-        "operationId": "warehouse_declared_grants_management_v1_warehouse__id__access_declared_get",
+        "operationId": "ListWarehouseDeclaredGrants",
         "parameters": [
           {
             "in": "path",
@@ -28380,7 +28397,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Warehouse Declared Grants",
+        "summary": "List Warehouse Declared Grants",
         "tags": [
           "access"
         ]
@@ -28389,7 +28406,7 @@
     "/management/v1/warehouse/{id}/access/grant": {
       "post": {
         "description": "Grant one relation on the warehouse to a user or to a role's assignees.\n\nRequires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`\nonly one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.\n\nThe identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is\nrecorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant\nthat would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another\nproject, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's\ndeclaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the\nauthorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.",
-        "operationId": "grant_warehouse_access_management_v1_warehouse__id__access_grant_post",
+        "operationId": "GrantWarehouseAccess",
         "parameters": [
           {
             "in": "path",
@@ -28493,7 +28510,7 @@
     "/management/v1/warehouse/{id}/access/graph": {
       "post": {
         "description": "Return the warehouse's direct grants and its project, as a graph.\n\nAn edge runs from a subject to the warehouse for a grant, and from the warehouse to its project. Requires\n`can_read_assignments`. Refused with 406 where authorization is off, and 503 when the authorization service does not\nanswer.",
-        "operationId": "graph_warehouse_access_management_v1_warehouse__id__access_graph_post",
+        "operationId": "GraphWarehouseAccess",
         "parameters": [
           {
             "in": "path",
@@ -28587,7 +28604,7 @@
     "/management/v1/warehouse/{id}/access/list": {
       "post": {
         "description": "List who may do what on the warehouse: the subjects holding each `can_*` action.\n\nRequires `can_read_assignments`. Counts what is held through a role or through the project. `truncated` is true where\nan action's list may be missing holders. Refused with 406 where authorization is off, and 503 when the\nauthorization service does not answer.",
-        "operationId": "list_warehouse_access_management_v1_warehouse__id__access_list_post",
+        "operationId": "ListWarehouseAccess",
         "parameters": [
           {
             "in": "path",
@@ -28681,7 +28698,7 @@
     "/management/v1/warehouse/{id}/access/my-permissions": {
       "post": {
         "description": "Tell the caller which `can_*` actions it holds on the warehouse.\n\nRequires `can_get_metadata`. Refused with 406 where authorization is off, and 503 when the authorization service does\nnot answer.",
-        "operationId": "my_warehouse_permissions_management_v1_warehouse__id__access_my_permissions_post",
+        "operationId": "ListMyWarehousePermissions",
         "parameters": [
           {
             "in": "path",
@@ -28766,7 +28783,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "My Warehouse Permissions",
+        "summary": "List My Warehouse Permissions",
         "tags": [
           "access"
         ]
@@ -28775,7 +28792,7 @@
     "/management/v1/warehouse/{id}/access/revoke": {
       "post": {
         "description": "Revoke one relation on the warehouse from a user or from a role's assignees.\n\nRequires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity\nthat applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.\nRefused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a\nrelation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.",
-        "operationId": "revoke_warehouse_access_management_v1_warehouse__id__access_revoke_post",
+        "operationId": "RevokeWarehouseAccess",
         "parameters": [
           {
             "in": "path",
@@ -28879,7 +28896,7 @@
     "/management/v1/warehouse/{id}/managed-access/describe": {
       "post": {
         "description": "Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.\n\nRequires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.\nFalse where authorization is off. Refused with 503 when the authorization service does not answer.",
-        "operationId": "get_warehouse_managed_access_management_v1_warehouse__id__managed_access_describe_post",
+        "operationId": "GetWarehouseManagedAccess",
         "parameters": [
           {
             "in": "path",
@@ -28973,7 +28990,7 @@
     "/management/v1/warehouse/{id}/managed-access/set": {
       "post": {
         "description": "Switch managed access on or off for the warehouse and everything in it.\n\nWhile it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,\nnor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can\nswitch it off.\n\nRequires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the\nestate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when\nthe authorization service does not answer. A repeat changes nothing.",
-        "operationId": "set_warehouse_managed_access_management_v1_warehouse__id__managed_access_set_post",
+        "operationId": "SetWarehouseManagedAccess",
         "parameters": [
           {
             "in": "path",
@@ -29077,7 +29094,7 @@
     "/management/v1/warehouses": {
       "get": {
         "description": "List the warehouses the caller may see, oldest first.\n\nOnly those the caller holds `can_get_metadata` on are answered. A page may be short, or empty, while more warehouses\nfollow: read on while the answer has a `page_token`.",
-        "operationId": "list_warehouses_management_v1_warehouses_get",
+        "operationId": "ListWarehouses",
         "parameters": [
           {
             "in": "query",
@@ -29195,7 +29212,7 @@
       },
       "post": {
         "description": "Create a warehouse and its bucket.\n\nRequires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes\nthe warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store\nis tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are\nsent, and one that was deleted with its data kept is brought back.\n\nA bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that\nbelongs to no warehouse, and requires `can_adopt_bucket` on the estate.\n\n`managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the\nestate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.\n\nRefused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store\nfails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when\nthe warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the\nwarehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs\nto another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only\nas described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503\nthat the store could not be tested: send the request again.",
-        "operationId": "create_warehouse_management_v1_warehouses_post",
+        "operationId": "CreateWarehouse",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -29290,7 +29307,7 @@
     "/management/v1/warehouses/{warehouse_id}": {
       "delete": {
         "description": "Delete a warehouse.\n\nRequires `can_administer` on its project. The warehouse must be empty and unprotected, unless the request says otherwise:\n\n- `cascade=true` removes its namespaces and tables with it, and what is in its trash can no longer be restored.\n- `purge_bucket=true` deletes the bucket and all its data for good. Without it the bucket and the data stay, and\n  both the id and the bucket stay reserved: creating the same warehouse again brings it back, and deleting it again\n  with `purge_bucket=true` frees them.\n- `force=true` also deletes a protected warehouse and, with `cascade=true`, the protected namespaces and tables in\n  it.\n\nA warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when\nit is empty: these three options are refused with 400 for it.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the\nfirst attempt finished: look at the warehouse, then use a new key.\n\nRefused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected\nor still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without\n`purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the\nwarehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.\n\nA refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A\ndelete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,\n`tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send\nthe request again to finish.",
-        "operationId": "delete_warehouse_management_v1_warehouses__warehouse_id__delete",
+        "operationId": "DeleteWarehouse",
         "parameters": [
           {
             "in": "path",
@@ -29431,7 +29448,7 @@
       },
       "get": {
         "description": "Read a warehouse.\n\nRequires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that\napplies the declaration. Refused with 404 when the caller may read it and it does not exist.",
-        "operationId": "get_warehouse_management_v1_warehouses__warehouse_id__get",
+        "operationId": "GetWarehouse",
         "parameters": [
           {
             "in": "path",
@@ -29525,7 +29542,7 @@
     "/management/v1/warehouses/{warehouse_id}/activate": {
       "post": {
         "description": "Put a suspended warehouse back in use.\n\nRequires `can_create_warehouse` on its project. A warehouse that is already active is answered as it is.\n\nRefused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by\na declaration, which only the identity that applies the declaration may change.",
-        "operationId": "activate_warehouse_management_v1_warehouses__warehouse_id__activate_post",
+        "operationId": "ActivateWarehouse",
         "parameters": [
           {
             "in": "path",
@@ -29619,7 +29636,7 @@
     "/management/v1/warehouses/{warehouse_id}/deactivate": {
       "post": {
         "description": "Suspend a warehouse.\n\nRequires `can_create_warehouse` on its project. Until it is activated again, every operation on a namespace or table in\nit is refused with 403, except revoking a grant. Its data and grants stay. A warehouse that is already suspended is\nanswered as it is.\n\nRefused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by\na declaration, which only the identity that applies the declaration may change.",
-        "operationId": "deactivate_warehouse_management_v1_warehouses__warehouse_id__deactivate_post",
+        "operationId": "DeactivateWarehouse",
         "parameters": [
           {
             "in": "path",
@@ -29713,7 +29730,7 @@
     "/management/v1/warehouses/{warehouse_id}/grants": {
       "get": {
         "description": "List every grant made on the warehouse and on each namespace and table in it.\n\nRequires `can_read_assignments` on the warehouse. Refused with 400 (code 13) for a malformed `user` or a `relation`\nnobody can be granted there, 406 where authorization is off, and 503 when a store does not answer.",
-        "operationId": "list_warehouse_grants_management_v1_warehouses__warehouse_id__grants_get",
+        "operationId": "ListWarehouseGrants",
         "parameters": [
           {
             "in": "path",
@@ -29898,7 +29915,7 @@
     "/management/v1/warehouses/{warehouse_id}/protection": {
       "post": {
         "description": "Protect a warehouse from being deleted, or stop protecting it.\n\nRequires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends\n`force=true`. Protecting it again keeps the name of who did so first.\n\nRefused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by\na declaration, which only the identity that applies the declaration may change.",
-        "operationId": "set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post",
+        "operationId": "SetWarehouseProtection",
         "parameters": [
           {
             "in": "path",
@@ -30002,7 +30019,7 @@
     "/management/v1/warehouses/{warehouse_id}/release": {
       "post": {
         "description": "Stop managing a warehouse by a declaration.\n\nRequires `can_declare_warehouses` on the estate. The warehouse keeps its namespaces, data, grants, status and protection,\nand from then on its project's administrators change and delete it. A warehouse that no declaration manages is answered\nas it is, to an administrator of its project.\n\nRefused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the\nwarehouse does not exist or the caller may not change it, and 409 while it is being deleted.",
-        "operationId": "release_warehouse_management_v1_warehouses__warehouse_id__release_post",
+        "operationId": "ReleaseWarehouse",
         "parameters": [
           {
             "in": "path",
@@ -30096,7 +30113,7 @@
     "/management/v1/warehouses/{warehouse_id}/statistics": {
       "get": {
         "description": "Count the tables and namespaces beneath a warehouse, or beneath one namespace in it.\n\nRequires `can_get_metadata` on the warehouse, and on the namespace when one is named. The counts include tables and\nnamespaces the caller may not see, but not a table in the trash. The same counts are given for each namespace directly\nthere that the caller may describe.\n\nRefused with 403 without the permission on the warehouse, whether or not it exists; 404 when the namespace does not exist\nor the caller may not describe it; 400 when the namespace is not in the warehouse; and 503 when the counts cannot be\nread.",
-        "operationId": "warehouse_statistics_management_v1_warehouses__warehouse_id__statistics_get",
+        "operationId": "GetWarehouseStatistics",
         "parameters": [
           {
             "in": "path",
@@ -30200,7 +30217,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Warehouse Statistics",
+        "summary": "Get Warehouse Statistics",
         "tags": [
           "warehouse-statistics"
         ]
@@ -30209,7 +30226,7 @@
     "/management/v1/warehouses/{warehouse_id}/trash": {
       "get": {
         "description": "List the dropped tables and namespaces of a warehouse.\n\nRequires `can_get_metadata` on the warehouse, and answers only the dropped objects the caller holds it on too, by name.\nEach entry has the name and `uuid` that an undrop takes, and the time after which it cannot be restored. A page may be\nshort, or empty, while more objects follow: read on while the answer has a `page_token`.\n\nRefused with 403 when the warehouse does not exist, as without the permission.",
-        "operationId": "list_warehouse_trash_management_v1_warehouses__warehouse_id__trash_get",
+        "operationId": "ListWarehouseTrash",
         "parameters": [
           {
             "in": "path",
@@ -30356,7 +30373,7 @@
     "/management/v1/warehouses/{warehouse_id}/validate": {
       "post": {
         "description": "Test that a warehouse's object store confines the credentials issued for it.\n\nRequires `can_create_warehouse` on its project. The test issues credentials for a new path under `_validate/` in the\nbucket, writes and reads there, and tries what the store must refuse: writing outside the path, writing an object a\nsecond time when the write says it must be new, and, with a writer's credentials, writing a final manifest or a tag or\nbranch. What it wrote is removed. Every check is reported, also after one failed, and the answer is 200 either way:\nread `outcome`. `enforced` is left out when the store could not be asked.\n\nRefused with 404 when the warehouse does not exist or the caller lacks the permission, and with 406 when it is in\nanother object store than the catalog's.",
-        "operationId": "validate_warehouse_credentials_management_v1_warehouses__warehouse_id__validate_post",
+        "operationId": "ValidateWarehouseCredentials",
         "parameters": [
           {
             "in": "path",
@@ -30449,7 +30466,7 @@
     },
     "/readyz": {
       "get": {
-        "operationId": "readyz_readyz_get",
+        "operationId": "Readyz",
         "responses": {
           "200": {
             "content": {
@@ -30491,7 +30508,7 @@
     "/v1/materialized_view/{id}/create": {
       "post": {
         "description": "Not supported (406): the catalog serves no materialized views.",
-        "operationId": "create_materialized_view_v1_materialized_view__id__create_post",
+        "operationId": "CreateMaterializedView",
         "parameters": [
           {
             "in": "path",
@@ -30655,7 +30672,7 @@
     "/v1/materialized_view/{id}/refresh": {
       "post": {
         "description": "Not supported (406): the catalog serves no materialized views.",
-        "operationId": "refresh_materialized_view_v1_materialized_view__id__refresh_post",
+        "operationId": "RefreshMaterializedView",
         "parameters": [
           {
             "in": "path",
@@ -30816,7 +30833,7 @@
     "/v1/namespace/{id}/create": {
       "post": {
         "description": "Create a namespace.\n\nRequires `can_create_namespace` on the warehouse or namespace it is created in; the caller becomes its owner. `mode`\nsays what happens when the namespace exists: `Create`, the default, is refused with 409, `ExistOk` keeps it unchanged\nand grants the caller nothing, and `Overwrite`, which needs `can_delete` on the namespace, drops it when it is empty and\ncreates a new one.\n\nThe property `rask.requires_run` set to `true` makes every write that adds data beneath the namespace name its run. Only\nan administrator of the project may declare it, only when the namespace is created, or remove it with an `Overwrite`.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request.\n\nRefused with 400 when the name, `mode` or a property is not valid or the namespace would be nested too deep, 403\nwhen the parent does not exist, as without the permission, and 409 when an `Overwrite` finds the namespace holding\nsomething, protected, or with dropped objects that could still be restored into it. Refused with 409 (code 14), to be\nsent again, while the parent, or the namespace an `Overwrite` replaces, is being dropped.",
-        "operationId": "create_namespace_v1_namespace__id__create_post",
+        "operationId": "CreateNamespace",
         "parameters": [
           {
             "in": "path",
@@ -31006,7 +31023,7 @@
     "/v1/namespace/{id}/describe": {
       "post": {
         "description": "Return a namespace's properties.\n\nRequires `can_get_metadata` on the namespace. Refused with 404 when it does not exist.",
-        "operationId": "describe_namespace_v1_namespace__id__describe_post",
+        "operationId": "DescribeNamespace",
         "parameters": [
           {
             "in": "path",
@@ -31167,7 +31184,7 @@
     "/v1/namespace/{id}/drop": {
       "post": {
         "description": "Drop a namespace, and with `behavior` `Cascade` everything in it.\n\nRequires `can_delete` on the namespace. `behavior` is `Restrict`, the default, which drops only an empty namespace,\nor `Cascade`.\n\nA namespace that does not exist is refused with 403, as without the permission. With `mode` `Skip`, a caller who can see\na namespace or the warehouse above it is answered success instead, and nothing is dropped. A namespace that exists and\nthat the caller cannot see is answered the same, so to learn that a namespace is gone, look for it. With authorization\nswitched off, `Fail`, the default, answers 404 and `Skip` answers success.\n\nWhere the warehouse has a recovery window, a `Cascade` can be undone until it ends: the namespace and all it held go to\nthe trash, and `transaction_id` names each table's later deletion. `purge=true` deletes them now and needs\n`can_skip_recovery_window` on the namespace. A `Cascade` that fails part way leaves what it had not reached; send it\nagain to finish.\n\nA namespace that is protected, or whose `Cascade` would reach something protected, is refused with 409 unless\n`force=true`, which for what is inside it needs `can_override_descendant_protection` on the namespace.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the\nfirst attempt finished: look at the namespace, then use a new key.\n\nAlso refused with 403 at the root, and with 409 (code 3) when a `Restrict` finds the namespace not empty, or when\ndropped objects could still be restored into a namespace this drop ends for good. `holds` names those objects.\nRestore them first, or hold `can_skip_recovery_window`. Refused with 409 (code 14), to be sent again, while another\nrequest is dropping the namespace, and for about 15 minutes after one that stopped before it was done. A drop that\ncan be undone is refused the same way while a namespace above this one, or one inside it, is being dropped.",
-        "operationId": "drop_namespace_v1_namespace__id__drop_post",
+        "operationId": "DropNamespace",
         "parameters": [
           {
             "in": "path",
@@ -31357,7 +31374,7 @@
     "/v1/namespace/{id}/exists": {
       "post": {
         "description": "Answer 200 with an empty body when a namespace exists, and 404 when it does not.\n\nRequires `can_get_metadata` on the namespace.",
-        "operationId": "namespace_exists_v1_namespace__id__exists_post",
+        "operationId": "NamespaceExists",
         "parameters": [
           {
             "in": "path",
@@ -31511,7 +31528,7 @@
     "/v1/namespace/{id}/list": {
       "get": {
         "description": "List the namespaces directly inside a namespace, or the warehouses at the root.\n\nRequires `can_get_metadata` on the namespace. Only the namespaces the caller holds `can_get_metadata` on are answered,\nin name order. A page may be short, or empty, while more namespaces follow: read on while the answer has a `page_token`.",
-        "operationId": "list_namespaces_v1_namespace__id__list_get",
+        "operationId": "ListNamespaces",
         "parameters": [
           {
             "in": "path",
@@ -31690,7 +31707,7 @@
     "/v1/namespace/{id}/table/list": {
       "get": {
         "description": "List the tables directly inside a namespace.\n\nRequires `can_get_metadata` on the namespace. Only the tables the caller holds `can_get_metadata` on are answered, in\nname order. `include_declared=false` leaves out the tables that were declared and never written to. A page may be\nshort, or empty, while more tables follow: read on while the answer has a `page_token`.",
-        "operationId": "list_tables_v1_namespace__id__table_list_get",
+        "operationId": "ListTables",
         "parameters": [
           {
             "in": "path",
@@ -31879,7 +31896,7 @@
     "/v1/table": {
       "get": {
         "description": "List the tables of every warehouse.\n\nOnly the tables the caller holds `can_get_metadata` on are answered, by full name and in name order.\n`include_declared=false` leaves out the tables that were declared and never written to; one whose bucket is gone or\nrefuses the catalog stays in. A page may be short, or empty, while more tables follow: read on while the answer has a\n`page_token`. The tables of a deactivated warehouse are listed too, though every operation on them except revoking\naccess is refused.\n\nRefused with 503 when a warehouse's storage has to be read and does not answer.",
-        "operationId": "list_all_tables_v1_table_get",
+        "operationId": "ListAllTables",
         "parameters": [
           {
             "in": "query",
@@ -32049,7 +32066,7 @@
     "/v1/table/batch-commit": {
       "post": {
         "description": "Not supported (406), and none of the operations in the body is run.\n\nCommit each table with `POST /v1/table/{id}/version/create`, and declare or deregister each with its own call.",
-        "operationId": "batch_commit_tables_v1_table_batch_commit_post",
+        "operationId": "BatchCommitTables",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -32204,7 +32221,7 @@
     "/v1/table/version/batch-create": {
       "post": {
         "description": "Not supported (406). Commit each table with `POST /v1/table/{id}/version/create`.",
-        "operationId": "batch_create_table_versions_v1_table_version_batch_create_post",
+        "operationId": "BatchCreateTableVersions",
         "parameters": [
           {
             "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
@@ -32359,7 +32376,7 @@
     "/v1/table/{id}/add_columns": {
       "post": {
         "description": "Add columns computed from SQL expressions, as one new version of the table.\n\nA column computed from a classified one also needs `can_classify`.",
-        "operationId": "add_columns_v1_table__id__add_columns_post",
+        "operationId": "AlterTableAddColumns",
         "parameters": [
           {
             "in": "path",
@@ -32520,7 +32537,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Add Columns",
+        "summary": "Alter Table Add Columns",
         "tags": [
           "columns"
         ]
@@ -32529,7 +32546,7 @@
     "/v1/table/{id}/alter_columns": {
       "post": {
         "description": "Rename columns, or change their type or nullability, as one new version of the table.",
-        "operationId": "alter_columns_v1_table__id__alter_columns_post",
+        "operationId": "AlterTableAlterColumns",
         "parameters": [
           {
             "in": "path",
@@ -32690,7 +32707,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Alter Columns",
+        "summary": "Alter Table Alter Columns",
         "tags": [
           "columns"
         ]
@@ -32699,7 +32716,7 @@
     "/v1/table/{id}/analyze_plan": {
       "post": {
         "description": "Run a query and return its plan with the measured cost of each step, as a JSON string.\n\nRequires `can_read_data` on the table. The query is held to the same size limit as one that returns rows. Refused with\n400 when it exceeds the limit or is not valid, 404 when the table or version does not exist, and 406 for a branch other\nthan main. The problem body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.",
-        "operationId": "analyze_table_query_plan_v1_table__id__analyze_plan_post",
+        "operationId": "AnalyzeTableQueryPlan",
         "parameters": [
           {
             "in": "path",
@@ -32851,7 +32868,7 @@
     "/v1/table/{id}/backfill_column": {
       "post": {
         "description": "Not supported (406): the catalog runs no backfill.",
-        "operationId": "backfill_column_v1_table__id__backfill_column_post",
+        "operationId": "AlterTableBackfillColumns",
         "parameters": [
           {
             "in": "path",
@@ -32996,7 +33013,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Backfill Column",
+        "summary": "Alter Table Backfill Columns",
         "tags": [
           "columns"
         ]
@@ -33005,7 +33022,7 @@
     "/v1/table/{id}/branches/create": {
       "post": {
         "description": "Create a branch from main, or from the branch and version the body names.\n\nAnnounced as a `table_branch_created` event.",
-        "operationId": "create_table_branch_v1_table__id__branches_create_post",
+        "operationId": "CreateTableBranch",
         "parameters": [
           {
             "in": "path",
@@ -33169,7 +33186,7 @@
     "/v1/table/{id}/branches/delete": {
       "post": {
         "description": "Delete a branch, with the branches nested inside it.\n\nRequires `can_drop`; the table's deletion protection does not prevent it. When the table's warehouse keeps deleted\nobjects for a time, the branch can be brought back until then with `POST\n/management/v1/table/{id}/branches/restore`. Otherwise, or while an erasure of the table is open, it is gone at\nonce, and the files only it held can be cleaned up.\n\n`purge=true` deletes for good at once. Where the warehouse would have kept the branch, that also requires\n`can_skip_recovery_window`.\n\nEach branch removed is announced as a `table_branch_deleted` event, also when the delete stops part-way. Refused\nwith 409 (code 19) while a tag names a version on the branch or another branch was created from it: delete that\nfirst. Refused with 409 (code 14) when the branches change or an erasure of the table starts meanwhile: retry it.",
-        "operationId": "delete_table_branch_v1_table__id__branches_delete_post",
+        "operationId": "DeleteTableBranch",
         "parameters": [
           {
             "in": "path",
@@ -33323,7 +33340,7 @@
     "/v1/table/{id}/branches/list": {
       "post": {
         "description": "List the table's branches, a page at a time. Main and deleted branches are not listed.",
-        "operationId": "list_table_branches_v1_table__id__branches_list_post",
+        "operationId": "ListTableBranches",
         "parameters": [
           {
             "in": "path",
@@ -33502,7 +33519,7 @@
     "/v1/table/{id}/count_rows": {
       "post": {
         "description": "Count the rows of a table, answered as a bare number.\n\nRequires `can_read_data` on the table. `predicate` counts only the rows matching a SQL condition, and `version` and\n`branch` choose what is counted. Refused with 400 when the condition is not valid, and with 404 when the table, version\nor branch does not exist.",
-        "operationId": "count_table_rows_v1_table__id__count_rows_post",
+        "operationId": "CountTableRows",
         "parameters": [
           {
             "in": "path",
@@ -33554,7 +33571,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Count Table Rows V1 Table  Id  Count Rows Post",
+                  "title": "Response Counttablerows",
                   "type": "integer"
                 }
               }
@@ -33664,7 +33681,7 @@
     "/v1/table/{id}/create": {
       "post": {
         "description": "Create a table from the rows of an Arrow IPC stream.\n\nRequires `can_create_table` on the namespace; the caller becomes the table's owner. `mode` says what happens when the\ntable exists: `Create`, the default, is refused with 409, `ExistOk` keeps it unchanged, and `Overwrite`, which needs\n`can_drop` on the table, replaces its rows and schema in a new version, keeping its grants and earlier versions. A\nprotected table can be overwritten, since protection only stops a drop. `properties` is a JSON object of strings.\n\n`data_base`, which may be repeated, spreads the table's files over other buckets, and `external_blob_base` names one\nlocation its blob columns may point into. The catalog must have approved each.\n\nThe `x-rask-*` headers name the run that writes the table and the tables it read. A namespace may require them.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request, and with 409 (code 14) when it is not known\nwhether an `Overwrite` sent under it was written: read the table, then use a new key.\n\nRefused with 400 when the body is not an Arrow IPC stream, when `storage_options` are sent, or when the properties\nask for a format other than Lance, and with 403 when the namespace does not exist, as without the permission.",
-        "operationId": "create_table_v1_table__id__create_post",
+        "operationId": "CreateTable",
         "parameters": [
           {
             "in": "path",
@@ -33987,7 +34004,7 @@
     "/v1/table/{id}/create_index": {
       "post": {
         "description": "Not supported (406): build the vector index on your own compute, by calling pylance's `create_index` on the table.\n\nOpen the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.",
-        "operationId": "create_index_v1_table__id__create_index_post",
+        "operationId": "CreateTableIndex",
         "parameters": [
           {
             "in": "path",
@@ -34132,7 +34149,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Create Index",
+        "summary": "Create Table Index",
         "tags": [
           "index"
         ]
@@ -34141,7 +34158,7 @@
     "/v1/table/{id}/create_scalar_index": {
       "post": {
         "description": "Not supported (406): build the index on your own compute, by calling pylance's `create_scalar_index` on the table.\n\nOpen the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.",
-        "operationId": "create_scalar_index_v1_table__id__create_scalar_index_post",
+        "operationId": "CreateTableScalarIndex",
         "parameters": [
           {
             "in": "path",
@@ -34286,7 +34303,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Create Scalar Index",
+        "summary": "Create Table Scalar Index",
         "tags": [
           "index"
         ]
@@ -34295,7 +34312,7 @@
     "/v1/table/{id}/declare": {
       "post": {
         "description": "Reserve a name and a storage location for a table that has no data yet.\n\nRequires `can_create_table` on the namespace; the caller becomes the table's owner. The catalog chooses the location and\nanswers it, with storage credentials to write the table there unless `vend_credentials` is false. The table exists once\nits first version is committed.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response, without its credentials. The key is refused with 400 for any other request.\n\nRefused with 400 when the request names a `location` or asks for a format other than Lance, 403 when the namespace\ndoes not exist, as without the permission, 406 when it sends other `properties`, which a declaration cannot keep,\nand 409 when the name is taken. When credentials were asked for and cannot be issued, the declaration is undone.",
-        "operationId": "declare_table_v1_table__id__declare_post",
+        "operationId": "DeclareTable",
         "parameters": [
           {
             "in": "path",
@@ -34485,7 +34502,7 @@
     "/v1/table/{id}/delete": {
       "post": {
         "description": "Delete the rows of a table that match a condition.\n\nRequires `can_write_data` on the table. The rows stay readable in the table's earlier versions.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response and writes nothing. The key is refused with 400 for any other request.\n\nRefused with 400 when the condition is not valid, with 404 when the branch does not exist, and with 403 when the\ntable does not, as without the permission.",
-        "operationId": "delete_from_table_v1_table__id__delete_post",
+        "operationId": "DeleteFromTable",
         "parameters": [
           {
             "in": "path",
@@ -34674,7 +34691,7 @@
     "/v1/table/{id}/deregister": {
       "post": {
         "description": "Take a table out of the catalog and leave its data where it is.\n\nRequires `can_deregister` on the table; only the estate administrator may deregister a table the catalog holds no\nidentity for. The table's grants, labels, contract and other records end with it, and registering its location again\nmakes a new table. Deleted branches that could still be restored are removed for good first, even when the request then\nfails. The answer names the location.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request.\n\nRefused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless\n`force=true`, or while maintenance or a branch operation holds its history.",
-        "operationId": "deregister_table_v1_table__id__deregister_post",
+        "operationId": "DeregisterTable",
         "parameters": [
           {
             "in": "path",
@@ -34854,7 +34871,7 @@
     "/v1/table/{id}/describe": {
       "post": {
         "description": "Describe a table: its location, its properties and, when asked for, its schema and statistics.\n\nRequires `can_get_metadata` on the table. `version` or `tag` describes an earlier version. `load_detailed_metadata`\nadds the version, schema, statistics and metadata, and `check_declared` says whether the table was only declared\nand never written to. `version` and `tag` are sent in the body. The other two may be sent in the body or the query,\nand the body wins.\n\nTemporary storage credentials are answered too, unless `vend_credentials` is false: the strongest the caller's\npermissions allow. When `vend_credentials` is true a caller who may not read the data is refused with 403, and\ncredentials that cannot be issued fail the request; when it is not set the answer then has none. A table with a\nclassified column is always answered without credentials.\n\nRefused with 400 when both `version` and `tag` are sent, 404 when the table, version or tag does not exist, and 406 for\na branch other than main, or a tag on one.",
-        "operationId": "describe_table_v1_table__id__describe_post",
+        "operationId": "DescribeTable",
         "parameters": [
           {
             "in": "path",
@@ -35063,7 +35080,7 @@
     "/v1/table/{id}/drop": {
       "post": {
         "description": "Drop a table.\n\nRequires `can_drop` on the table. Where its warehouse keeps a recovery window, the table goes to the trash with its data\nand its grants, and can be restored until the window ends. Otherwise the drop is final, and its data is deleted.\n`purge=true` skips the window, and asks `can_skip_recovery_window` on the table too. The name is free at once. When data\nis left to be deleted later, `transaction_id` in the answer names a transaction to follow.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request.\n\nRefused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless\n`force=true`, or when another request changed it meanwhile. A drop that keeps a recovery window is also refused with\n409 while another request drops a namespace above the table. After a 5xx error the drop may still complete by itself.",
-        "operationId": "drop_table_v1_table__id__drop_post",
+        "operationId": "DropTable",
         "parameters": [
           {
             "in": "path",
@@ -35226,7 +35243,7 @@
     "/v1/table/{id}/drop_columns": {
       "post": {
         "description": "Drop the named columns, as one new version of the table.",
-        "operationId": "drop_columns_v1_table__id__drop_columns_post",
+        "operationId": "AlterTableDropColumns",
         "parameters": [
           {
             "in": "path",
@@ -35387,7 +35404,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Drop Columns",
+        "summary": "Alter Table Drop Columns",
         "tags": [
           "columns"
         ]
@@ -35396,7 +35413,7 @@
     "/v1/table/{id}/exists": {
       "post": {
         "description": "Check that a table, or one version of it, exists.\n\nRequires `can_get_metadata` on the table. Answered with 200 and an empty body when it exists, and with 404 when the\ntable or the `version` asked for does not.",
-        "operationId": "table_exists_v1_table__id__exists_post",
+        "operationId": "TableExists",
         "parameters": [
           {
             "in": "path",
@@ -35550,7 +35567,7 @@
     "/v1/table/{id}/explain_plan": {
       "post": {
         "description": "Return the plan of a query without running it, as a JSON string.\n\nRequires `can_read_data` on the table. Refused with 400 when the query is not valid, 404 when the table or version does\nnot exist, and 406 for a branch other than main.",
-        "operationId": "explain_table_query_plan_v1_table__id__explain_plan_post",
+        "operationId": "ExplainTableQueryPlan",
         "parameters": [
           {
             "in": "path",
@@ -35702,7 +35719,7 @@
     "/v1/table/{id}/index/list": {
       "post": {
         "description": "List the indices of the table's main branch, a page at a time.\n\n`page_token`, `limit` and `version` are read from the request body and refused in the query. A `branch` is refused with\n406.",
-        "operationId": "list_table_indices_v1_table__id__index_list_post",
+        "operationId": "ListTableIndices",
         "parameters": [
           {
             "in": "path",
@@ -35863,7 +35880,7 @@
     "/v1/table/{id}/index/{index_name}/drop": {
       "post": {
         "description": "Drop a named index from the table's main branch, which commits a new version.\n\nA `branch` in the query or the body is refused with 406 and nothing is dropped. A body naming another index than\nthe path is refused with 400. A system index is refused with 406, and one the table does not hold with 404 (code\n6).",
-        "operationId": "drop_table_index_v1_table__id__index__index_name__drop_post",
+        "operationId": "DropTableIndex",
         "parameters": [
           {
             "in": "path",
@@ -36067,7 +36084,7 @@
     "/v1/table/{id}/index/{index_name}/stats": {
       "post": {
         "description": "The statistics of a named index on the table's main branch.\n\nA `branch` is refused with 406, and a body naming another index than the path with 400.",
-        "operationId": "describe_table_index_stats_v1_table__id__index__index_name__stats_post",
+        "operationId": "DescribeTableIndexStats",
         "parameters": [
           {
             "in": "path",
@@ -36237,7 +36254,7 @@
     "/v1/table/{id}/insert": {
       "post": {
         "description": "Insert the rows of an Arrow IPC stream into a table.\n\nRequires `can_write_data` on the table. `mode` is `append`, the default, or `overwrite`, which removes every row of the\nbranch first and keeps the table's schema. A protected table can be overwritten, since protection only stops a drop.\nColumns are matched by name and cast to the table's types.\n\nThe commit records the caller and the run named by the `x-rask-*` headers.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response and writes nothing. The key is refused with 400 for any other request.\n\nRefused with 400 when the body is not an Arrow IPC stream, when it lacks a column of the table or has another one,\nand when a value cannot be cast; with 404 when the branch does not exist; and with 403 when the table does not, as\nwithout the permission.",
-        "operationId": "insert_into_table_v1_table__id__insert_post",
+        "operationId": "InsertIntoTable",
         "parameters": [
           {
             "in": "path",
@@ -36534,7 +36551,7 @@
     "/v1/table/{id}/merge_insert": {
       "post": {
         "description": "Merge the rows of an Arrow IPC stream into a table, matching rows by the `on` columns.\n\nRequires `can_write_data` on the table. The `when_*` parameters choose what happens to rows that match, rows only the\nrequest has and rows only the table has; each `_filt` is a SQL condition that narrows the one before it. No index is\nbuilt.\n\nThe commit records the caller and the run named by the `x-rask-*` headers.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response and writes nothing. The key is refused with 400 for any other request.\n\nRefused with 400 when the body is not an Arrow IPC stream or a parameter is not valid, 404 when the branch does not\nexist, 403 when the table does not, as without the permission, and 406 when `timeout` is sent, which is not\nsupported.",
-        "operationId": "merge_insert_into_table_v1_table__id__merge_insert_post",
+        "operationId": "MergeInsertIntoTable",
         "parameters": [
           {
             "in": "path",
@@ -36943,7 +36960,7 @@
     "/v1/table/{id}/query": {
       "post": {
         "description": "Run a query on a table and return the matching rows as an Arrow IPC file.\n\nRequires `can_read_data` on the table. The answer is built in memory, so its size is limited: page with `k` and\n`offset`, or read a whole table through its changes or with storage credentials.\n\nRefused with 400 when `k` is 0 or its rows would exceed the limit, and when the query is not valid; with 404 when the\ntable or version does not exist; and with 406 for a branch other than main, which queries do not support. The problem\nbody of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.",
-        "operationId": "query_table_v1_table__id__query_post",
+        "operationId": "QueryTable",
         "parameters": [
           {
             "in": "path",
@@ -37098,7 +37115,7 @@
     "/v1/table/{id}/register": {
       "post": {
         "description": "Register a table that already exists in storage under a name.\n\nRequires `can_register_table` on the namespace; the caller becomes the table's owner. `location` is a path relative to\nthe storage root of the namespace. The data stays where it is, and from then on belongs to this table alone. A shallow\nclone may be registered by a caller who may read and tag each table it was cloned from.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request.\n\nRefused with 400 when the location is outside the storage root, inside storage the catalog reserves or part of\nanother table, one in the trash included; when it is too long for a write credential to name, in which case the error\nsays how many characters fit; or when the table there mixes data file versions, was created without stable row ids, or\nreads files from a location the catalog has not approved. It is refused with 403 when the table is a clone of one the\ncaller may not read or tag, or when the namespace does not exist, 406 when the table uses a Lance feature the catalog\ndoes not support or the request sends `properties` or the mode `Overwrite`, and 409 when the name is taken, or (code\n14) while another request is changing the table or the namespace; retry that one. A refused registration leaves\nnothing behind. When undoing it fails, the error says so and the catalog finishes later.",
-        "operationId": "register_table_v1_table__id__register_post",
+        "operationId": "RegisterTable",
         "parameters": [
           {
             "in": "path",
@@ -37281,7 +37298,7 @@
     "/v1/table/{id}/rename": {
       "post": {
         "description": "Rename a table, or move it to another namespace of its warehouse.\n\nNo data is copied, so it takes the same time for any size. The table keeps its versions, its own grants and its records,\nand after a move it inherits access from its new namespace. Within its namespace this requires `can_drop` on the table\nand `can_create_table` on the namespace. A move requires `can_move` on the table and `can_accept_moved_table` on the\ndestination, which in a namespace with managed access take the right to grant.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request, another destination included.\n\nRefused with 400 when the destination is in another warehouse, 403 when the table or the destination namespace does\nnot exist, as without the permission, and 409 when the new name is taken, while the table is protected, unless\n`force=true`, or when another request is moving the table or dropping the destination.",
-        "operationId": "rename_table_v1_table__id__rename_post",
+        "operationId": "RenameTable",
         "parameters": [
           {
             "in": "path",
@@ -37464,7 +37481,7 @@
     "/v1/table/{id}/restore": {
       "post": {
         "description": "Return a table to an earlier version.\n\nRequires `can_restore` on the table. This commits a new version that holds the data of the earlier one, and keeps the\nversions between them. `branch` restores a branch, and main is left as it is.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the\nfirst attempt finished: look at the table's versions, then use a new key.\n\nRefused with 404 when the branch or the version does not exist, and with 403 when the table does not, as without\nthe permission.",
-        "operationId": "restore_table_v1_table__id__restore_post",
+        "operationId": "RestoreTable",
         "parameters": [
           {
             "in": "path",
@@ -37653,7 +37670,7 @@
     "/v1/table/{id}/schema_metadata/update": {
       "post": {
         "description": "Merge a map of string values into the table's schema metadata, and answer the whole map as it stands afterwards.\n\nThe body is the map itself, or `{\"metadata\": {...}}` with an optional `id` and `branch` beside it. A key left out is\nkept, and a key set to null is deleted. The change is one new version of the table.\n\nA body branch that differs from the query's is refused with 400. So is a key under `lineage.*` or `rask.*`, set or\nnull, and a key that turns on a Lance feature the catalog does not serve.",
-        "operationId": "update_table_schema_metadata_v1_table__id__schema_metadata_update_post",
+        "operationId": "UpdateTableSchemaMetadata",
         "parameters": [
           {
             "in": "path",
@@ -37841,7 +37858,7 @@
     "/v1/table/{id}/stats": {
       "post": {
         "description": "Read a table's row count, size, fragments and indexes.\n\nRequires `can_get_metadata` on the table. The numbers are of main's latest version. A branch other than main is refused\nwith 406.",
-        "operationId": "get_table_stats_v1_table__id__stats_post",
+        "operationId": "GetTableStats",
         "parameters": [
           {
             "in": "path",
@@ -38002,7 +38019,7 @@
     "/v1/table/{id}/tags/create": {
       "post": {
         "description": "Tag a table version with a name you choose, and announce it as a `table_tag_created` event.\n\nA tagged version is kept when old versions are cleaned up. A name under `rask.clone.` or `rask.trash.` is the\ncatalog's own and is refused with 400.",
-        "operationId": "create_table_tag_v1_table__id__tags_create_post",
+        "operationId": "CreateTableTag",
         "parameters": [
           {
             "in": "path",
@@ -38166,7 +38183,7 @@
     "/v1/table/{id}/tags/delete": {
       "post": {
         "description": "Delete a tag from the table, and announce it as a `table_tag_deleted` event.\n\nRequires `can_drop` on the table, because a cleanup may then remove the version the tag kept. The table's deletion\nprotection does not prevent it. A name under `rask.clone.` or `rask.trash.` is the catalog's own and is refused with\n400.",
-        "operationId": "delete_table_tag_v1_table__id__tags_delete_post",
+        "operationId": "DeleteTableTag",
         "parameters": [
           {
             "in": "path",
@@ -38320,7 +38337,7 @@
     "/v1/table/{id}/tags/list": {
       "post": {
         "description": "List the table's tags, a page at a time.",
-        "operationId": "list_table_tags_v1_table__id__tags_list_post",
+        "operationId": "ListTableTags",
         "parameters": [
           {
             "in": "path",
@@ -38499,7 +38516,7 @@
     "/v1/table/{id}/tags/update": {
       "post": {
         "description": "Move an existing tag to another table version, and announce it as a `table_tag_updated` event.\n\nThe event carries the new version. A tag that already names the version is left as it is, and nothing is announced. A\nname under `rask.clone.` or `rask.trash.` is the catalog's own and is refused with 400.",
-        "operationId": "update_table_tag_v1_table__id__tags_update_post",
+        "operationId": "UpdateTableTag",
         "parameters": [
           {
             "in": "path",
@@ -38653,7 +38670,7 @@
     "/v1/table/{id}/tags/version": {
       "post": {
         "description": "The table version a tag points to.",
-        "operationId": "get_table_tag_version_v1_table__id__tags_version_post",
+        "operationId": "GetTableTagVersion",
         "parameters": [
           {
             "in": "path",
@@ -38807,7 +38824,7 @@
     "/v1/table/{id}/update": {
       "post": {
         "description": "Update the rows of a table that match a condition.\n\nRequires `can_write_data` on the table, and `can_classify` when an expression reads a classified column, since the copy\nwould carry no classification. An update that matches no row writes no version.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response and writes nothing. The key is refused with 400 for any other request.\n\nRefused with 400 when an expression is not valid, 404 when the branch does not exist, 403 when the table does not,\nas without the permission, and 406 when `properties` are sent, which an update cannot keep.",
-        "operationId": "update_table_v1_table__id__update_post",
+        "operationId": "UpdateTable",
         "parameters": [
           {
             "in": "path",
@@ -38996,7 +39013,7 @@
     "/v1/table/{id}/update_field_metadata": {
       "post": {
         "description": "Merge or replace the metadata of the named fields, as one new version of the table. A null value deletes its key.\n\nA body that changes only `rask.*` keys needs `can_classify` on the table. Any other change needs `can_write_data`, and\n`can_classify` too when the body also changes a `rask.*` key or sets `replace`. Each `rask.*` value set needs\n`can_apply` on that classification. A field the table does not have is refused with 404.",
-        "operationId": "update_field_metadata_v1_table__id__update_field_metadata_post",
+        "operationId": "UpdateFieldMetadata",
         "parameters": [
           {
             "in": "path",
@@ -39166,7 +39183,7 @@
     "/v1/table/{id}/version/create": {
       "post": {
         "description": "Commit a manifest a client has staged in the table's storage as the next version of the table or of a branch.\n\nA Lance client makes this call itself when the table is described with `managed_versioning: true`. Before the commit,\nthe change is checked as it would be on the table's other endpoints: the caller's permission for that operation, the\nrun and inputs it must name, the table's data contract, and the files it adds. A refused commit leaves the table at\nits version and the staged manifest where it is.\n\nRefused with 409 when another writer has taken the version. A branch the table does not have is answered 404 (code\n22); create one with `POST /v1/table/{id}/branches/create`.",
-        "operationId": "create_table_version_v1_table__id__version_create_post",
+        "operationId": "CreateTableVersion",
         "parameters": [
           {
             "in": "path",
@@ -39346,7 +39363,7 @@
     "/v1/table/{id}/version/delete": {
       "post": {
         "description": "Delete old versions of the table, or of the branch the body names. This cannot be undone.\n\nRequires `can_drop`; deletion protection does not prevent it. Each range starts at `start_version` and ends before\n`end_version`, where `-1` means through the latest.\n\nA range that reaches the current version is refused with 400, so `{0, -1}` always is. A version a tag or a branch\nholds is refused with 409, which names the holder; tag a version to keep it. Also refused with 409 while a tag or\nbranch of the table is being written. Every range is checked before anything is deleted.",
-        "operationId": "batch_delete_table_versions_v1_table__id__version_delete_post",
+        "operationId": "BatchDeleteTableVersions",
         "parameters": [
           {
             "in": "path",
@@ -39500,7 +39517,7 @@
     "/v1/table/{id}/version/describe": {
       "post": {
         "description": "Describe one version of the table, the latest when the body names none.\n\nA version or a branch the table does not have is answered 404.",
-        "operationId": "describe_table_version_v1_table__id__version_describe_post",
+        "operationId": "DescribeTableVersion",
         "parameters": [
           {
             "in": "path",
@@ -39661,7 +39678,7 @@
     "/v1/table/{id}/version/list": {
       "post": {
         "description": "List a table's versions, a page at a time; `descending=true` gives the newest first.\n\nA branch the table does not have is answered 404 (code 22), and a `page_token` that is not a version number is\nrefused with 400.",
-        "operationId": "list_table_versions_v1_table__id__version_list_post",
+        "operationId": "ListTableVersions",
         "parameters": [
           {
             "in": "path",
@@ -39874,7 +39891,7 @@
     "/v1/transaction/{id}/alter": {
       "post": {
         "description": "Not supported (406): the catalog applies no alteration to a transaction.\n\nAn id that names no table, or a body naming another id than the path, is refused with 400.",
-        "operationId": "alter_transaction_v1_transaction__id__alter_post",
+        "operationId": "AlterTransaction",
         "parameters": [
           {
             "in": "path",
@@ -40038,7 +40055,7 @@
     "/v1/transaction/{id}/describe": {
       "post": {
         "description": "The status of a table's transaction, named `<table id>$<transaction>`.\n\nA dropped table's transaction is `<table id>$<table uuid>`. It is `Queued` while the drop can be undone, and\n`Running` once it cannot and the table's bytes wait to be deleted; a drop that destroys the table is `Running` from\nthe start. After an undrop, or once the bytes are deleted, the id names nothing.",
-        "operationId": "describe_transaction_v1_transaction__id__describe_post",
+        "operationId": "DescribeTransaction",
         "parameters": [
           {
             "in": "path",

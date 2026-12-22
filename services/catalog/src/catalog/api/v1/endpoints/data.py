@@ -690,7 +690,7 @@ def query_table(
 
 
 @management_router.post("/{id}/changes", responses=_serves(ARROW_FILE), response_class=ArrowFileResponse)
-def table_changes(*, id: str, body: TableChangesRequest, table: DoorTableDep, so: StorageOptionsDep, token: CurrentToken = None) -> Response:  # noqa: ARG001
+def read_table_changes(*, id: str, body: TableChangesRequest, table: DoorTableDep, so: StorageOptionsDep, token: CurrentToken = None) -> Response:  # noqa: ARG001
     """Return the rows that changed after one version and up to another, as an Arrow IPC file.
 
     Requires `can_read_data` on the table. The range leaves out `begin_version` and includes `end_version`, which is the

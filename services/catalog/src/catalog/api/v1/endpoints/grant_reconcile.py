@@ -32,7 +32,7 @@ management_router = APIRouter(prefix="/management/v1/grants", tags=["grant-recon
 
 
 @management_router.get("/census")
-async def grant_census(settings: SettingsDep, client: FgaClientDep) -> GrantCensusResponse:
+async def get_grant_census(settings: SettingsDep, client: FgaClientDep) -> GrantCensusResponse:
     """How many grants each object holds, by object type, the deployment's own root objects left out.
 
     `parents` and `named_by` are the two halves of the link between each table or namespace and its container.
@@ -106,7 +106,7 @@ async def rebuild_warehouse_tenancy(*, body: TenancyRebuildRequest, context: Aut
 
 
 @management_router.post("/links/rebuild")
-async def rebuild_links(*, body: LinkRebuildRequest, context: AuthzContextDep, resolver: ResolverDep, database: DatabaseDep) -> LinkRebuildResponse:
+async def rebuild_container_links(*, body: LinkRebuildRequest, context: AuthzContextDep, resolver: ResolverDep, database: DatabaseDep) -> LinkRebuildResponse:
     """Write back the link between each named table or namespace and its container, and never a grant.
 
     The link is `<container> parent <object>` and `<object> child <container>`. The container is the namespace or warehouse

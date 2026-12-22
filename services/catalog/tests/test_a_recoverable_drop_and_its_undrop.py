@@ -333,7 +333,7 @@ def test_namespace_tasks_reports_the_pending_expiry(tmp_path: Any, monkeypatch: 
     ns: Any = _CascadableNamespace()
 
     def _tasks() -> Any:  # noqa: ANN401 — the door's own answer
-        return _with_database(lambda database: n_ep.namespace_tasks(id="bronze", resolver=_resolver(settings, ns, monkeypatch, database=database)))
+        return _with_database(lambda database: n_ep.list_namespace_tasks(id="bronze", resolver=_resolver(settings, ns, monkeypatch, database=database)))
 
     assert _tasks() == []
     _drop_namespace_cascade(settings, ns, catalog_database.url)

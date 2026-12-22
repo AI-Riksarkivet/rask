@@ -14,6 +14,9 @@ and named in `unanswered` (`estate_admin`, `can_create_project`, `admin_projects
 "could not be read" rather than "you belong to no project". The project listing marks the same gap on each project
 whose `admins` it could not read (`admins_unanswered`).
 
+The same answer carries two facts about the catalog rather than the caller: `catalog_version` and `read_only`
+([API.md](API.md)).
+
 The console invents no role of its own: anything finer (can this user drop THIS table, grant on THIS namespace) is an FGA
 check the catalog makes, asked ahead of a control at `POST /management/v1/access/my-permissions` and again on the call
 itself. The frontend never decides authorization: it decides **disclosure**.

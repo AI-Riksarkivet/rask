@@ -4,14 +4,20 @@ Its own doors are under `/management/v1`. The routes are read from the OpenAPI d
 the routes of an included router on `app.routes`.
 """
 
+import logging
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
+from fastapi import APIRouter, Request
 from fastapi.testclient import TestClient
 
 from lakehouse.problems.spec_routes import SPEC_ROUTES
+from lakehouse.schemas.health import Readiness, ReadinessStatus
+from lakehouse.service_app.factory import build_service_app
 from tests.app_state import app_of
 
 
@@ -48,6 +54,47 @@ def test_every_spec_operation_publishes_the_error_statuses_the_spec_lists(client
     served = _error_statuses(app_of(client).openapi().get("paths", {}))
 
     assert {operation: served.get(operation) for operation in listed} == {operation: statuses | {"406"} for operation, statuses in listed.items()}
+
+
+def _operation_ids(paths: dict[str, Any]) -> dict[tuple[str, str], str]:
+    """Each operation's name, by its method and path."""
+    return {
+        (method.upper(), re.sub(r"\{[^}]+\}", "{}", path)): operation["operationId"]
+        for path, item in paths.items()
+        for method, operation in item.items()
+        if method.lower() in _METHODS
+    }
+
+
+def test_every_operation_has_a_set_name_and_two_of_one_name_build_no_app(client: TestClient) -> None:
+    """A spec operation is named as the spec names it, and any other in the spec's style, with nothing of its path in it."""
+    listed = _operation_ids(_spec()["paths"])
+    served = _operation_ids(app_of(client).openapi()["paths"])
+
+    assert {operation: served.get(operation) for operation in listed} == listed
+    assert [name for name in served.values() if not re.fullmatch(r"([A-Z][a-z]+)+", name)] == []
+
+    async def rename_thing() -> None:
+        """A door's route function."""
+
+    async def ready(_request: Request) -> Readiness:
+        return Readiness(status=ReadinessStatus.ready)
+
+    first, second = APIRouter(prefix="/first"), APIRouter(prefix="/second")
+    for router in (first, second):
+        router.post("")(rename_thing)
+    with pytest.raises(ValueError, match=r"RenameThing: POST /first, POST /second"):
+        build_service_app(
+            title="two of one name",
+            docs_enabled=False,
+            audit_enabled=False,
+            lifespan=lambda _app: nullcontext(),
+            log=logging.getLogger(__name__),
+            ready_check=ready,
+            max_body_bytes=1024,
+            request_deadline_seconds=30.0,
+            routers=(first, second),
+        )
 
 
 _SPEC_PREFIX = "/v1/"

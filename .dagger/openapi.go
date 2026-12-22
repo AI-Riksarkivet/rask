@@ -18,8 +18,9 @@ func (m *Rask) OpenapiGenerate(
 		Directory("docs")
 }
 
-// Openapi fails where the committed spec is not what the app serves, or the console's generated API types are not what
-// the spec generates. `make openapi` refreshes both.
+// Openapi fails where a published contract is stale: the committed spec against what the app serves, the console's
+// generated API types against the spec (`make openapi` refreshes both), or the audit record's schema against its models
+// (`make audit-schema`).
 func (m *Rask) Openapi(
 	ctx context.Context,
 	// +defaultPath="/"
@@ -30,6 +31,9 @@ func (m *Rask) Openapi(
 		WithExec([]string{"cp", "docs/catalog-openapi.json", "/tmp/catalog.orig.json"}).
 		WithExec([]string{"uv", "run", "--no-sync", "scripts/gen_openapi.py"}).
 		WithExec([]string{"diff", "-u", "/tmp/catalog.orig.json", "docs/catalog-openapi.json"}).
+		WithExec([]string{"cp", "docs/audit-records.schema.json", "/tmp/audit.orig.json"}).
+		WithExec([]string{"uv", "run", "--no-sync", "scripts/gen_audit_schema.py"}).
+		WithExec([]string{"diff", "-u", "/tmp/audit.orig.json", "docs/audit-records.schema.json"}).
 		Stdout(ctx)
 	if err != nil {
 		return out, err

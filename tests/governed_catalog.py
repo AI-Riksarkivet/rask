@@ -21,6 +21,7 @@ from tests import served_warehouses
 
 
 if TYPE_CHECKING:
+    from fastapi import FastAPI
     from httpx2 import Response
 
 
@@ -124,9 +125,21 @@ def governed_catalog_app(  # noqa: PLR0913 - the root conftest's fixtures and th
 
     Args:
         database_url: The superuser's URL of the catalog's database, which `GovernedCatalog.serve_warehouse` needs.
-        env: Environment variables over the defaults set here.
+        env: Environment variables over the defaults `governed_app` sets.
     """
+    with governed_app(openfga_store, dex_issuer, root, monkeypatch, **env) as app, TestClient(app) as client:
+        yield GovernedCatalog(client, openfga_store, dex_issuer, database_url=database_url)
 
+
+@contextmanager
+def governed_app(
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    **env: str,
+) -> Generator[FastAPI]:
+    """The app of `governed_catalog_app`, not started: for a client that reaches it over the wire (`tests.live_server`)."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(root),
@@ -152,8 +165,7 @@ def governed_catalog_app(  # noqa: PLR0913 - the root conftest's fixtures and th
     from catalog.main import app
 
     try:
-        with TestClient(app) as client:
-            yield GovernedCatalog(client, openfga_store, dex_issuer, database_url=database_url)
+        yield app
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()

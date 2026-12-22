@@ -1078,7 +1078,7 @@ type MeLookup = Literal["estate_admin", "can_create_project", "admin_projects", 
 
 
 class MeResponse(BaseModel):
-    """Who the caller is, and what it may do across the estate."""
+    """Who the caller is, what it may do across the estate, and the catalog that answers it."""
 
     sub: str
     name: str | None
@@ -1087,6 +1087,10 @@ class MeResponse(BaseModel):
     #: Whether the caller may create a project.
     can_create_project: bool
     projects: list[MeProject]
+    #: The version the answering catalog was built as; null where its build named none.
+    catalog_version: str | None
+    #: Whether every write is refused with 503 now, for the time of a migration.
+    read_only: bool
     #: The lookups that got no answer in time. Each reads as `false`, or as no project, so check here before telling a user
     #: that it has none.
     unanswered: list[MeLookup] = Field(default_factory=list)

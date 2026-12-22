@@ -52,7 +52,7 @@ class WarehouseStatistics(BaseModel):
 
 
 @management_router.get("/{warehouse_id}/statistics", response_model_exclude_none=True)
-async def warehouse_statistics(
+async def get_warehouse_statistics(
     *,
     warehouse_id: str,
     context: AuthzContextDep,

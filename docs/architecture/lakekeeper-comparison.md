@@ -1,6 +1,6 @@
 # Comparison with Lakekeeper
 
-**Have we missed something? Yes: 107 things. 79 are fixed and 28 are open.** None of the 28 loses committed data or
+**Have we missed something? Yes: 107 things. 83 are fixed and 24 are open.** None of the 24 loses committed data or
 gives a caller data they were not granted. The one that matters most: every credential handed to a client costs a call
 to the store's token service.
 
@@ -28,10 +28,6 @@ These gaps are open today. "Do it?" is the reviewers' recommendation.
 | --- | --- | --- |
 | A release publishes images no lane has run. It is refused unless its commit passed CI, but the images are built again for it | A run of each architecture's image before it is published | Later, with the next release |
 | No cache for vended credentials: each vending describe is one call to the store's token service, and a burst on one table is one call each. When the call fails, a describe that did not ask for a credential answers 200 without one, and one that asked answers 503 | A short per-replica cache that joins identical requests, keyed by the caller as well as the table so the store's log still names who holds the credential | Measure on the production token service first. The only reason against it is written in a skill (`rask-rustfs`), and no decision record settles it |
-| No page shows how to use rask from Python: how a long job stays signed in, how it names its run, and what to do when a refused write is reported as "may or may not have been applied" | One page of recipes whose code a test runs | Yes |
-| The operations in the API document have long automatic names, and none matches the Lance specification's | Set each name, and regenerate the operator's client and the console's types | Yes, before anyone else generates a client |
-| No published schema of the audit record, and no id on a record. A consumer cannot learn which fields an action carries, or tell a record stored twice from two events | A model of the fields per action, a generated JSON Schema, an id per record, and a test that fails when the file is stale | Yes, small |
-| A client cannot ask which version of the catalog it talks to, or whether the read-only window is open | Both on `GET /management/v1/me` | Yes, small |
 | No `SECURITY.md`: a stranger who finds a hole has no address to report it to | One page, with an address the owner chooses | Yes |
 
 ### When somebody needs it
@@ -58,7 +54,7 @@ These gaps are open today. "Do it?" is the reviewers' recommendation.
 | Gap | What it would take | Do it? |
 | --- | --- | --- |
 | A connection that never finishes its request header stays open | uvicorn has no setting for it | No: the Gateway's own limit is the place |
-| The audit record does not say that a drop was forced, or which client program sent the request | Two fields | `force` with the audit schema above; the program's name is whatever the caller writes, so no |
+| The audit record does not say that a drop was forced, or which client program sent the request | Two fields | No. The program's name is whatever the caller writes. A drop leaves its permission decision and its route, and a forced cascade over protected objects leaves a decision of its own |
 | A table cannot be found by its storage path | A filter on the search door | No known user |
 | Labelled objects cannot be filtered by the label's value or by date, nor labelled namespaces by warehouse, roles cannot be searched, and several objects cannot be restored in one call | One listing parameter or batch door each | No: the lists are short, and restoring a namespace restores what fell with it |
 | A request grants or revokes one right. Lakekeeper takes up to 100 in one, and can revoke everything below a container after a dry run | A batch door | No: grants made in bulk belong in git, and Lakekeeper's revoke below a container does not work with OpenFGA |
@@ -138,7 +134,7 @@ The doors that administer the catalog.
 | Move a namespace | `api/management/v1/namespace.rs:369` | none | Not needed | Lance Namespace has no such operation, and a move would change who inherits access |
 | Task list, cancel, run now, queue settings | `api/management/v1/tasks.rs:698,798,895` | `C/api/v1/endpoints/tables.py` (a table's last pass), `maintenance.py` | Different on purpose | rask shows each table's last maintenance result and keeps no history (ADR 0230). An owner can delete a table's old versions at once, after a preview |
 | The settings in force, beside the stored ones | `api/management/v1/task_queue.rs:244` | `C/api/v1/endpoints/policies.py` | Was missing, fixed | A table owner could not read which maintenance policy governs the table when it comes from a namespace or project. The table's policy now answers it |
-| Server version and state | `api/management/v1/server.rs:90` | none | Missing | |
+| Server version and state | `api/management/v1/server.rs:90` | `catalog_version` and `read_only` on `GET /management/v1/me` | Was missing, fixed | The version is the one the image was built with |
 | First administrator | `api/management/v1/server.rs` (bootstrap) | `chart/templates/bootstrap-inputs.yaml`, `C/api/declaration_converge.py` | Different on purpose | The administrator is declared in git. A production install without one is now refused (ADR 0235) |
 
 ## `lakekeeper`: `server`
@@ -261,7 +257,7 @@ Files `service/events/*`.
 | Say in each record who and what was asked | `api/management/v1/grant.rs:1523`, `service/events/types/authorization.rs:30`, `service/events/context.rs:475` | `L/governed/audit.py`, `C/api/authz/grant_authority.py`, `C/api/v1/endpoints/{access,access_admin}.py` | Was missing, fixed | A refused grant did not say who it was for. An access check left out the question and the answer. A decision named a table by its id only |
 | Tell a replayed answer from a new request | `service/events/backends/audit/mod.rs:395` | `C/api/idempotency.py` | Was missing, fixed | Both left the same record, so the trail counted one write twice |
 | Several destinations for audit records | `service/events/backends/audit/sink.rs:29` | one log scope, `lance.audit` | Different on purpose | The platform's gateway routes it (ADR 0215) |
-| Published schema of the audit record, and an id on each | `service/events/backends/audit/schema.rs:1`, `shapes.rs:48` | none | Missing | |
+| Published schema of the audit record, and an id on each | `service/events/backends/audit/schema.rs:1`, `shapes.rs:48` | `docs/audit-records.schema.json`, `L/governed/audit_records.py` | Was missing, fixed | One definition per action, generated from the models each record is checked against. A record that does not fit is still written, and an error names its fields |
 | Forced drops and the client program in the audit record | `service/events/backends/audit/shapes.rs:64` | none | Missing | |
 | Names and email addresses in audit records | `service/events/backends/audit/enrichment.rs` | ids only | Different on purpose | The trail leaves for the platform's store as logs (ADR 0215), and a principal's id is enough to look the name up |
 
@@ -491,8 +487,8 @@ pylance 15.0.0 and LanceDB 0.42.1 against the real catalog, on a stand-in for th
 | Name the run behind a write | none | `x-rask-run-id` and three more headers, `C/core/run_context.py` | Was missing, fixed | The API document did not declare them, so a client generated from it could not send them |
 | Name the run of a stock commit in headers | none | only inside the commit, `C/core/run_context.py` | Missing | pylance's `write_dataset` can put it there. LanceDB's `add` cannot |
 | Say what to change when a first commit is refused | none | `C/services/managed_versions.py`, `_refuse_changed_invariants` | Was missing, fixed | A table must be created with `enable_stable_row_ids=True`. The refusal described the rule and did not name the option |
-| Examples to copy | `python/examples` | none | Missing | Lance reports a commit the catalog refused as "may or may not have been applied", so a reader needs help to find the reason |
-| Operation names in the API document | none | `docs/catalog-openapi.json` | Missing | |
+| Examples to copy | `python/examples` | `docs/getting-started/python.md` | Was missing, fixed | A test runs the page's code against a catalog. It says how to find the reason when Lance reports a refused commit as "may or may not have been applied" |
+| Operation names in the API document | none | `L/service_app/factory.py`, `docs/catalog-openapi.json` | Was missing, fixed | The Lance specification's name where the operation is the specification's. Two operations of one name build no app |
 | Errors a program can tell apart | `P/errors.py:24` | `L/problems` | Same | pylance raises the Lance specification's error types with the catalog's words. LanceDB gives most of them as one plain error |
 | Private certificate authority | none | the stock clients' `tls.ssl_ca_cert` | Not needed | |
 | Java and Spark | `java/core`, `java/spark` | none | Different on purpose | rask ships no library in any language. Nobody has tried rask from Java or Spark |

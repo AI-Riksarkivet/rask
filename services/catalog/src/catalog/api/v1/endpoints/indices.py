@@ -53,7 +53,7 @@ def _index_named(index_name: str, body_name: str | None) -> str:
 
 
 @spec_router.post("/{id}/create_index", response_model_exclude_none=True)
-def create_index(id: str, body: CreateTableIndexRequest) -> CreateTableIndexResponse:
+def create_table_index(id: str, body: CreateTableIndexRequest) -> CreateTableIndexResponse:
     """Not supported (406): build the vector index on your own compute, by calling pylance's `create_index` on the table.
 
     Open the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.
@@ -63,7 +63,7 @@ def create_index(id: str, body: CreateTableIndexRequest) -> CreateTableIndexResp
 
 
 @spec_router.post("/{id}/create_scalar_index", response_model_exclude_none=True)
-def create_scalar_index(id: str, body: CreateTableIndexRequest) -> CreateTableScalarIndexResponse:
+def create_table_scalar_index(id: str, body: CreateTableIndexRequest) -> CreateTableScalarIndexResponse:
     """Not supported (406): build the index on your own compute, by calling pylance's `create_scalar_index` on the table.
 
     Open the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.

@@ -405,7 +405,8 @@ log export, which is not lossless: a full export queue, a process killed before 
 retries ran out each drop records without a word, and a record is the only account of who granted a tuple or was
 refused. Each service therefore also counts every record it emits on the metric export, as `audit.records`
 (`audit_records_total` in a Prometheus-shaped store) by `action` and `outcome`. The trail is whole over a window when
-the gateway admitted as many records to it as the services counted. The gateway therefore counts the audit records it
+the gateway admitted as many records to it as the services counted, and `audit.id` tells a record stored twice from two
+events. The gateway therefore counts the audit records it
 admits, as `audit.records.admitted` (`audit_records_admitted_total`): the development Collector does with its
 `count/audit` connector, and a platform's gateway owes the same series. `deploy/alerting/rules.yml` pages on the
 difference over an hour (`AuditRecordsNotReachingTheTrail`) and warns when the gateway counts nothing

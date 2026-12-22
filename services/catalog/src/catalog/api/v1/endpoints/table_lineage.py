@@ -230,7 +230,7 @@ DepthQuery = Annotated[int, Query(ge=1, le=MAX_DEPTH, description="How many link
 
 
 @management_router.get("/{id}/upstream")
-async def table_upstream(
+async def get_table_upstream(
     *,
     id: str,  # noqa: ARG001
     table: ResolvedTableDep,
@@ -248,7 +248,7 @@ async def table_upstream(
 
 
 @management_router.get("/{id}/downstream")
-async def table_downstream(
+async def get_table_downstream(
     *,
     id: str,  # noqa: ARG001
     table: ResolvedTableDep,
@@ -266,7 +266,7 @@ async def table_downstream(
 
 
 @management_router.get("/{id}/provenance")
-async def version_provenance(
+async def get_version_provenance(
     *,
     id: str,
     table: ResolvedTableDep,

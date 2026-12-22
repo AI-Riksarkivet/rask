@@ -94,7 +94,7 @@ spec_router = APIRouter(prefix="/v1/table", tags=["columns"])
 
 
 @spec_router.post("/{id}/add_columns", response_model_exclude_none=True)
-async def add_columns(
+async def alter_table_add_columns(
     *,
     id: str,
     body: AlterTableAddColumnsRequest,
@@ -131,7 +131,7 @@ async def add_columns(
 
 
 @spec_router.post("/{id}/alter_columns", response_model_exclude_none=True)
-async def alter_columns(
+async def alter_table_alter_columns(
     *,
     id: str,
     body: AlterTableAlterColumnsRequest,
@@ -160,7 +160,7 @@ async def alter_columns(
 
 
 @spec_router.post("/{id}/drop_columns", response_model_exclude_none=True)
-async def drop_columns(
+async def alter_table_drop_columns(
     *,
     id: str,
     body: AlterTableDropColumnsRequest,
@@ -189,7 +189,7 @@ async def drop_columns(
 
 
 @spec_router.post("/{id}/backfill_column", response_model_exclude_none=True, status_code=202)
-def backfill_column(
+def alter_table_backfill_columns(
     *, id: str, body: AlterTableBackfillColumnsRequest, table: DoorTableDep, data_ns: DataNamespaceDep, so: StorageOptionsDep
 ) -> AlterTableBackfillColumnsResponse:
     """Not supported (406): the catalog runs no backfill."""

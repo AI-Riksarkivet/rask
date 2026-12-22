@@ -38,6 +38,8 @@ The load-bearing records, in reading order:
 The OpenAPI snapshot of the catalog, the one lakehouse service with a public API, checked by `make openapi-check`:
 
 - [`catalog-openapi.json`](../catalog-openapi.json) — the catalog service surface
+- [`audit-records.schema.json`](../audit-records.schema.json) — the fields of an audit record, per action, checked by
+  `make audit-schema-check`
 
 ## Lance format & SDK reference
 

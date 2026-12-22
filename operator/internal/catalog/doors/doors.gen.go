@@ -779,20 +779,20 @@ type WarehouseResponseManagedBy string
 // While it is deactivated, every operation on its tables and namespaces is refused, except a revoke.
 type WarehouseStatus string
 
-// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams defines parameters for NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet.
-type NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams struct {
+// ListNamespaceDeclaredGrantsParams defines parameters for ListNamespaceDeclaredGrants.
+type ListNamespaceDeclaredGrantsParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams defines parameters for GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost.
-type GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams struct {
+// GrantNamespaceAccessParams defines parameters for GrantNamespaceAccess.
+type GrantNamespaceAccessParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams defines parameters for RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost.
-type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams struct {
+// RevokeNamespaceAccessParams defines parameters for RevokeNamespaceAccess.
+type RevokeNamespaceAccessParams struct {
 	// Uuid The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them.
 	Uuid *string `form:"uuid,omitempty" json:"uuid,omitempty"`
 
@@ -800,55 +800,55 @@ type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams struct {
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams defines parameters for DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost.
-type DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams struct {
+// DeleteProjectPolicyParams defines parameters for DeleteProjectPolicy.
+type DeleteProjectPolicyParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams defines parameters for DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost.
-type DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams struct {
+// DescribeProjectPolicyParams defines parameters for DescribeProjectPolicy.
+type DescribeProjectPolicyParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody defines the 200 response body for DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost for application/json ContentType.
-type DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody struct {
+// DescribeProjectPolicy200JSONResponseBody defines the 200 response body for DescribeProjectPolicy for application/json ContentType.
+type DescribeProjectPolicy200JSONResponseBody struct {
 	union json.RawMessage
 }
 
-// SetProjectPolicyManagementV1ProjectIdPolicySetPostParams defines parameters for SetProjectPolicyManagementV1ProjectIdPolicySetPost.
-type SetProjectPolicyManagementV1ProjectIdPolicySetPostParams struct {
+// SetProjectPolicyParams defines parameters for SetProjectPolicy.
+type SetProjectPolicyParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// CreateProjectManagementV1ProjectsPostParams defines parameters for CreateProjectManagementV1ProjectsPost.
-type CreateProjectManagementV1ProjectsPostParams struct {
+// CreateProjectParams defines parameters for CreateProject.
+type CreateProjectParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams defines parameters for ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet.
-type ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams struct {
+// ListProjectDeclaredGrantsParams defines parameters for ListProjectDeclaredGrants.
+type ListProjectDeclaredGrantsParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams defines parameters for GrantProjectAccessManagementV1ProjectsIdAccessGrantPost.
-type GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams struct {
+// GrantProjectAccessParams defines parameters for GrantProjectAccess.
+type GrantProjectAccessParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams defines parameters for RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost.
-type RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams struct {
+// RevokeProjectAccessParams defines parameters for RevokeProjectAccess.
+type RevokeProjectAccessParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// DeleteProjectManagementV1ProjectsProjectIdDeleteParams defines parameters for DeleteProjectManagementV1ProjectsProjectIdDelete.
-type DeleteProjectManagementV1ProjectsProjectIdDeleteParams struct {
+// DeleteProjectParams defines parameters for DeleteProject.
+type DeleteProjectParams struct {
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
 
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
@@ -858,116 +858,116 @@ type DeleteProjectManagementV1ProjectsProjectIdDeleteParams struct {
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
 }
 
-// GetProjectManagementV1ProjectsProjectIdGetParams defines parameters for GetProjectManagementV1ProjectsProjectIdGet.
-type GetProjectManagementV1ProjectsProjectIdGetParams struct {
+// GetProjectParams defines parameters for GetProject.
+type GetProjectParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams defines parameters for RevokeMemberManagementV1ProjectsProjectIdMembersDelete.
-type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams struct {
+// RevokeMemberParams defines parameters for RevokeMember.
+type RevokeMemberParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// ListMembersManagementV1ProjectsProjectIdMembersGetParams defines parameters for ListMembersManagementV1ProjectsProjectIdMembersGet.
-type ListMembersManagementV1ProjectsProjectIdMembersGetParams struct {
+// ListMembersParams defines parameters for ListMembers.
+type ListMembersParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// GrantMemberManagementV1ProjectsProjectIdMembersPutParams defines parameters for GrantMemberManagementV1ProjectsProjectIdMembersPut.
-type GrantMemberManagementV1ProjectsProjectIdMembersPutParams struct {
+// GrantMemberParams defines parameters for GrantMember.
+type GrantMemberParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams defines parameters for SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost.
-type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams struct {
+// SetProjectProtectionParams defines parameters for SetProjectProtection.
+type SetProjectProtectionParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams defines parameters for ReleaseProjectManagementV1ProjectsProjectIdReleasePost.
-type ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams struct {
+// ReleaseProjectParams defines parameters for ReleaseProject.
+type ReleaseProjectParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// CreateRoleManagementV1ProjectsProjectIdRolesPostParams defines parameters for CreateRoleManagementV1ProjectsProjectIdRolesPost.
-type CreateRoleManagementV1ProjectsProjectIdRolesPostParams struct {
+// CreateRoleParams defines parameters for CreateRole.
+type CreateRoleParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams defines parameters for DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete.
-type DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams struct {
+// DeleteRoleParams defines parameters for DeleteRole.
+type DeleteRoleParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams defines parameters for GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet.
-type GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams struct {
+// GetRoleParams defines parameters for GetRole.
+type GetRoleParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams defines parameters for UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete.
-type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams struct {
+// UnassignRoleParams defines parameters for UnassignRole.
+type UnassignRoleParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams defines parameters for AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut.
-type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams struct {
+// AssignRoleParams defines parameters for AssignRole.
+type AssignRoleParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams defines parameters for ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost.
-type ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams struct {
+// ReleaseRoleParams defines parameters for ReleaseRole.
+type ReleaseRoleParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams defines parameters for WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet.
-type WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams struct {
+// ListWarehouseDeclaredGrantsParams defines parameters for ListWarehouseDeclaredGrants.
+type ListWarehouseDeclaredGrantsParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams defines parameters for GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost.
-type GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams struct {
+// GrantWarehouseAccessParams defines parameters for GrantWarehouseAccess.
+type GrantWarehouseAccessParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams defines parameters for RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost.
-type RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams struct {
+// RevokeWarehouseAccessParams defines parameters for RevokeWarehouseAccess.
+type RevokeWarehouseAccessParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams defines parameters for GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost.
-type GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams struct {
+// GetWarehouseManagedAccessParams defines parameters for GetWarehouseManagedAccess.
+type GetWarehouseManagedAccessParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams defines parameters for SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost.
-type SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams struct {
+// SetWarehouseManagedAccessParams defines parameters for SetWarehouseManagedAccess.
+type SetWarehouseManagedAccessParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// CreateWarehouseManagementV1WarehousesPostParams defines parameters for CreateWarehouseManagementV1WarehousesPost.
-type CreateWarehouseManagementV1WarehousesPostParams struct {
+// CreateWarehouseParams defines parameters for CreateWarehouse.
+type CreateWarehouseParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams defines parameters for DeleteWarehouseManagementV1WarehousesWarehouseIdDelete.
-type DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams struct {
+// DeleteWarehouseParams defines parameters for DeleteWarehouse.
+type DeleteWarehouseParams struct {
 	Cascade     *bool `form:"cascade,omitempty" json:"cascade,omitempty"`
 	PurgeBucket *bool `form:"purge_bucket,omitempty" json:"purge_bucket,omitempty"`
 	Force       *bool `form:"force,omitempty" json:"force,omitempty"`
@@ -979,86 +979,86 @@ type DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams struct {
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
 }
 
-// GetWarehouseManagementV1WarehousesWarehouseIdGetParams defines parameters for GetWarehouseManagementV1WarehousesWarehouseIdGet.
-type GetWarehouseManagementV1WarehousesWarehouseIdGetParams struct {
+// GetWarehouseParams defines parameters for GetWarehouse.
+type GetWarehouseParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams defines parameters for ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost.
-type ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams struct {
+// ActivateWarehouseParams defines parameters for ActivateWarehouse.
+type ActivateWarehouseParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams defines parameters for DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost.
-type DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams struct {
+// DeactivateWarehouseParams defines parameters for DeactivateWarehouse.
+type DeactivateWarehouseParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams defines parameters for SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost.
-type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams struct {
+// SetWarehouseProtectionParams defines parameters for SetWarehouseProtection.
+type SetWarehouseProtectionParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams defines parameters for ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost.
-type ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams struct {
+// ReleaseWarehouseParams defines parameters for ReleaseWarehouse.
+type ReleaseWarehouseParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
-// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostJSONRequestBody defines body for GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost for application/json ContentType.
-type GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostJSONRequestBody = AccessGrantRequest
+// GrantNamespaceAccessJSONRequestBody defines body for GrantNamespaceAccess for application/json ContentType.
+type GrantNamespaceAccessJSONRequestBody = AccessGrantRequest
 
-// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody defines body for RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost for application/json ContentType.
-type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody = AccessGrantRequest
+// RevokeNamespaceAccessJSONRequestBody defines body for RevokeNamespaceAccess for application/json ContentType.
+type RevokeNamespaceAccessJSONRequestBody = AccessGrantRequest
 
-// SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody defines body for SetProjectPolicyManagementV1ProjectIdPolicySetPost for application/json ContentType.
-type SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody = PolicyRequest
+// SetProjectPolicyJSONRequestBody defines body for SetProjectPolicy for application/json ContentType.
+type SetProjectPolicyJSONRequestBody = PolicyRequest
 
-// CreateProjectManagementV1ProjectsPostJSONRequestBody defines body for CreateProjectManagementV1ProjectsPost for application/json ContentType.
-type CreateProjectManagementV1ProjectsPostJSONRequestBody = CreateProjectRequest
+// CreateProjectJSONRequestBody defines body for CreateProject for application/json ContentType.
+type CreateProjectJSONRequestBody = CreateProjectRequest
 
-// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostJSONRequestBody defines body for GrantProjectAccessManagementV1ProjectsIdAccessGrantPost for application/json ContentType.
-type GrantProjectAccessManagementV1ProjectsIdAccessGrantPostJSONRequestBody = AccessGrantRequest
+// GrantProjectAccessJSONRequestBody defines body for GrantProjectAccess for application/json ContentType.
+type GrantProjectAccessJSONRequestBody = AccessGrantRequest
 
-// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostJSONRequestBody defines body for RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost for application/json ContentType.
-type RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostJSONRequestBody = AccessGrantRequest
+// RevokeProjectAccessJSONRequestBody defines body for RevokeProjectAccess for application/json ContentType.
+type RevokeProjectAccessJSONRequestBody = AccessGrantRequest
 
-// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody defines body for RevokeMemberManagementV1ProjectsProjectIdMembersDelete for application/json ContentType.
-type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody = GrantRequest
+// RevokeMemberJSONRequestBody defines body for RevokeMember for application/json ContentType.
+type RevokeMemberJSONRequestBody = GrantRequest
 
-// GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody defines body for GrantMemberManagementV1ProjectsProjectIdMembersPut for application/json ContentType.
-type GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody = GrantRequest
+// GrantMemberJSONRequestBody defines body for GrantMember for application/json ContentType.
+type GrantMemberJSONRequestBody = GrantRequest
 
-// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody defines body for SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost for application/json ContentType.
-type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody = SetProtectionRequest
+// SetProjectProtectionJSONRequestBody defines body for SetProjectProtection for application/json ContentType.
+type SetProjectProtectionJSONRequestBody = SetProtectionRequest
 
-// CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody defines body for CreateRoleManagementV1ProjectsProjectIdRolesPost for application/json ContentType.
-type CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody = RoleCreateRequest
+// CreateRoleJSONRequestBody defines body for CreateRole for application/json ContentType.
+type CreateRoleJSONRequestBody = RoleCreateRequest
 
-// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody defines body for UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete for application/json ContentType.
-type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody = AssigneeRequest
+// UnassignRoleJSONRequestBody defines body for UnassignRole for application/json ContentType.
+type UnassignRoleJSONRequestBody = AssigneeRequest
 
-// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody defines body for AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut for application/json ContentType.
-type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody = AssigneeRequest
+// AssignRoleJSONRequestBody defines body for AssignRole for application/json ContentType.
+type AssignRoleJSONRequestBody = AssigneeRequest
 
-// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostJSONRequestBody defines body for GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost for application/json ContentType.
-type GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostJSONRequestBody = AccessGrantRequest
+// GrantWarehouseAccessJSONRequestBody defines body for GrantWarehouseAccess for application/json ContentType.
+type GrantWarehouseAccessJSONRequestBody = AccessGrantRequest
 
-// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody defines body for RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost for application/json ContentType.
-type RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody = AccessGrantRequest
+// RevokeWarehouseAccessJSONRequestBody defines body for RevokeWarehouseAccess for application/json ContentType.
+type RevokeWarehouseAccessJSONRequestBody = AccessGrantRequest
 
-// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody defines body for SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost for application/json ContentType.
-type SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody = ManagedAccessRequest
+// SetWarehouseManagedAccessJSONRequestBody defines body for SetWarehouseManagedAccess for application/json ContentType.
+type SetWarehouseManagedAccessJSONRequestBody = ManagedAccessRequest
 
-// CreateWarehouseManagementV1WarehousesPostJSONRequestBody defines body for CreateWarehouseManagementV1WarehousesPost for application/json ContentType.
-type CreateWarehouseManagementV1WarehousesPostJSONRequestBody = CreateWarehouseRequest
+// CreateWarehouseJSONRequestBody defines body for CreateWarehouse for application/json ContentType.
+type CreateWarehouseJSONRequestBody = CreateWarehouseRequest
 
-// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody defines body for SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost for application/json ContentType.
-type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody = SetProtectionRequest
+// SetWarehouseProtectionJSONRequestBody defines body for SetWarehouseProtection for application/json ContentType.
+type SetWarehouseProtectionJSONRequestBody = SetProtectionRequest
 
 // AsBoostQueryNegativeBoost0 returns the union data inside the BoostQuery_NegativeBoost as a BoostQueryNegativeBoost0
 func (t BoostQuery_NegativeBoost) AsBoostQueryNegativeBoost0() (BoostQueryNegativeBoost0, error) {
@@ -1226,22 +1226,22 @@ func (t *MatchQuery_Boost) UnmarshalJSON(b []byte) error {
 	return err
 }
 
-// AsPolicyResponse returns the union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody as a PolicyResponse
-func (t DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) AsPolicyResponse() (PolicyResponse, error) {
+// AsPolicyResponse returns the union data inside the DescribeProjectPolicy200JSONResponseBody as a PolicyResponse
+func (t DescribeProjectPolicy200JSONResponseBody) AsPolicyResponse() (PolicyResponse, error) {
 	var body PolicyResponse
 	err := runtime.JSONUnmarshal(t.union, &body)
 	return body, err
 }
 
-// FromPolicyResponse overwrites any union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody as the provided PolicyResponse
-func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) FromPolicyResponse(v PolicyResponse) error {
+// FromPolicyResponse overwrites any union data inside the DescribeProjectPolicy200JSONResponseBody as the provided PolicyResponse
+func (t *DescribeProjectPolicy200JSONResponseBody) FromPolicyResponse(v PolicyResponse) error {
 	b, err := runtime.JSONMarshal(v)
 	t.union = b
 	return err
 }
 
-// MergePolicyResponse performs a merge with any union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody, using the provided PolicyResponse
-func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) MergePolicyResponse(v PolicyResponse) error {
+// MergePolicyResponse performs a merge with any union data inside the DescribeProjectPolicy200JSONResponseBody, using the provided PolicyResponse
+func (t *DescribeProjectPolicy200JSONResponseBody) MergePolicyResponse(v PolicyResponse) error {
 	b, err := runtime.JSONMarshal(v)
 	if err != nil {
 		return err
@@ -1252,22 +1252,22 @@ func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResp
 	return err
 }
 
-// AsPolicyUnset returns the union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody as a PolicyUnset
-func (t DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) AsPolicyUnset() (PolicyUnset, error) {
+// AsPolicyUnset returns the union data inside the DescribeProjectPolicy200JSONResponseBody as a PolicyUnset
+func (t DescribeProjectPolicy200JSONResponseBody) AsPolicyUnset() (PolicyUnset, error) {
 	var body PolicyUnset
 	err := runtime.JSONUnmarshal(t.union, &body)
 	return body, err
 }
 
-// FromPolicyUnset overwrites any union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody as the provided PolicyUnset
-func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) FromPolicyUnset(v PolicyUnset) error {
+// FromPolicyUnset overwrites any union data inside the DescribeProjectPolicy200JSONResponseBody as the provided PolicyUnset
+func (t *DescribeProjectPolicy200JSONResponseBody) FromPolicyUnset(v PolicyUnset) error {
 	b, err := runtime.JSONMarshal(v)
 	t.union = b
 	return err
 }
 
-// MergePolicyUnset performs a merge with any union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody, using the provided PolicyUnset
-func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) MergePolicyUnset(v PolicyUnset) error {
+// MergePolicyUnset performs a merge with any union data inside the DescribeProjectPolicy200JSONResponseBody, using the provided PolicyUnset
+func (t *DescribeProjectPolicy200JSONResponseBody) MergePolicyUnset(v PolicyUnset) error {
 	b, err := runtime.JSONMarshal(v)
 	if err != nil {
 		return err
@@ -1278,12 +1278,12 @@ func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResp
 	return err
 }
 
-func (t DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) MarshalJSON() ([]byte, error) {
+func (t DescribeProjectPolicy200JSONResponseBody) MarshalJSON() ([]byte, error) {
 	b, err := t.union.MarshalJSON()
 	return b, err
 }
 
-func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) UnmarshalJSON(b []byte) error {
+func (t *DescribeProjectPolicy200JSONResponseBody) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }
@@ -1362,7 +1362,7 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 // The interface specification for the client above.
 type ClientInterface interface {
 
-	// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet Namespace Declared Grants
+	// ListNamespaceDeclaredGrants List Namespace Declared Grants
 	//
 	// List the grants on the namespace that git declares.
 	//
@@ -1372,10 +1372,10 @@ type ClientInterface interface {
 	// without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
 	// 503 when a store does not answer.
 	//
-	// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
-	NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `ListNamespaceDeclaredGrants` operationId).
+	ListNamespaceDeclaredGrants(ctx context.Context, id string, params *ListNamespaceDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBody Grant Namespace Access
+	// GrantNamespaceAccessWithBody Grant Namespace Access
 	//
 	// Grant one relation on the namespace to a user or to a role's assignees.
 	//
@@ -1391,10 +1391,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost` operationId).
-	GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBody(ctx context.Context, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccess` operationId).
+	GrantNamespaceAccessWithBody(ctx context.Context, id string, params *GrantNamespaceAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost Grant Namespace Access
+	// GrantNamespaceAccess Grant Namespace Access
 	//
 	// Grant one relation on the namespace to a user or to a role's assignees.
 	//
@@ -1410,10 +1410,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost` operationId).
-	GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost(ctx context.Context, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, body GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccess` operationId).
+	GrantNamespaceAccess(ctx context.Context, id string, params *GrantNamespaceAccessParams, body GrantNamespaceAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBody Revoke Namespace Access
+	// RevokeNamespaceAccessWithBody Revoke Namespace Access
 	//
 	// Revoke one relation on the namespace from a user or from a role's assignees.
 	//
@@ -1430,10 +1430,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
-	RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBody(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccess` operationId).
+	RevokeNamespaceAccessWithBody(ctx context.Context, id string, params *RevokeNamespaceAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost Revoke Namespace Access
+	// RevokeNamespaceAccess Revoke Namespace Access
 	//
 	// Revoke one relation on the namespace from a user or from a role's assignees.
 	//
@@ -1450,10 +1450,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
-	RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, body RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccess` operationId).
+	RevokeNamespaceAccess(ctx context.Context, id string, params *RevokeNamespaceAccessParams, body RevokeNamespaceAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost Delete Project Policy
+	// DeleteProjectPolicy Delete Project Policy
 	//
 	// Remove the project's maintenance policy; a project with none answers the same.
 	//
@@ -1461,20 +1461,20 @@ type ClientInterface interface {
 	// estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
 	// who was admitted.
 	//
-	// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost` operationId).
-	DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost(ctx context.Context, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicy` operationId).
+	DeleteProjectPolicy(ctx context.Context, id string, params *DeleteProjectPolicyParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost Describe Project Policy
+	// DescribeProjectPolicy Describe Project Policy
 	//
 	// The project's maintenance policy, or `set: false` when it has none.
 	//
 	// Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity
 	// that applies git's declaration reads the policy of a project git declares.
 	//
-	// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost` operationId).
-	DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost(ctx context.Context, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicy` operationId).
+	DescribeProjectPolicy(ctx context.Context, id string, params *DescribeProjectPolicyParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody Set Project Policy
+	// SetProjectPolicyWithBody Set Project Policy
 	//
 	// Set the project's maintenance policy, for every table that no table or namespace policy governs.
 	//
@@ -1487,10 +1487,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
-	SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicy` operationId).
+	SetProjectPolicyWithBody(ctx context.Context, id string, params *SetProjectPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetProjectPolicyManagementV1ProjectIdPolicySetPost Set Project Policy
+	// SetProjectPolicy Set Project Policy
 	//
 	// Set the project's maintenance policy, for every table that no table or namespace policy governs.
 	//
@@ -1503,10 +1503,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
-	SetProjectPolicyManagementV1ProjectIdPolicySetPost(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicy` operationId).
+	SetProjectPolicy(ctx context.Context, id string, params *SetProjectPolicyParams, body SetProjectPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CreateProjectManagementV1ProjectsPostWithBody Create Project
+	// CreateProjectWithBody Create Project
 	//
 	// Create a project and make its creator an admin of it.
 	//
@@ -1520,10 +1520,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
-	CreateProjectManagementV1ProjectsPostWithBody(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects (the `CreateProject` operationId).
+	CreateProjectWithBody(ctx context.Context, params *CreateProjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CreateProjectManagementV1ProjectsPost Create Project
+	// CreateProject Create Project
 	//
 	// Create a project and make its creator an admin of it.
 	//
@@ -1537,10 +1537,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
-	CreateProjectManagementV1ProjectsPost(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects (the `CreateProject` operationId).
+	CreateProject(ctx context.Context, params *CreateProjectParams, body CreateProjectJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet Project Declared Grants
+	// ListProjectDeclaredGrants List Project Declared Grants
 	//
 	// List the grants on the project that git declares.
 	//
@@ -1549,10 +1549,10 @@ type ClientInterface interface {
 	// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
 	// store does not answer.
 	//
-	// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
-	ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ListProjectDeclaredGrants` operationId).
+	ListProjectDeclaredGrants(ctx context.Context, id string, params *ListProjectDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody Grant Project Access
+	// GrantProjectAccessWithBody Grant Project Access
 	//
 	// Grant one relation on the project to a user or to a role's assignees.
 	//
@@ -1570,10 +1570,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccessManagementV1ProjectsIdAccessGrantPost` operationId).
-	GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody(ctx context.Context, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccess` operationId).
+	GrantProjectAccessWithBody(ctx context.Context, id string, params *GrantProjectAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPost Grant Project Access
+	// GrantProjectAccess Grant Project Access
 	//
 	// Grant one relation on the project to a user or to a role's assignees.
 	//
@@ -1591,10 +1591,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccessManagementV1ProjectsIdAccessGrantPost` operationId).
-	GrantProjectAccessManagementV1ProjectsIdAccessGrantPost(ctx context.Context, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, body GrantProjectAccessManagementV1ProjectsIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccess` operationId).
+	GrantProjectAccess(ctx context.Context, id string, params *GrantProjectAccessParams, body GrantProjectAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBody Revoke Project Access
+	// RevokeProjectAccessWithBody Revoke Project Access
 	//
 	// Revoke one relation on the project from a user or from a role's assignees.
 	//
@@ -1606,10 +1606,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost` operationId).
-	RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBody(ctx context.Context, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccess` operationId).
+	RevokeProjectAccessWithBody(ctx context.Context, id string, params *RevokeProjectAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost Revoke Project Access
+	// RevokeProjectAccess Revoke Project Access
 	//
 	// Revoke one relation on the project from a user or from a role's assignees.
 	//
@@ -1621,10 +1621,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost` operationId).
-	RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost(ctx context.Context, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, body RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccess` operationId).
+	RevokeProjectAccess(ctx context.Context, id string, params *RevokeProjectAccessParams, body RevokeProjectAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// DeleteProjectManagementV1ProjectsProjectIdDelete Delete Project
+	// DeleteProject Delete Project
 	//
 	// Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.
 	//
@@ -1640,10 +1640,10 @@ type ClientInterface interface {
 	// finish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same
 	// `Idempotency-Key` is answered as the first was and deletes nothing.
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
-	DeleteProjectManagementV1ProjectsProjectIdDelete(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProject` operationId).
+	DeleteProject(ctx context.Context, projectId string, params *DeleteProjectParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GetProjectManagementV1ProjectsProjectIdGet Get Project
+	// GetProject Get Project
 	//
 	// Describe one project, with its warehouses and its admins.
 	//
@@ -1651,10 +1651,10 @@ type ClientInterface interface {
 	// git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
 	// does not exist.
 	//
-	// Corresponds with GET /management/v1/projects/{project_id} (the `GetProjectManagementV1ProjectsProjectIdGet` operationId).
-	GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with GET /management/v1/projects/{project_id} (the `GetProject` operationId).
+	GetProject(ctx context.Context, projectId string, params *GetProjectParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody Revoke Member
+	// RevokeMemberWithBody Revoke Member
 	//
 	// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 	//
@@ -1665,10 +1665,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
-	RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMember` operationId).
+	RevokeMemberWithBody(ctx context.Context, projectId string, params *RevokeMemberParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RevokeMemberManagementV1ProjectsProjectIdMembersDelete Revoke Member
+	// RevokeMember Revoke Member
 	//
 	// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 	//
@@ -1679,20 +1679,20 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
-	RevokeMemberManagementV1ProjectsProjectIdMembersDelete(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMember` operationId).
+	RevokeMember(ctx context.Context, projectId string, params *RevokeMemberParams, body RevokeMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ListMembersManagementV1ProjectsProjectIdMembersGet List Members
+	// ListMembers List Members
 	//
 	// Who holds `admin` or `member` directly on the project, and whether git declares each grant.
 	//
 	// Requires `can_read_assignments`, or `can_declare_grants` on the estate. A role is listed as itself; the people in it
 	// are listed by the role's assignees. The list is empty when authorization is switched off.
 	//
-	// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
-	ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembers` operationId).
+	ListMembers(ctx context.Context, projectId string, params *ListMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody Grant Member
+	// GrantMemberWithBody Grant Member
 	//
 	// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 	//
@@ -1707,10 +1707,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
-	GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMember` operationId).
+	GrantMemberWithBody(ctx context.Context, projectId string, params *GrantMemberParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GrantMemberManagementV1ProjectsProjectIdMembersPut Grant Member
+	// GrantMember Grant Member
 	//
 	// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 	//
@@ -1725,10 +1725,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
-	GrantMemberManagementV1ProjectsProjectIdMembersPut(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMember` operationId).
+	GrantMember(ctx context.Context, projectId string, params *GrantMemberParams, body GrantMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody Set Project Protection
+	// SetProjectProtectionWithBody Set Project Protection
 	//
 	// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 	//
@@ -1740,10 +1740,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
-	SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtection` operationId).
+	SetProjectProtectionWithBody(ctx context.Context, projectId string, params *SetProjectProtectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost Set Project Protection
+	// SetProjectProtection Set Project Protection
 	//
 	// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 	//
@@ -1755,10 +1755,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
-	SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtection` operationId).
+	SetProjectProtection(ctx context.Context, projectId string, params *SetProjectProtectionParams, body SetProjectProtectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ReleaseProjectManagementV1ProjectsProjectIdReleasePost Release Project
+	// ReleaseProject Release Project
 	//
 	// Stop a project from being declared in git, so that its own admins manage it again.
 	//
@@ -1769,10 +1769,10 @@ type ClientInterface interface {
 	// otherwise. An admin of a project git declares is refused with 403, and anyone else gets 404. Refused with 409 while
 	// the project holds a role git declares.
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
-	ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProject` operationId).
+	ReleaseProject(ctx context.Context, projectId string, params *ReleaseProjectParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody Create Role
+	// CreateRoleWithBody Create Role
 	//
 	// Create a role in a project, with nobody in it and the person who creates it as its owner.
 	//
@@ -1791,10 +1791,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
-	CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRole` operationId).
+	CreateRoleWithBody(ctx context.Context, projectId string, params *CreateRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CreateRoleManagementV1ProjectsProjectIdRolesPost Create Role
+	// CreateRole Create Role
 	//
 	// Create a role in a project, with nobody in it and the person who creates it as its owner.
 	//
@@ -1813,10 +1813,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
-	CreateRoleManagementV1ProjectsProjectIdRolesPost(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRole` operationId).
+	CreateRole(ctx context.Context, projectId string, params *CreateRoleParams, body CreateRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete Delete Role
+	// DeleteRole Delete Role
 	//
 	// Delete a role and every grant made to it.
 	//
@@ -1826,19 +1826,19 @@ type ClientInterface interface {
 	// anything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some
 	// of the grants; the role is still listed, and deleting it again finishes the work.
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
-	DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRole` operationId).
+	DeleteRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet Get Role
+	// GetRole Get Role
 	//
 	// Return one role with its owners and the people and roles directly in it.
 	//
 	// Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 	//
-	// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
-	GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRole` operationId).
+	GetRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody Unassign Role
+	// UnassignRoleWithBody Unassign Role
 	//
 	// Remove a person or a role from a role.
 	//
@@ -1849,10 +1849,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
-	UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRole` operationId).
+	UnassignRoleWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete Unassign Role
+	// UnassignRole Unassign Role
 	//
 	// Remove a person or a role from a role.
 	//
@@ -1863,10 +1863,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
-	UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRole` operationId).
+	UnassignRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, body UnassignRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody Assign Role
+	// AssignRoleWithBody Assign Role
 	//
 	// Add a person, or another role of the project, to a role.
 	//
@@ -1884,10 +1884,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
-	AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRole` operationId).
+	AssignRoleWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut Assign Role
+	// AssignRole Assign Role
 	//
 	// Add a person, or another role of the project, to a role.
 	//
@@ -1905,10 +1905,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
-	AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRole` operationId).
+	AssignRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, body AssignRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost Release Role
+	// ReleaseRole Release Role
 	//
 	// Stop managing a role from git, keeping the people in it and its grants.
 	//
@@ -1917,10 +1917,10 @@ type ClientInterface interface {
 	// not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
 	// them in `holds`, while the role is in roles git declares: take it out of them first.
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
-	ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRole` operationId).
+	ReleaseRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet Warehouse Declared Grants
+	// ListWarehouseDeclaredGrants List Warehouse Declared Grants
 	//
 	// List the grants on the warehouse that git declares.
 	//
@@ -1929,10 +1929,10 @@ type ClientInterface interface {
 	// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
 	// store does not answer.
 	//
-	// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
-	WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `ListWarehouseDeclaredGrants` operationId).
+	ListWarehouseDeclaredGrants(ctx context.Context, id string, params *ListWarehouseDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBody Grant Warehouse Access
+	// GrantWarehouseAccessWithBody Grant Warehouse Access
 	//
 	// Grant one relation on the warehouse to a user or to a role's assignees.
 	//
@@ -1948,10 +1948,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost` operationId).
-	GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBody(ctx context.Context, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccess` operationId).
+	GrantWarehouseAccessWithBody(ctx context.Context, id string, params *GrantWarehouseAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost Grant Warehouse Access
+	// GrantWarehouseAccess Grant Warehouse Access
 	//
 	// Grant one relation on the warehouse to a user or to a role's assignees.
 	//
@@ -1967,10 +1967,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost` operationId).
-	GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost(ctx context.Context, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, body GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccess` operationId).
+	GrantWarehouseAccess(ctx context.Context, id string, params *GrantWarehouseAccessParams, body GrantWarehouseAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBody Revoke Warehouse Access
+	// RevokeWarehouseAccessWithBody Revoke Warehouse Access
 	//
 	// Revoke one relation on the warehouse from a user or from a role's assignees.
 	//
@@ -1981,10 +1981,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
-	RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBody(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccess` operationId).
+	RevokeWarehouseAccessWithBody(ctx context.Context, id string, params *RevokeWarehouseAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost Revoke Warehouse Access
+	// RevokeWarehouseAccess Revoke Warehouse Access
 	//
 	// Revoke one relation on the warehouse from a user or from a role's assignees.
 	//
@@ -1995,20 +1995,20 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
-	RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, body RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccess` operationId).
+	RevokeWarehouseAccess(ctx context.Context, id string, params *RevokeWarehouseAccessParams, body RevokeWarehouseAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost Get Warehouse Managed Access
+	// GetWarehouseManagedAccess Get Warehouse Managed Access
 	//
 	// Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
 	//
 	// Requires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.
 	// False where authorization is off. Refused with 503 when the authorization service does not answer.
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost` operationId).
-	GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost(ctx context.Context, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccess` operationId).
+	GetWarehouseManagedAccess(ctx context.Context, id string, params *GetWarehouseManagedAccessParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody Set Warehouse Managed Access
+	// SetWarehouseManagedAccessWithBody Set Warehouse Managed Access
 	//
 	// Switch managed access on or off for the warehouse and everything in it.
 	//
@@ -2022,10 +2022,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
-	SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccess` operationId).
+	SetWarehouseManagedAccessWithBody(ctx context.Context, id string, params *SetWarehouseManagedAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost Set Warehouse Managed Access
+	// SetWarehouseManagedAccess Set Warehouse Managed Access
 	//
 	// Switch managed access on or off for the warehouse and everything in it.
 	//
@@ -2039,10 +2039,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
-	SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccess` operationId).
+	SetWarehouseManagedAccess(ctx context.Context, id string, params *SetWarehouseManagedAccessParams, body SetWarehouseManagedAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CreateWarehouseManagementV1WarehousesPostWithBody Create Warehouse
+	// CreateWarehouseWithBody Create Warehouse
 	//
 	// Create a warehouse and its bucket.
 	//
@@ -2067,10 +2067,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
-	CreateWarehouseManagementV1WarehousesPostWithBody(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouse` operationId).
+	CreateWarehouseWithBody(ctx context.Context, params *CreateWarehouseParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CreateWarehouseManagementV1WarehousesPost Create Warehouse
+	// CreateWarehouse Create Warehouse
 	//
 	// Create a warehouse and its bucket.
 	//
@@ -2095,10 +2095,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
-	CreateWarehouseManagementV1WarehousesPost(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouse` operationId).
+	CreateWarehouse(ctx context.Context, params *CreateWarehouseParams, body CreateWarehouseJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// DeleteWarehouseManagementV1WarehousesWarehouseIdDelete Delete Warehouse
+	// DeleteWarehouse Delete Warehouse
 	//
 	// Delete a warehouse.
 	//
@@ -2128,20 +2128,20 @@ type ClientInterface interface {
 	// `tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send
 	// the request again to finish.
 	//
-	// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
-	DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouse` operationId).
+	DeleteWarehouse(ctx context.Context, warehouseId string, params *DeleteWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GetWarehouseManagementV1WarehousesWarehouseIdGet Get Warehouse
+	// GetWarehouse Get Warehouse
 	//
 	// Read a warehouse.
 	//
 	// Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
 	// applies the declaration. Refused with 404 when the caller may read it and it does not exist.
 	//
-	// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
-	GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouse` operationId).
+	GetWarehouse(ctx context.Context, warehouseId string, params *GetWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost Activate Warehouse
+	// ActivateWarehouse Activate Warehouse
 	//
 	// Put a suspended warehouse back in use.
 	//
@@ -2150,10 +2150,10 @@ type ClientInterface interface {
 	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
 	// a declaration, which only the identity that applies the declaration may change.
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
-	ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouse` operationId).
+	ActivateWarehouse(ctx context.Context, warehouseId string, params *ActivateWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost Deactivate Warehouse
+	// DeactivateWarehouse Deactivate Warehouse
 	//
 	// Suspend a warehouse.
 	//
@@ -2164,10 +2164,10 @@ type ClientInterface interface {
 	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
 	// a declaration, which only the identity that applies the declaration may change.
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
-	DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouse` operationId).
+	DeactivateWarehouse(ctx context.Context, warehouseId string, params *DeactivateWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody Set Warehouse Protection
+	// SetWarehouseProtectionWithBody Set Warehouse Protection
 	//
 	// Protect a warehouse from being deleted, or stop protecting it.
 	//
@@ -2179,10 +2179,10 @@ type ClientInterface interface {
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
-	SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtection` operationId).
+	SetWarehouseProtectionWithBody(ctx context.Context, warehouseId string, params *SetWarehouseProtectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost Set Warehouse Protection
+	// SetWarehouseProtection Set Warehouse Protection
 	//
 	// Protect a warehouse from being deleted, or stop protecting it.
 	//
@@ -2194,10 +2194,10 @@ type ClientInterface interface {
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
-	SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtection` operationId).
+	SetWarehouseProtection(ctx context.Context, warehouseId string, params *SetWarehouseProtectionParams, body SetWarehouseProtectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost Release Warehouse
+	// ReleaseWarehouse Release Warehouse
 	//
 	// Stop managing a warehouse by a declaration.
 	//
@@ -2208,11 +2208,11 @@ type ClientInterface interface {
 	// Refused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the
 	// warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
-	ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouse` operationId).
+	ReleaseWarehouse(ctx context.Context, warehouseId string, params *ReleaseWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
-// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet Namespace Declared Grants
+// ListNamespaceDeclaredGrants List Namespace Declared Grants
 //
 // List the grants on the namespace that git declares.
 //
@@ -2222,9 +2222,9 @@ type ClientInterface interface {
 // without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
 // 503 when a store does not answer.
 //
-// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
-func (c *Client) NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetRequest(c.Server, id, params)
+// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `ListNamespaceDeclaredGrants` operationId).
+func (c *Client) ListNamespaceDeclaredGrants(ctx context.Context, id string, params *ListNamespaceDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListNamespaceDeclaredGrantsRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2235,7 +2235,7 @@ func (c *Client) NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet
 	return c.Client.Do(req)
 }
 
-// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBody Grant Namespace Access
+// GrantNamespaceAccessWithBody Grant Namespace Access
 //
 // Grant one relation on the namespace to a user or to a role's assignees.
 //
@@ -2251,9 +2251,9 @@ func (c *Client) NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost` operationId).
-func (c *Client) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBody(ctx context.Context, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostRequestWithBody(c.Server, id, params, contentType, body)
+// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccess` operationId).
+func (c *Client) GrantNamespaceAccessWithBody(ctx context.Context, id string, params *GrantNamespaceAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantNamespaceAccessRequestWithBody(c.Server, id, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2264,7 +2264,7 @@ func (c *Client) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithB
 	return c.Client.Do(req)
 }
 
-// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost Grant Namespace Access
+// GrantNamespaceAccess Grant Namespace Access
 //
 // Grant one relation on the namespace to a user or to a role's assignees.
 //
@@ -2280,9 +2280,9 @@ func (c *Client) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithB
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost` operationId).
-func (c *Client) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost(ctx context.Context, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, body GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostRequest(c.Server, id, params, body)
+// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccess` operationId).
+func (c *Client) GrantNamespaceAccess(ctx context.Context, id string, params *GrantNamespaceAccessParams, body GrantNamespaceAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantNamespaceAccessRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2293,7 +2293,7 @@ func (c *Client) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost(ctx 
 	return c.Client.Do(req)
 }
 
-// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBody Revoke Namespace Access
+// RevokeNamespaceAccessWithBody Revoke Namespace Access
 //
 // Revoke one relation on the namespace from a user or from a role's assignees.
 //
@@ -2310,9 +2310,9 @@ func (c *Client) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost(ctx 
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
-func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBody(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequestWithBody(c.Server, id, params, contentType, body)
+// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccess` operationId).
+func (c *Client) RevokeNamespaceAccessWithBody(ctx context.Context, id string, params *RevokeNamespaceAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeNamespaceAccessRequestWithBody(c.Server, id, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2323,7 +2323,7 @@ func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWit
 	return c.Client.Do(req)
 }
 
-// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost Revoke Namespace Access
+// RevokeNamespaceAccess Revoke Namespace Access
 //
 // Revoke one relation on the namespace from a user or from a role's assignees.
 //
@@ -2340,9 +2340,9 @@ func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWit
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
-func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, body RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequest(c.Server, id, params, body)
+// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccess` operationId).
+func (c *Client) RevokeNamespaceAccess(ctx context.Context, id string, params *RevokeNamespaceAccessParams, body RevokeNamespaceAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeNamespaceAccessRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2353,7 +2353,7 @@ func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost(ct
 	return c.Client.Do(req)
 }
 
-// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost Delete Project Policy
+// DeleteProjectPolicy Delete Project Policy
 //
 // Remove the project's maintenance policy; a project with none answers the same.
 //
@@ -2361,9 +2361,9 @@ func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost(ct
 // estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
 // who was admitted.
 //
-// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost` operationId).
-func (c *Client) DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost(ctx context.Context, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostRequest(c.Server, id, params)
+// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicy` operationId).
+func (c *Client) DeleteProjectPolicy(ctx context.Context, id string, params *DeleteProjectPolicyParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteProjectPolicyRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2374,16 +2374,16 @@ func (c *Client) DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost(ctx co
 	return c.Client.Do(req)
 }
 
-// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost Describe Project Policy
+// DescribeProjectPolicy Describe Project Policy
 //
 // The project's maintenance policy, or `set: false` when it has none.
 //
 // Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity
 // that applies git's declaration reads the policy of a project git declares.
 //
-// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost` operationId).
-func (c *Client) DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost(ctx context.Context, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostRequest(c.Server, id, params)
+// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicy` operationId).
+func (c *Client) DescribeProjectPolicy(ctx context.Context, id string, params *DescribeProjectPolicyParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDescribeProjectPolicyRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2394,7 +2394,7 @@ func (c *Client) DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost(ct
 	return c.Client.Do(req)
 }
 
-// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody Set Project Policy
+// SetProjectPolicyWithBody Set Project Policy
 //
 // Set the project's maintenance policy, for every table that no table or namespace policy governs.
 //
@@ -2407,9 +2407,9 @@ func (c *Client) DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost(ct
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
-func (c *Client) SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequestWithBody(c.Server, id, params, contentType, body)
+// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicy` operationId).
+func (c *Client) SetProjectPolicyWithBody(ctx context.Context, id string, params *SetProjectPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetProjectPolicyRequestWithBody(c.Server, id, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2420,7 +2420,7 @@ func (c *Client) SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody(ctx 
 	return c.Client.Do(req)
 }
 
-// SetProjectPolicyManagementV1ProjectIdPolicySetPost Set Project Policy
+// SetProjectPolicy Set Project Policy
 //
 // Set the project's maintenance policy, for every table that no table or namespace policy governs.
 //
@@ -2433,9 +2433,9 @@ func (c *Client) SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody(ctx 
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
-func (c *Client) SetProjectPolicyManagementV1ProjectIdPolicySetPost(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequest(c.Server, id, params, body)
+// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicy` operationId).
+func (c *Client) SetProjectPolicy(ctx context.Context, id string, params *SetProjectPolicyParams, body SetProjectPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetProjectPolicyRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2446,7 +2446,7 @@ func (c *Client) SetProjectPolicyManagementV1ProjectIdPolicySetPost(ctx context.
 	return c.Client.Do(req)
 }
 
-// CreateProjectManagementV1ProjectsPostWithBody Create Project
+// CreateProjectWithBody Create Project
 //
 // Create a project and make its creator an admin of it.
 //
@@ -2460,9 +2460,9 @@ func (c *Client) SetProjectPolicyManagementV1ProjectIdPolicySetPost(ctx context.
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
-func (c *Client) CreateProjectManagementV1ProjectsPostWithBody(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateProjectManagementV1ProjectsPostRequestWithBody(c.Server, params, contentType, body)
+// Corresponds with POST /management/v1/projects (the `CreateProject` operationId).
+func (c *Client) CreateProjectWithBody(ctx context.Context, params *CreateProjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateProjectRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2473,7 +2473,7 @@ func (c *Client) CreateProjectManagementV1ProjectsPostWithBody(ctx context.Conte
 	return c.Client.Do(req)
 }
 
-// CreateProjectManagementV1ProjectsPost Create Project
+// CreateProject Create Project
 //
 // Create a project and make its creator an admin of it.
 //
@@ -2487,9 +2487,9 @@ func (c *Client) CreateProjectManagementV1ProjectsPostWithBody(ctx context.Conte
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
-func (c *Client) CreateProjectManagementV1ProjectsPost(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateProjectManagementV1ProjectsPostRequest(c.Server, params, body)
+// Corresponds with POST /management/v1/projects (the `CreateProject` operationId).
+func (c *Client) CreateProject(ctx context.Context, params *CreateProjectParams, body CreateProjectJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateProjectRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2500,7 +2500,7 @@ func (c *Client) CreateProjectManagementV1ProjectsPost(ctx context.Context, para
 	return c.Client.Do(req)
 }
 
-// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet Project Declared Grants
+// ListProjectDeclaredGrants List Project Declared Grants
 //
 // List the grants on the project that git declares.
 //
@@ -2509,9 +2509,9 @@ func (c *Client) CreateProjectManagementV1ProjectsPost(ctx context.Context, para
 // identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
 // store does not answer.
 //
-// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
-func (c *Client) ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetRequest(c.Server, id, params)
+// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ListProjectDeclaredGrants` operationId).
+func (c *Client) ListProjectDeclaredGrants(ctx context.Context, id string, params *ListProjectDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListProjectDeclaredGrantsRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2522,7 +2522,7 @@ func (c *Client) ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ct
 	return c.Client.Do(req)
 }
 
-// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody Grant Project Access
+// GrantProjectAccessWithBody Grant Project Access
 //
 // Grant one relation on the project to a user or to a role's assignees.
 //
@@ -2540,9 +2540,9 @@ func (c *Client) ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ct
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccessManagementV1ProjectsIdAccessGrantPost` operationId).
-func (c *Client) GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody(ctx context.Context, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGrantProjectAccessManagementV1ProjectsIdAccessGrantPostRequestWithBody(c.Server, id, params, contentType, body)
+// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccess` operationId).
+func (c *Client) GrantProjectAccessWithBody(ctx context.Context, id string, params *GrantProjectAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantProjectAccessRequestWithBody(c.Server, id, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2553,7 +2553,7 @@ func (c *Client) GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody
 	return c.Client.Do(req)
 }
 
-// GrantProjectAccessManagementV1ProjectsIdAccessGrantPost Grant Project Access
+// GrantProjectAccess Grant Project Access
 //
 // Grant one relation on the project to a user or to a role's assignees.
 //
@@ -2571,9 +2571,9 @@ func (c *Client) GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccessManagementV1ProjectsIdAccessGrantPost` operationId).
-func (c *Client) GrantProjectAccessManagementV1ProjectsIdAccessGrantPost(ctx context.Context, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, body GrantProjectAccessManagementV1ProjectsIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGrantProjectAccessManagementV1ProjectsIdAccessGrantPostRequest(c.Server, id, params, body)
+// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccess` operationId).
+func (c *Client) GrantProjectAccess(ctx context.Context, id string, params *GrantProjectAccessParams, body GrantProjectAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantProjectAccessRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2584,7 +2584,7 @@ func (c *Client) GrantProjectAccessManagementV1ProjectsIdAccessGrantPost(ctx con
 	return c.Client.Do(req)
 }
 
-// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBody Revoke Project Access
+// RevokeProjectAccessWithBody Revoke Project Access
 //
 // Revoke one relation on the project from a user or from a role's assignees.
 //
@@ -2596,9 +2596,9 @@ func (c *Client) GrantProjectAccessManagementV1ProjectsIdAccessGrantPost(ctx con
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost` operationId).
-func (c *Client) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBody(ctx context.Context, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostRequestWithBody(c.Server, id, params, contentType, body)
+// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccess` operationId).
+func (c *Client) RevokeProjectAccessWithBody(ctx context.Context, id string, params *RevokeProjectAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeProjectAccessRequestWithBody(c.Server, id, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2609,7 +2609,7 @@ func (c *Client) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBo
 	return c.Client.Do(req)
 }
 
-// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost Revoke Project Access
+// RevokeProjectAccess Revoke Project Access
 //
 // Revoke one relation on the project from a user or from a role's assignees.
 //
@@ -2621,9 +2621,9 @@ func (c *Client) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBo
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost` operationId).
-func (c *Client) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost(ctx context.Context, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, body RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostRequest(c.Server, id, params, body)
+// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccess` operationId).
+func (c *Client) RevokeProjectAccess(ctx context.Context, id string, params *RevokeProjectAccessParams, body RevokeProjectAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeProjectAccessRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2634,7 +2634,7 @@ func (c *Client) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost(ctx c
 	return c.Client.Do(req)
 }
 
-// DeleteProjectManagementV1ProjectsProjectIdDelete Delete Project
+// DeleteProject Delete Project
 //
 // Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.
 //
@@ -2650,9 +2650,9 @@ func (c *Client) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost(ctx c
 // finish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same
 // `Idempotency-Key` is answered as the first was and deletes nothing.
 //
-// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
-func (c *Client) DeleteProjectManagementV1ProjectsProjectIdDelete(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteProjectManagementV1ProjectsProjectIdDeleteRequest(c.Server, projectId, params)
+// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProject` operationId).
+func (c *Client) DeleteProject(ctx context.Context, projectId string, params *DeleteProjectParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteProjectRequest(c.Server, projectId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2663,7 +2663,7 @@ func (c *Client) DeleteProjectManagementV1ProjectsProjectIdDelete(ctx context.Co
 	return c.Client.Do(req)
 }
 
-// GetProjectManagementV1ProjectsProjectIdGet Get Project
+// GetProject Get Project
 //
 // Describe one project, with its warehouses and its admins.
 //
@@ -2671,9 +2671,9 @@ func (c *Client) DeleteProjectManagementV1ProjectsProjectIdDelete(ctx context.Co
 // git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
 // does not exist.
 //
-// Corresponds with GET /management/v1/projects/{project_id} (the `GetProjectManagementV1ProjectsProjectIdGet` operationId).
-func (c *Client) GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetProjectManagementV1ProjectsProjectIdGetRequest(c.Server, projectId, params)
+// Corresponds with GET /management/v1/projects/{project_id} (the `GetProject` operationId).
+func (c *Client) GetProject(ctx context.Context, projectId string, params *GetProjectParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetProjectRequest(c.Server, projectId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2684,7 +2684,7 @@ func (c *Client) GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context,
 	return c.Client.Do(req)
 }
 
-// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody Revoke Member
+// RevokeMemberWithBody Revoke Member
 //
 // Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 //
@@ -2695,9 +2695,9 @@ func (c *Client) GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context,
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
-func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequestWithBody(c.Server, projectId, params, contentType, body)
+// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMember` operationId).
+func (c *Client) RevokeMemberWithBody(ctx context.Context, projectId string, params *RevokeMemberParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeMemberRequestWithBody(c.Server, projectId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2708,7 +2708,7 @@ func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(
 	return c.Client.Do(req)
 }
 
-// RevokeMemberManagementV1ProjectsProjectIdMembersDelete Revoke Member
+// RevokeMember Revoke Member
 //
 // Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 //
@@ -2719,9 +2719,9 @@ func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
-func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDelete(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequest(c.Server, projectId, params, body)
+// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMember` operationId).
+func (c *Client) RevokeMember(ctx context.Context, projectId string, params *RevokeMemberParams, body RevokeMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeMemberRequest(c.Server, projectId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2732,16 +2732,16 @@ func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDelete(ctx cont
 	return c.Client.Do(req)
 }
 
-// ListMembersManagementV1ProjectsProjectIdMembersGet List Members
+// ListMembers List Members
 //
 // Who holds `admin` or `member` directly on the project, and whether git declares each grant.
 //
 // Requires `can_read_assignments`, or `can_declare_grants` on the estate. A role is listed as itself; the people in it
 // are listed by the role's assignees. The list is empty when authorization is switched off.
 //
-// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
-func (c *Client) ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListMembersManagementV1ProjectsProjectIdMembersGetRequest(c.Server, projectId, params)
+// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembers` operationId).
+func (c *Client) ListMembers(ctx context.Context, projectId string, params *ListMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListMembersRequest(c.Server, projectId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2752,7 +2752,7 @@ func (c *Client) ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.
 	return c.Client.Do(req)
 }
 
-// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody Grant Member
+// GrantMemberWithBody Grant Member
 //
 // Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 //
@@ -2767,9 +2767,9 @@ func (c *Client) ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
-func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequestWithBody(c.Server, projectId, params, contentType, body)
+// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMember` operationId).
+func (c *Client) GrantMemberWithBody(ctx context.Context, projectId string, params *GrantMemberParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantMemberRequestWithBody(c.Server, projectId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2780,7 +2780,7 @@ func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx 
 	return c.Client.Do(req)
 }
 
-// GrantMemberManagementV1ProjectsProjectIdMembersPut Grant Member
+// GrantMember Grant Member
 //
 // Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 //
@@ -2795,9 +2795,9 @@ func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx 
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
-func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPut(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequest(c.Server, projectId, params, body)
+// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMember` operationId).
+func (c *Client) GrantMember(ctx context.Context, projectId string, params *GrantMemberParams, body GrantMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantMemberRequest(c.Server, projectId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2808,7 +2808,7 @@ func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPut(ctx context.
 	return c.Client.Do(req)
 }
 
-// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody Set Project Protection
+// SetProjectProtectionWithBody Set Project Protection
 //
 // Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 //
@@ -2820,9 +2820,9 @@ func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPut(ctx context.
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
-func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequestWithBody(c.Server, projectId, params, contentType, body)
+// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtection` operationId).
+func (c *Client) SetProjectProtectionWithBody(ctx context.Context, projectId string, params *SetProjectProtectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetProjectProtectionRequestWithBody(c.Server, projectId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2833,7 +2833,7 @@ func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
 	return c.Client.Do(req)
 }
 
-// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost Set Project Protection
+// SetProjectProtection Set Project Protection
 //
 // Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 //
@@ -2845,9 +2845,9 @@ func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
-func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequest(c.Server, projectId, params, body)
+// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtection` operationId).
+func (c *Client) SetProjectProtection(ctx context.Context, projectId string, params *SetProjectProtectionParams, body SetProjectProtectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetProjectProtectionRequest(c.Server, projectId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2858,7 +2858,7 @@ func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
 	return c.Client.Do(req)
 }
 
-// ReleaseProjectManagementV1ProjectsProjectIdReleasePost Release Project
+// ReleaseProject Release Project
 //
 // Stop a project from being declared in git, so that its own admins manage it again.
 //
@@ -2869,9 +2869,9 @@ func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
 // otherwise. An admin of a project git declares is refused with 403, and anyone else gets 404. Refused with 409 while
 // the project holds a role git declares.
 //
-// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
-func (c *Client) ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest(c.Server, projectId, params)
+// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProject` operationId).
+func (c *Client) ReleaseProject(ctx context.Context, projectId string, params *ReleaseProjectParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseProjectRequest(c.Server, projectId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2882,7 +2882,7 @@ func (c *Client) ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx cont
 	return c.Client.Do(req)
 }
 
-// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody Create Role
+// CreateRoleWithBody Create Role
 //
 // Create a role in a project, with nobody in it and the person who creates it as its owner.
 //
@@ -2901,9 +2901,9 @@ func (c *Client) ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx cont
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
-func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequestWithBody(c.Server, projectId, params, contentType, body)
+// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRole` operationId).
+func (c *Client) CreateRoleWithBody(ctx context.Context, projectId string, params *CreateRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateRoleRequestWithBody(c.Server, projectId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2914,7 +2914,7 @@ func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx co
 	return c.Client.Do(req)
 }
 
-// CreateRoleManagementV1ProjectsProjectIdRolesPost Create Role
+// CreateRole Create Role
 //
 // Create a role in a project, with nobody in it and the person who creates it as its owner.
 //
@@ -2933,9 +2933,9 @@ func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx co
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
-func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPost(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequest(c.Server, projectId, params, body)
+// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRole` operationId).
+func (c *Client) CreateRole(ctx context.Context, projectId string, params *CreateRoleParams, body CreateRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateRoleRequest(c.Server, projectId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2946,7 +2946,7 @@ func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPost(ctx context.Co
 	return c.Client.Do(req)
 }
 
-// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete Delete Role
+// DeleteRole Delete Role
 //
 // Delete a role and every grant made to it.
 //
@@ -2956,9 +2956,9 @@ func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPost(ctx context.Co
 // anything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some
 // of the grants; the role is still listed, and deleting it again finishes the work.
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
-func (c *Client) DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteRequest(c.Server, projectId, roleId, params)
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRole` operationId).
+func (c *Client) DeleteRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteRoleRequest(c.Server, projectId, roleId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2969,15 +2969,15 @@ func (c *Client) DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx co
 	return c.Client.Do(req)
 }
 
-// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet Get Role
+// GetRole Get Role
 //
 // Return one role with its owners and the people and roles directly in it.
 //
 // Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 //
-// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
-func (c *Client) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetRequest(c.Server, projectId, roleId, params)
+// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRole` operationId).
+func (c *Client) GetRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetRoleRequest(c.Server, projectId, roleId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2988,7 +2988,7 @@ func (c *Client) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx context.
 	return c.Client.Do(req)
 }
 
-// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody Unassign Role
+// UnassignRoleWithBody Unassign Role
 //
 // Remove a person or a role from a role.
 //
@@ -2999,9 +2999,9 @@ func (c *Client) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx context.
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
-func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequestWithBody(c.Server, projectId, roleId, params, contentType, body)
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRole` operationId).
+func (c *Client) UnassignRoleWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUnassignRoleRequestWithBody(c.Server, projectId, roleId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3012,7 +3012,7 @@ func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDe
 	return c.Client.Do(req)
 }
 
-// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete Unassign Role
+// UnassignRole Unassign Role
 //
 // Remove a person or a role from a role.
 //
@@ -3023,9 +3023,9 @@ func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDe
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
-func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequest(c.Server, projectId, roleId, params, body)
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRole` operationId).
+func (c *Client) UnassignRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, body UnassignRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUnassignRoleRequest(c.Server, projectId, roleId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3036,7 +3036,7 @@ func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDe
 	return c.Client.Do(req)
 }
 
-// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody Assign Role
+// AssignRoleWithBody Assign Role
 //
 // Add a person, or another role of the project, to a role.
 //
@@ -3054,9 +3054,9 @@ func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDe
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
-func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequestWithBody(c.Server, projectId, roleId, params, contentType, body)
+// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRole` operationId).
+func (c *Client) AssignRoleWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAssignRoleRequestWithBody(c.Server, projectId, roleId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3067,7 +3067,7 @@ func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutW
 	return c.Client.Do(req)
 }
 
-// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut Assign Role
+// AssignRole Assign Role
 //
 // Add a person, or another role of the project, to a role.
 //
@@ -3085,9 +3085,9 @@ func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutW
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
-func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequest(c.Server, projectId, roleId, params, body)
+// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRole` operationId).
+func (c *Client) AssignRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, body AssignRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAssignRoleRequest(c.Server, projectId, roleId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3098,7 +3098,7 @@ func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(
 	return c.Client.Do(req)
 }
 
-// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost Release Role
+// ReleaseRole Release Role
 //
 // Stop managing a role from git, keeping the people in it and its grants.
 //
@@ -3107,9 +3107,9 @@ func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(
 // not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
 // them in `holds`, while the role is in roles git declares: take it out of them first.
 //
-// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
-func (c *Client) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostRequest(c.Server, projectId, roleId, params)
+// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRole` operationId).
+func (c *Client) ReleaseRole(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseRoleRequest(c.Server, projectId, roleId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3120,7 +3120,7 @@ func (c *Client) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(
 	return c.Client.Do(req)
 }
 
-// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet Warehouse Declared Grants
+// ListWarehouseDeclaredGrants List Warehouse Declared Grants
 //
 // List the grants on the warehouse that git declares.
 //
@@ -3129,9 +3129,9 @@ func (c *Client) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(
 // identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
 // store does not answer.
 //
-// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
-func (c *Client) WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetRequest(c.Server, id, params)
+// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `ListWarehouseDeclaredGrants` operationId).
+func (c *Client) ListWarehouseDeclaredGrants(ctx context.Context, id string, params *ListWarehouseDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListWarehouseDeclaredGrantsRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3142,7 +3142,7 @@ func (c *Client) WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet
 	return c.Client.Do(req)
 }
 
-// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBody Grant Warehouse Access
+// GrantWarehouseAccessWithBody Grant Warehouse Access
 //
 // Grant one relation on the warehouse to a user or to a role's assignees.
 //
@@ -3158,9 +3158,9 @@ func (c *Client) WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost` operationId).
-func (c *Client) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBody(ctx context.Context, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequestWithBody(c.Server, id, params, contentType, body)
+// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccess` operationId).
+func (c *Client) GrantWarehouseAccessWithBody(ctx context.Context, id string, params *GrantWarehouseAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantWarehouseAccessRequestWithBody(c.Server, id, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3171,7 +3171,7 @@ func (c *Client) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithB
 	return c.Client.Do(req)
 }
 
-// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost Grant Warehouse Access
+// GrantWarehouseAccess Grant Warehouse Access
 //
 // Grant one relation on the warehouse to a user or to a role's assignees.
 //
@@ -3187,9 +3187,9 @@ func (c *Client) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithB
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost` operationId).
-func (c *Client) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost(ctx context.Context, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, body GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequest(c.Server, id, params, body)
+// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccess` operationId).
+func (c *Client) GrantWarehouseAccess(ctx context.Context, id string, params *GrantWarehouseAccessParams, body GrantWarehouseAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantWarehouseAccessRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3200,7 +3200,7 @@ func (c *Client) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost(ctx 
 	return c.Client.Do(req)
 }
 
-// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBody Revoke Warehouse Access
+// RevokeWarehouseAccessWithBody Revoke Warehouse Access
 //
 // Revoke one relation on the warehouse from a user or from a role's assignees.
 //
@@ -3211,9 +3211,9 @@ func (c *Client) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost(ctx 
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
-func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBody(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostRequestWithBody(c.Server, id, params, contentType, body)
+// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccess` operationId).
+func (c *Client) RevokeWarehouseAccessWithBody(ctx context.Context, id string, params *RevokeWarehouseAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeWarehouseAccessRequestWithBody(c.Server, id, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3224,7 +3224,7 @@ func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWit
 	return c.Client.Do(req)
 }
 
-// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost Revoke Warehouse Access
+// RevokeWarehouseAccess Revoke Warehouse Access
 //
 // Revoke one relation on the warehouse from a user or from a role's assignees.
 //
@@ -3235,9 +3235,9 @@ func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWit
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
-func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, body RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostRequest(c.Server, id, params, body)
+// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccess` operationId).
+func (c *Client) RevokeWarehouseAccess(ctx context.Context, id string, params *RevokeWarehouseAccessParams, body RevokeWarehouseAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeWarehouseAccessRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3248,16 +3248,16 @@ func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost(ct
 	return c.Client.Do(req)
 }
 
-// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost Get Warehouse Managed Access
+// GetWarehouseManagedAccess Get Warehouse Managed Access
 //
 // Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
 //
 // Requires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.
 // False where authorization is off. Refused with 503 when the authorization service does not answer.
 //
-// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost` operationId).
-func (c *Client) GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost(ctx context.Context, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostRequest(c.Server, id, params)
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccess` operationId).
+func (c *Client) GetWarehouseManagedAccess(ctx context.Context, id string, params *GetWarehouseManagedAccessParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetWarehouseManagedAccessRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3268,7 +3268,7 @@ func (c *Client) GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDe
 	return c.Client.Do(req)
 }
 
-// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody Set Warehouse Managed Access
+// SetWarehouseManagedAccessWithBody Set Warehouse Managed Access
 //
 // Switch managed access on or off for the warehouse and everything in it.
 //
@@ -3282,9 +3282,9 @@ func (c *Client) GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDe
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
-func (c *Client) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequestWithBody(c.Server, id, params, contentType, body)
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccess` operationId).
+func (c *Client) SetWarehouseManagedAccessWithBody(ctx context.Context, id string, params *SetWarehouseManagedAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetWarehouseManagedAccessRequestWithBody(c.Server, id, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3295,7 +3295,7 @@ func (c *Client) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSe
 	return c.Client.Do(req)
 }
 
-// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost Set Warehouse Managed Access
+// SetWarehouseManagedAccess Set Warehouse Managed Access
 //
 // Switch managed access on or off for the warehouse and everything in it.
 //
@@ -3309,9 +3309,9 @@ func (c *Client) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSe
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
-func (c *Client) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequest(c.Server, id, params, body)
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccess` operationId).
+func (c *Client) SetWarehouseManagedAccess(ctx context.Context, id string, params *SetWarehouseManagedAccessParams, body SetWarehouseManagedAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetWarehouseManagedAccessRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3322,7 +3322,7 @@ func (c *Client) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSe
 	return c.Client.Do(req)
 }
 
-// CreateWarehouseManagementV1WarehousesPostWithBody Create Warehouse
+// CreateWarehouseWithBody Create Warehouse
 //
 // Create a warehouse and its bucket.
 //
@@ -3347,9 +3347,9 @@ func (c *Client) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSe
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
-func (c *Client) CreateWarehouseManagementV1WarehousesPostWithBody(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateWarehouseManagementV1WarehousesPostRequestWithBody(c.Server, params, contentType, body)
+// Corresponds with POST /management/v1/warehouses (the `CreateWarehouse` operationId).
+func (c *Client) CreateWarehouseWithBody(ctx context.Context, params *CreateWarehouseParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateWarehouseRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3360,7 +3360,7 @@ func (c *Client) CreateWarehouseManagementV1WarehousesPostWithBody(ctx context.C
 	return c.Client.Do(req)
 }
 
-// CreateWarehouseManagementV1WarehousesPost Create Warehouse
+// CreateWarehouse Create Warehouse
 //
 // Create a warehouse and its bucket.
 //
@@ -3385,9 +3385,9 @@ func (c *Client) CreateWarehouseManagementV1WarehousesPostWithBody(ctx context.C
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
-func (c *Client) CreateWarehouseManagementV1WarehousesPost(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateWarehouseManagementV1WarehousesPostRequest(c.Server, params, body)
+// Corresponds with POST /management/v1/warehouses (the `CreateWarehouse` operationId).
+func (c *Client) CreateWarehouse(ctx context.Context, params *CreateWarehouseParams, body CreateWarehouseJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateWarehouseRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3398,7 +3398,7 @@ func (c *Client) CreateWarehouseManagementV1WarehousesPost(ctx context.Context, 
 	return c.Client.Do(req)
 }
 
-// DeleteWarehouseManagementV1WarehousesWarehouseIdDelete Delete Warehouse
+// DeleteWarehouse Delete Warehouse
 //
 // Delete a warehouse.
 //
@@ -3428,9 +3428,9 @@ func (c *Client) CreateWarehouseManagementV1WarehousesPost(ctx context.Context, 
 // `tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send
 // the request again to finish.
 //
-// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
-func (c *Client) DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteRequest(c.Server, warehouseId, params)
+// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouse` operationId).
+func (c *Client) DeleteWarehouse(ctx context.Context, warehouseId string, params *DeleteWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteWarehouseRequest(c.Server, warehouseId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3441,16 +3441,16 @@ func (c *Client) DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx cont
 	return c.Client.Do(req)
 }
 
-// GetWarehouseManagementV1WarehousesWarehouseIdGet Get Warehouse
+// GetWarehouse Get Warehouse
 //
 // Read a warehouse.
 //
 // Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
 // applies the declaration. Refused with 404 when the caller may read it and it does not exist.
 //
-// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
-func (c *Client) GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetWarehouseManagementV1WarehousesWarehouseIdGetRequest(c.Server, warehouseId, params)
+// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouse` operationId).
+func (c *Client) GetWarehouse(ctx context.Context, warehouseId string, params *GetWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetWarehouseRequest(c.Server, warehouseId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3461,7 +3461,7 @@ func (c *Client) GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx context.Co
 	return c.Client.Do(req)
 }
 
-// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost Activate Warehouse
+// ActivateWarehouse Activate Warehouse
 //
 // Put a suspended warehouse back in use.
 //
@@ -3470,9 +3470,9 @@ func (c *Client) GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx context.Co
 // Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
 // a declaration, which only the identity that applies the declaration may change.
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
-func (c *Client) ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostRequest(c.Server, warehouseId, params)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouse` operationId).
+func (c *Client) ActivateWarehouse(ctx context.Context, warehouseId string, params *ActivateWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewActivateWarehouseRequest(c.Server, warehouseId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3483,7 +3483,7 @@ func (c *Client) ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(
 	return c.Client.Do(req)
 }
 
-// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost Deactivate Warehouse
+// DeactivateWarehouse Deactivate Warehouse
 //
 // Suspend a warehouse.
 //
@@ -3494,9 +3494,9 @@ func (c *Client) ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(
 // Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
 // a declaration, which only the identity that applies the declaration may change.
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
-func (c *Client) DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostRequest(c.Server, warehouseId, params)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouse` operationId).
+func (c *Client) DeactivateWarehouse(ctx context.Context, warehouseId string, params *DeactivateWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeactivateWarehouseRequest(c.Server, warehouseId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3507,7 +3507,7 @@ func (c *Client) DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivateP
 	return c.Client.Do(req)
 }
 
-// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody Set Warehouse Protection
+// SetWarehouseProtectionWithBody Set Warehouse Protection
 //
 // Protect a warehouse from being deleted, or stop protecting it.
 //
@@ -3519,9 +3519,9 @@ func (c *Client) DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivateP
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
-func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequestWithBody(c.Server, warehouseId, params, contentType, body)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtection` operationId).
+func (c *Client) SetWarehouseProtectionWithBody(ctx context.Context, warehouseId string, params *SetWarehouseProtectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetWarehouseProtectionRequestWithBody(c.Server, warehouseId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3532,7 +3532,7 @@ func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtecti
 	return c.Client.Do(req)
 }
 
-// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost Set Warehouse Protection
+// SetWarehouseProtection Set Warehouse Protection
 //
 // Protect a warehouse from being deleted, or stop protecting it.
 //
@@ -3544,9 +3544,9 @@ func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtecti
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
-func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequest(c.Server, warehouseId, params, body)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtection` operationId).
+func (c *Client) SetWarehouseProtection(ctx context.Context, warehouseId string, params *SetWarehouseProtectionParams, body SetWarehouseProtectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetWarehouseProtectionRequest(c.Server, warehouseId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3557,7 +3557,7 @@ func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtecti
 	return c.Client.Do(req)
 }
 
-// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost Release Warehouse
+// ReleaseWarehouse Release Warehouse
 //
 // Stop managing a warehouse by a declaration.
 //
@@ -3568,9 +3568,9 @@ func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtecti
 // Refused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the
 // warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
-func (c *Client) ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostRequest(c.Server, warehouseId, params)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouse` operationId).
+func (c *Client) ReleaseWarehouse(ctx context.Context, warehouseId string, params *ReleaseWarehouseParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseWarehouseRequest(c.Server, warehouseId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3581,8 +3581,8 @@ func (c *Client) ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ct
 	return c.Client.Do(req)
 }
 
-// NewNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetRequest constructs an http.Request for the NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet method
-func NewNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetRequest(server string, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams) (*http.Request, error) {
+// NewListNamespaceDeclaredGrantsRequest constructs an http.Request for the ListNamespaceDeclaredGrants method
+func NewListNamespaceDeclaredGrantsRequest(server string, id string, params *ListNamespaceDeclaredGrantsParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -3642,19 +3642,19 @@ func NewNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetRequest(s
 	return req, nil
 }
 
-// NewGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostRequest calls the generic GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost builder with application/json body
-func NewGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostRequest(server string, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, body GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostJSONRequestBody) (*http.Request, error) {
+// NewGrantNamespaceAccessRequest calls the generic GrantNamespaceAccess builder with application/json body
+func NewGrantNamespaceAccessRequest(server string, id string, params *GrantNamespaceAccessParams, body GrantNamespaceAccessJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostRequestWithBody(server, id, params, "application/json", bodyReader)
+	return NewGrantNamespaceAccessRequestWithBody(server, id, params, "application/json", bodyReader)
 }
 
-// NewGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostRequestWithBody constructs an http.Request for the GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost method, with any body, and a specified content type
-func NewGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostRequestWithBody(server string, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewGrantNamespaceAccessRequestWithBody constructs an http.Request for the GrantNamespaceAccess method, with any body, and a specified content type
+func NewGrantNamespaceAccessRequestWithBody(server string, id string, params *GrantNamespaceAccessParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -3716,19 +3716,19 @@ func NewGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostRequestWithBod
 	return req, nil
 }
 
-// NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequest calls the generic RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost builder with application/json body
-func NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequest(server string, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, body RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody) (*http.Request, error) {
+// NewRevokeNamespaceAccessRequest calls the generic RevokeNamespaceAccess builder with application/json body
+func NewRevokeNamespaceAccessRequest(server string, id string, params *RevokeNamespaceAccessParams, body RevokeNamespaceAccessJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequestWithBody(server, id, params, "application/json", bodyReader)
+	return NewRevokeNamespaceAccessRequestWithBody(server, id, params, "application/json", bodyReader)
 }
 
-// NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequestWithBody constructs an http.Request for the RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost method, with any body, and a specified content type
-func NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequestWithBody(server string, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewRevokeNamespaceAccessRequestWithBody constructs an http.Request for the RevokeNamespaceAccess method, with any body, and a specified content type
+func NewRevokeNamespaceAccessRequestWithBody(server string, id string, params *RevokeNamespaceAccessParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -3802,8 +3802,8 @@ func NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequestWithB
 	return req, nil
 }
 
-// NewDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostRequest constructs an http.Request for the DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost method
-func NewDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostRequest(server string, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams) (*http.Request, error) {
+// NewDeleteProjectPolicyRequest constructs an http.Request for the DeleteProjectPolicy method
+func NewDeleteProjectPolicyRequest(server string, id string, params *DeleteProjectPolicyParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -3863,8 +3863,8 @@ func NewDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostRequest(server s
 	return req, nil
 }
 
-// NewDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostRequest constructs an http.Request for the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost method
-func NewDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostRequest(server string, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams) (*http.Request, error) {
+// NewDescribeProjectPolicyRequest constructs an http.Request for the DescribeProjectPolicy method
+func NewDescribeProjectPolicyRequest(server string, id string, params *DescribeProjectPolicyParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -3924,19 +3924,19 @@ func NewDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostRequest(serv
 	return req, nil
 }
 
-// NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequest calls the generic SetProjectPolicyManagementV1ProjectIdPolicySetPost builder with application/json body
-func NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequest(server string, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody) (*http.Request, error) {
+// NewSetProjectPolicyRequest calls the generic SetProjectPolicy builder with application/json body
+func NewSetProjectPolicyRequest(server string, id string, params *SetProjectPolicyParams, body SetProjectPolicyJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequestWithBody(server, id, params, "application/json", bodyReader)
+	return NewSetProjectPolicyRequestWithBody(server, id, params, "application/json", bodyReader)
 }
 
-// NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequestWithBody constructs an http.Request for the SetProjectPolicyManagementV1ProjectIdPolicySetPost method, with any body, and a specified content type
-func NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequestWithBody(server string, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewSetProjectPolicyRequestWithBody constructs an http.Request for the SetProjectPolicy method, with any body, and a specified content type
+func NewSetProjectPolicyRequestWithBody(server string, id string, params *SetProjectPolicyParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -3998,19 +3998,19 @@ func NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequestWithBody(server
 	return req, nil
 }
 
-// NewCreateProjectManagementV1ProjectsPostRequest calls the generic CreateProjectManagementV1ProjectsPost builder with application/json body
-func NewCreateProjectManagementV1ProjectsPostRequest(server string, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody) (*http.Request, error) {
+// NewCreateProjectRequest calls the generic CreateProject builder with application/json body
+func NewCreateProjectRequest(server string, params *CreateProjectParams, body CreateProjectJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewCreateProjectManagementV1ProjectsPostRequestWithBody(server, params, "application/json", bodyReader)
+	return NewCreateProjectRequestWithBody(server, params, "application/json", bodyReader)
 }
 
-// NewCreateProjectManagementV1ProjectsPostRequestWithBody constructs an http.Request for the CreateProjectManagementV1ProjectsPost method, with any body, and a specified content type
-func NewCreateProjectManagementV1ProjectsPostRequestWithBody(server string, params *CreateProjectManagementV1ProjectsPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewCreateProjectRequestWithBody constructs an http.Request for the CreateProject method, with any body, and a specified content type
+func NewCreateProjectRequestWithBody(server string, params *CreateProjectParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -4065,8 +4065,8 @@ func NewCreateProjectManagementV1ProjectsPostRequestWithBody(server string, para
 	return req, nil
 }
 
-// NewProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetRequest constructs an http.Request for the ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet method
-func NewProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetRequest(server string, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams) (*http.Request, error) {
+// NewListProjectDeclaredGrantsRequest constructs an http.Request for the ListProjectDeclaredGrants method
+func NewListProjectDeclaredGrantsRequest(server string, id string, params *ListProjectDeclaredGrantsParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4126,19 +4126,19 @@ func NewProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetRequest(serv
 	return req, nil
 }
 
-// NewGrantProjectAccessManagementV1ProjectsIdAccessGrantPostRequest calls the generic GrantProjectAccessManagementV1ProjectsIdAccessGrantPost builder with application/json body
-func NewGrantProjectAccessManagementV1ProjectsIdAccessGrantPostRequest(server string, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, body GrantProjectAccessManagementV1ProjectsIdAccessGrantPostJSONRequestBody) (*http.Request, error) {
+// NewGrantProjectAccessRequest calls the generic GrantProjectAccess builder with application/json body
+func NewGrantProjectAccessRequest(server string, id string, params *GrantProjectAccessParams, body GrantProjectAccessJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewGrantProjectAccessManagementV1ProjectsIdAccessGrantPostRequestWithBody(server, id, params, "application/json", bodyReader)
+	return NewGrantProjectAccessRequestWithBody(server, id, params, "application/json", bodyReader)
 }
 
-// NewGrantProjectAccessManagementV1ProjectsIdAccessGrantPostRequestWithBody constructs an http.Request for the GrantProjectAccessManagementV1ProjectsIdAccessGrantPost method, with any body, and a specified content type
-func NewGrantProjectAccessManagementV1ProjectsIdAccessGrantPostRequestWithBody(server string, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewGrantProjectAccessRequestWithBody constructs an http.Request for the GrantProjectAccess method, with any body, and a specified content type
+func NewGrantProjectAccessRequestWithBody(server string, id string, params *GrantProjectAccessParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4200,19 +4200,19 @@ func NewGrantProjectAccessManagementV1ProjectsIdAccessGrantPostRequestWithBody(s
 	return req, nil
 }
 
-// NewRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostRequest calls the generic RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost builder with application/json body
-func NewRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostRequest(server string, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, body RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostJSONRequestBody) (*http.Request, error) {
+// NewRevokeProjectAccessRequest calls the generic RevokeProjectAccess builder with application/json body
+func NewRevokeProjectAccessRequest(server string, id string, params *RevokeProjectAccessParams, body RevokeProjectAccessJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostRequestWithBody(server, id, params, "application/json", bodyReader)
+	return NewRevokeProjectAccessRequestWithBody(server, id, params, "application/json", bodyReader)
 }
 
-// NewRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostRequestWithBody constructs an http.Request for the RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost method, with any body, and a specified content type
-func NewRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostRequestWithBody(server string, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewRevokeProjectAccessRequestWithBody constructs an http.Request for the RevokeProjectAccess method, with any body, and a specified content type
+func NewRevokeProjectAccessRequestWithBody(server string, id string, params *RevokeProjectAccessParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4274,8 +4274,8 @@ func NewRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostRequestWithBody
 	return req, nil
 }
 
-// NewDeleteProjectManagementV1ProjectsProjectIdDeleteRequest constructs an http.Request for the DeleteProjectManagementV1ProjectsProjectIdDelete method
-func NewDeleteProjectManagementV1ProjectsProjectIdDeleteRequest(server string, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams) (*http.Request, error) {
+// NewDeleteProjectRequest constructs an http.Request for the DeleteProject method
+func NewDeleteProjectRequest(server string, projectId string, params *DeleteProjectParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4362,8 +4362,8 @@ func NewDeleteProjectManagementV1ProjectsProjectIdDeleteRequest(server string, p
 	return req, nil
 }
 
-// NewGetProjectManagementV1ProjectsProjectIdGetRequest constructs an http.Request for the GetProjectManagementV1ProjectsProjectIdGet method
-func NewGetProjectManagementV1ProjectsProjectIdGetRequest(server string, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams) (*http.Request, error) {
+// NewGetProjectRequest constructs an http.Request for the GetProject method
+func NewGetProjectRequest(server string, projectId string, params *GetProjectParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4423,19 +4423,19 @@ func NewGetProjectManagementV1ProjectsProjectIdGetRequest(server string, project
 	return req, nil
 }
 
-// NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequest calls the generic RevokeMemberManagementV1ProjectsProjectIdMembersDelete builder with application/json body
-func NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequest(server string, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody) (*http.Request, error) {
+// NewRevokeMemberRequest calls the generic RevokeMember builder with application/json body
+func NewRevokeMemberRequest(server string, projectId string, params *RevokeMemberParams, body RevokeMemberJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequestWithBody(server, projectId, params, "application/json", bodyReader)
+	return NewRevokeMemberRequestWithBody(server, projectId, params, "application/json", bodyReader)
 }
 
-// NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequestWithBody constructs an http.Request for the RevokeMemberManagementV1ProjectsProjectIdMembersDelete method, with any body, and a specified content type
-func NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequestWithBody(server string, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewRevokeMemberRequestWithBody constructs an http.Request for the RevokeMember method, with any body, and a specified content type
+func NewRevokeMemberRequestWithBody(server string, projectId string, params *RevokeMemberParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4497,8 +4497,8 @@ func NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequestWithBody(se
 	return req, nil
 }
 
-// NewListMembersManagementV1ProjectsProjectIdMembersGetRequest constructs an http.Request for the ListMembersManagementV1ProjectsProjectIdMembersGet method
-func NewListMembersManagementV1ProjectsProjectIdMembersGetRequest(server string, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams) (*http.Request, error) {
+// NewListMembersRequest constructs an http.Request for the ListMembers method
+func NewListMembersRequest(server string, projectId string, params *ListMembersParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4558,19 +4558,19 @@ func NewListMembersManagementV1ProjectsProjectIdMembersGetRequest(server string,
 	return req, nil
 }
 
-// NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequest calls the generic GrantMemberManagementV1ProjectsProjectIdMembersPut builder with application/json body
-func NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequest(server string, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody) (*http.Request, error) {
+// NewGrantMemberRequest calls the generic GrantMember builder with application/json body
+func NewGrantMemberRequest(server string, projectId string, params *GrantMemberParams, body GrantMemberJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequestWithBody(server, projectId, params, "application/json", bodyReader)
+	return NewGrantMemberRequestWithBody(server, projectId, params, "application/json", bodyReader)
 }
 
-// NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequestWithBody constructs an http.Request for the GrantMemberManagementV1ProjectsProjectIdMembersPut method, with any body, and a specified content type
-func NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequestWithBody(server string, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewGrantMemberRequestWithBody constructs an http.Request for the GrantMember method, with any body, and a specified content type
+func NewGrantMemberRequestWithBody(server string, projectId string, params *GrantMemberParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4632,19 +4632,19 @@ func NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequestWithBody(server
 	return req, nil
 }
 
-// NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequest calls the generic SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost builder with application/json body
-func NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequest(server string, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody) (*http.Request, error) {
+// NewSetProjectProtectionRequest calls the generic SetProjectProtection builder with application/json body
+func NewSetProjectProtectionRequest(server string, projectId string, params *SetProjectProtectionParams, body SetProjectProtectionJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequestWithBody(server, projectId, params, "application/json", bodyReader)
+	return NewSetProjectProtectionRequestWithBody(server, projectId, params, "application/json", bodyReader)
 }
 
-// NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequestWithBody constructs an http.Request for the SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost method, with any body, and a specified content type
-func NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequestWithBody(server string, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewSetProjectProtectionRequestWithBody constructs an http.Request for the SetProjectProtection method, with any body, and a specified content type
+func NewSetProjectProtectionRequestWithBody(server string, projectId string, params *SetProjectProtectionParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4706,8 +4706,8 @@ func NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequestWi
 	return req, nil
 }
 
-// NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest constructs an http.Request for the ReleaseProjectManagementV1ProjectsProjectIdReleasePost method
-func NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest(server string, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams) (*http.Request, error) {
+// NewReleaseProjectRequest constructs an http.Request for the ReleaseProject method
+func NewReleaseProjectRequest(server string, projectId string, params *ReleaseProjectParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4767,19 +4767,19 @@ func NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest(server str
 	return req, nil
 }
 
-// NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequest calls the generic CreateRoleManagementV1ProjectsProjectIdRolesPost builder with application/json body
-func NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequest(server string, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody) (*http.Request, error) {
+// NewCreateRoleRequest calls the generic CreateRole builder with application/json body
+func NewCreateRoleRequest(server string, projectId string, params *CreateRoleParams, body CreateRoleJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequestWithBody(server, projectId, params, "application/json", bodyReader)
+	return NewCreateRoleRequestWithBody(server, projectId, params, "application/json", bodyReader)
 }
 
-// NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequestWithBody constructs an http.Request for the CreateRoleManagementV1ProjectsProjectIdRolesPost method, with any body, and a specified content type
-func NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequestWithBody(server string, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewCreateRoleRequestWithBody constructs an http.Request for the CreateRole method, with any body, and a specified content type
+func NewCreateRoleRequestWithBody(server string, projectId string, params *CreateRoleParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4841,8 +4841,8 @@ func NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequestWithBody(server s
 	return req, nil
 }
 
-// NewDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteRequest constructs an http.Request for the DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete method
-func NewDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteRequest(server string, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams) (*http.Request, error) {
+// NewDeleteRoleRequest constructs an http.Request for the DeleteRole method
+func NewDeleteRoleRequest(server string, projectId string, roleId openapi_types.UUID, params *DeleteRoleParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4909,8 +4909,8 @@ func NewDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteRequest(server s
 	return req, nil
 }
 
-// NewGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetRequest constructs an http.Request for the GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet method
-func NewGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetRequest(server string, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams) (*http.Request, error) {
+// NewGetRoleRequest constructs an http.Request for the GetRole method
+func NewGetRoleRequest(server string, projectId string, roleId openapi_types.UUID, params *GetRoleParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4977,19 +4977,19 @@ func NewGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetRequest(server string,
 	return req, nil
 }
 
-// NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequest calls the generic UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete builder with application/json body
-func NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequest(server string, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody) (*http.Request, error) {
+// NewUnassignRoleRequest calls the generic UnassignRole builder with application/json body
+func NewUnassignRoleRequest(server string, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, body UnassignRoleJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequestWithBody(server, projectId, roleId, params, "application/json", bodyReader)
+	return NewUnassignRoleRequestWithBody(server, projectId, roleId, params, "application/json", bodyReader)
 }
 
-// NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequestWithBody constructs an http.Request for the UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete method, with any body, and a specified content type
-func NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequestWithBody(server string, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewUnassignRoleRequestWithBody constructs an http.Request for the UnassignRole method, with any body, and a specified content type
+func NewUnassignRoleRequestWithBody(server string, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5058,19 +5058,19 @@ func NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteReque
 	return req, nil
 }
 
-// NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequest calls the generic AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut builder with application/json body
-func NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequest(server string, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody) (*http.Request, error) {
+// NewAssignRoleRequest calls the generic AssignRole builder with application/json body
+func NewAssignRoleRequest(server string, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, body AssignRoleJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequestWithBody(server, projectId, roleId, params, "application/json", bodyReader)
+	return NewAssignRoleRequestWithBody(server, projectId, roleId, params, "application/json", bodyReader)
 }
 
-// NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequestWithBody constructs an http.Request for the AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut method, with any body, and a specified content type
-func NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequestWithBody(server string, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewAssignRoleRequestWithBody constructs an http.Request for the AssignRole method, with any body, and a specified content type
+func NewAssignRoleRequestWithBody(server string, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5139,8 +5139,8 @@ func NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequestWit
 	return req, nil
 }
 
-// NewReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostRequest constructs an http.Request for the ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost method
-func NewReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostRequest(server string, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams) (*http.Request, error) {
+// NewReleaseRoleRequest constructs an http.Request for the ReleaseRole method
+func NewReleaseRoleRequest(server string, projectId string, roleId openapi_types.UUID, params *ReleaseRoleParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5207,8 +5207,8 @@ func NewReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostRequest(se
 	return req, nil
 }
 
-// NewWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetRequest constructs an http.Request for the WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet method
-func NewWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetRequest(server string, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams) (*http.Request, error) {
+// NewListWarehouseDeclaredGrantsRequest constructs an http.Request for the ListWarehouseDeclaredGrants method
+func NewListWarehouseDeclaredGrantsRequest(server string, id string, params *ListWarehouseDeclaredGrantsParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5268,19 +5268,19 @@ func NewWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetRequest(s
 	return req, nil
 }
 
-// NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequest calls the generic GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost builder with application/json body
-func NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequest(server string, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, body GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostJSONRequestBody) (*http.Request, error) {
+// NewGrantWarehouseAccessRequest calls the generic GrantWarehouseAccess builder with application/json body
+func NewGrantWarehouseAccessRequest(server string, id string, params *GrantWarehouseAccessParams, body GrantWarehouseAccessJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequestWithBody(server, id, params, "application/json", bodyReader)
+	return NewGrantWarehouseAccessRequestWithBody(server, id, params, "application/json", bodyReader)
 }
 
-// NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequestWithBody constructs an http.Request for the GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost method, with any body, and a specified content type
-func NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequestWithBody(server string, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewGrantWarehouseAccessRequestWithBody constructs an http.Request for the GrantWarehouseAccess method, with any body, and a specified content type
+func NewGrantWarehouseAccessRequestWithBody(server string, id string, params *GrantWarehouseAccessParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5342,19 +5342,19 @@ func NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequestWithBod
 	return req, nil
 }
 
-// NewRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostRequest calls the generic RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost builder with application/json body
-func NewRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostRequest(server string, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, body RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody) (*http.Request, error) {
+// NewRevokeWarehouseAccessRequest calls the generic RevokeWarehouseAccess builder with application/json body
+func NewRevokeWarehouseAccessRequest(server string, id string, params *RevokeWarehouseAccessParams, body RevokeWarehouseAccessJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostRequestWithBody(server, id, params, "application/json", bodyReader)
+	return NewRevokeWarehouseAccessRequestWithBody(server, id, params, "application/json", bodyReader)
 }
 
-// NewRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostRequestWithBody constructs an http.Request for the RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost method, with any body, and a specified content type
-func NewRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostRequestWithBody(server string, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewRevokeWarehouseAccessRequestWithBody constructs an http.Request for the RevokeWarehouseAccess method, with any body, and a specified content type
+func NewRevokeWarehouseAccessRequestWithBody(server string, id string, params *RevokeWarehouseAccessParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5416,8 +5416,8 @@ func NewRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostRequestWithB
 	return req, nil
 }
 
-// NewGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostRequest constructs an http.Request for the GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost method
-func NewGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostRequest(server string, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams) (*http.Request, error) {
+// NewGetWarehouseManagedAccessRequest constructs an http.Request for the GetWarehouseManagedAccess method
+func NewGetWarehouseManagedAccessRequest(server string, id string, params *GetWarehouseManagedAccessParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5477,19 +5477,19 @@ func NewGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePos
 	return req, nil
 }
 
-// NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequest calls the generic SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost builder with application/json body
-func NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequest(server string, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody) (*http.Request, error) {
+// NewSetWarehouseManagedAccessRequest calls the generic SetWarehouseManagedAccess builder with application/json body
+func NewSetWarehouseManagedAccessRequest(server string, id string, params *SetWarehouseManagedAccessParams, body SetWarehouseManagedAccessJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequestWithBody(server, id, params, "application/json", bodyReader)
+	return NewSetWarehouseManagedAccessRequestWithBody(server, id, params, "application/json", bodyReader)
 }
 
-// NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequestWithBody constructs an http.Request for the SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost method, with any body, and a specified content type
-func NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequestWithBody(server string, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewSetWarehouseManagedAccessRequestWithBody constructs an http.Request for the SetWarehouseManagedAccess method, with any body, and a specified content type
+func NewSetWarehouseManagedAccessRequestWithBody(server string, id string, params *SetWarehouseManagedAccessParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5551,19 +5551,19 @@ func NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequ
 	return req, nil
 }
 
-// NewCreateWarehouseManagementV1WarehousesPostRequest calls the generic CreateWarehouseManagementV1WarehousesPost builder with application/json body
-func NewCreateWarehouseManagementV1WarehousesPostRequest(server string, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody) (*http.Request, error) {
+// NewCreateWarehouseRequest calls the generic CreateWarehouse builder with application/json body
+func NewCreateWarehouseRequest(server string, params *CreateWarehouseParams, body CreateWarehouseJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewCreateWarehouseManagementV1WarehousesPostRequestWithBody(server, params, "application/json", bodyReader)
+	return NewCreateWarehouseRequestWithBody(server, params, "application/json", bodyReader)
 }
 
-// NewCreateWarehouseManagementV1WarehousesPostRequestWithBody constructs an http.Request for the CreateWarehouseManagementV1WarehousesPost method, with any body, and a specified content type
-func NewCreateWarehouseManagementV1WarehousesPostRequestWithBody(server string, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewCreateWarehouseRequestWithBody constructs an http.Request for the CreateWarehouse method, with any body, and a specified content type
+func NewCreateWarehouseRequestWithBody(server string, params *CreateWarehouseParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -5618,8 +5618,8 @@ func NewCreateWarehouseManagementV1WarehousesPostRequestWithBody(server string, 
 	return req, nil
 }
 
-// NewDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteRequest constructs an http.Request for the DeleteWarehouseManagementV1WarehousesWarehouseIdDelete method
-func NewDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteRequest(server string, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams) (*http.Request, error) {
+// NewDeleteWarehouseRequest constructs an http.Request for the DeleteWarehouse method
+func NewDeleteWarehouseRequest(server string, warehouseId string, params *DeleteWarehouseParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5730,8 +5730,8 @@ func NewDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteRequest(server str
 	return req, nil
 }
 
-// NewGetWarehouseManagementV1WarehousesWarehouseIdGetRequest constructs an http.Request for the GetWarehouseManagementV1WarehousesWarehouseIdGet method
-func NewGetWarehouseManagementV1WarehousesWarehouseIdGetRequest(server string, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams) (*http.Request, error) {
+// NewGetWarehouseRequest constructs an http.Request for the GetWarehouse method
+func NewGetWarehouseRequest(server string, warehouseId string, params *GetWarehouseParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5791,8 +5791,8 @@ func NewGetWarehouseManagementV1WarehousesWarehouseIdGetRequest(server string, w
 	return req, nil
 }
 
-// NewActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostRequest constructs an http.Request for the ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost method
-func NewActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostRequest(server string, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams) (*http.Request, error) {
+// NewActivateWarehouseRequest constructs an http.Request for the ActivateWarehouse method
+func NewActivateWarehouseRequest(server string, warehouseId string, params *ActivateWarehouseParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5852,8 +5852,8 @@ func NewActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostRequest(se
 	return req, nil
 }
 
-// NewDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostRequest constructs an http.Request for the DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost method
-func NewDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostRequest(server string, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams) (*http.Request, error) {
+// NewDeactivateWarehouseRequest constructs an http.Request for the DeactivateWarehouse method
+func NewDeactivateWarehouseRequest(server string, warehouseId string, params *DeactivateWarehouseParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5913,19 +5913,19 @@ func NewDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostReques
 	return req, nil
 }
 
-// NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequest calls the generic SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost builder with application/json body
-func NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequest(server string, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody) (*http.Request, error) {
+// NewSetWarehouseProtectionRequest calls the generic SetWarehouseProtection builder with application/json body
+func NewSetWarehouseProtectionRequest(server string, warehouseId string, params *SetWarehouseProtectionParams, body SetWarehouseProtectionJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequestWithBody(server, warehouseId, params, "application/json", bodyReader)
+	return NewSetWarehouseProtectionRequestWithBody(server, warehouseId, params, "application/json", bodyReader)
 }
 
-// NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequestWithBody constructs an http.Request for the SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost method, with any body, and a specified content type
-func NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequestWithBody(server string, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewSetWarehouseProtectionRequestWithBody constructs an http.Request for the SetWarehouseProtection method, with any body, and a specified content type
+func NewSetWarehouseProtectionRequestWithBody(server string, warehouseId string, params *SetWarehouseProtectionParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -5987,8 +5987,8 @@ func NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostReq
 	return req, nil
 }
 
-// NewReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostRequest constructs an http.Request for the ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost method
-func NewReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostRequest(server string, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams) (*http.Request, error) {
+// NewReleaseWarehouseRequest constructs an http.Request for the ReleaseWarehouse method
+func NewReleaseWarehouseRequest(server string, warehouseId string, params *ReleaseWarehouseParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -6092,7 +6092,7 @@ func WithBaseURL(baseURL string) ClientOption {
 // ClientWithResponsesInterface is the interface specification for the client with responses above.
 type ClientWithResponsesInterface interface {
 
-	// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse Namespace Declared Grants
+	// ListNamespaceDeclaredGrantsWithResponse List Namespace Declared Grants
 	//
 	// List the grants on the namespace that git declares.
 	//
@@ -6104,10 +6104,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
-	NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse, error)
+	// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `ListNamespaceDeclaredGrants` operationId).
+	ListNamespaceDeclaredGrantsWithResponse(ctx context.Context, id string, params *ListNamespaceDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*ListNamespaceDeclaredGrantsAnswer, error)
 
-	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBodyWithResponse Grant Namespace Access
+	// GrantNamespaceAccessWithBodyWithResponse Grant Namespace Access
 	//
 	// Grant one relation on the namespace to a user or to a role's assignees.
 	//
@@ -6123,10 +6123,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost` operationId).
-	GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBodyWithResponse(ctx context.Context, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse, error)
+	// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccess` operationId).
+	GrantNamespaceAccessWithBodyWithResponse(ctx context.Context, id string, params *GrantNamespaceAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantNamespaceAccessAnswer, error)
 
-	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithResponse Grant Namespace Access
+	// GrantNamespaceAccessWithResponse Grant Namespace Access
 	//
 	// Grant one relation on the namespace to a user or to a role's assignees.
 	//
@@ -6142,10 +6142,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost` operationId).
-	GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithResponse(ctx context.Context, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, body GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse, error)
+	// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccess` operationId).
+	GrantNamespaceAccessWithResponse(ctx context.Context, id string, params *GrantNamespaceAccessParams, body GrantNamespaceAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantNamespaceAccessAnswer, error)
 
-	// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBodyWithResponse Revoke Namespace Access
+	// RevokeNamespaceAccessWithBodyWithResponse Revoke Namespace Access
 	//
 	// Revoke one relation on the namespace from a user or from a role's assignees.
 	//
@@ -6162,10 +6162,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
-	RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBodyWithResponse(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse, error)
+	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccess` operationId).
+	RevokeNamespaceAccessWithBodyWithResponse(ctx context.Context, id string, params *RevokeNamespaceAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeNamespaceAccessAnswer, error)
 
-	// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithResponse Revoke Namespace Access
+	// RevokeNamespaceAccessWithResponse Revoke Namespace Access
 	//
 	// Revoke one relation on the namespace from a user or from a role's assignees.
 	//
@@ -6182,10 +6182,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
-	RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithResponse(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, body RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse, error)
+	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccess` operationId).
+	RevokeNamespaceAccessWithResponse(ctx context.Context, id string, params *RevokeNamespaceAccessParams, body RevokeNamespaceAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeNamespaceAccessAnswer, error)
 
-	// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse Delete Project Policy
+	// DeleteProjectPolicyWithResponse Delete Project Policy
 	//
 	// Remove the project's maintenance policy; a project with none answers the same.
 	//
@@ -6195,10 +6195,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost` operationId).
-	DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse(ctx context.Context, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams, reqEditors ...RequestEditorFn) (*DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse, error)
+	// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicy` operationId).
+	DeleteProjectPolicyWithResponse(ctx context.Context, id string, params *DeleteProjectPolicyParams, reqEditors ...RequestEditorFn) (*DeleteProjectPolicyAnswer, error)
 
-	// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse Describe Project Policy
+	// DescribeProjectPolicyWithResponse Describe Project Policy
 	//
 	// The project's maintenance policy, or `set: false` when it has none.
 	//
@@ -6207,10 +6207,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost` operationId).
-	DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse(ctx context.Context, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams, reqEditors ...RequestEditorFn) (*DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse, error)
+	// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicy` operationId).
+	DescribeProjectPolicyWithResponse(ctx context.Context, id string, params *DescribeProjectPolicyParams, reqEditors ...RequestEditorFn) (*DescribeProjectPolicyAnswer, error)
 
-	// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBodyWithResponse Set Project Policy
+	// SetProjectPolicyWithBodyWithResponse Set Project Policy
 	//
 	// Set the project's maintenance policy, for every table that no table or namespace policy governs.
 	//
@@ -6223,10 +6223,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
-	SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBodyWithResponse(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error)
+	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicy` operationId).
+	SetProjectPolicyWithBodyWithResponse(ctx context.Context, id string, params *SetProjectPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectPolicyAnswer, error)
 
-	// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse Set Project Policy
+	// SetProjectPolicyWithResponse Set Project Policy
 	//
 	// Set the project's maintenance policy, for every table that no table or namespace policy governs.
 	//
@@ -6239,10 +6239,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
-	SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error)
+	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicy` operationId).
+	SetProjectPolicyWithResponse(ctx context.Context, id string, params *SetProjectPolicyParams, body SetProjectPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectPolicyAnswer, error)
 
-	// CreateProjectManagementV1ProjectsPostWithBodyWithResponse Create Project
+	// CreateProjectWithBodyWithResponse Create Project
 	//
 	// Create a project and make its creator an admin of it.
 	//
@@ -6256,10 +6256,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
-	CreateProjectManagementV1ProjectsPostWithBodyWithResponse(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateProjectManagementV1ProjectsPostResponse, error)
+	// Corresponds with POST /management/v1/projects (the `CreateProject` operationId).
+	CreateProjectWithBodyWithResponse(ctx context.Context, params *CreateProjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateProjectAnswer, error)
 
-	// CreateProjectManagementV1ProjectsPostWithResponse Create Project
+	// CreateProjectWithResponse Create Project
 	//
 	// Create a project and make its creator an admin of it.
 	//
@@ -6273,10 +6273,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
-	CreateProjectManagementV1ProjectsPostWithResponse(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateProjectManagementV1ProjectsPostResponse, error)
+	// Corresponds with POST /management/v1/projects (the `CreateProject` operationId).
+	CreateProjectWithResponse(ctx context.Context, params *CreateProjectParams, body CreateProjectJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateProjectAnswer, error)
 
-	// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse Project Declared Grants
+	// ListProjectDeclaredGrantsWithResponse List Project Declared Grants
 	//
 	// List the grants on the project that git declares.
 	//
@@ -6287,10 +6287,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
-	ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse, error)
+	// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ListProjectDeclaredGrants` operationId).
+	ListProjectDeclaredGrantsWithResponse(ctx context.Context, id string, params *ListProjectDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*ListProjectDeclaredGrantsAnswer, error)
 
-	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBodyWithResponse Grant Project Access
+	// GrantProjectAccessWithBodyWithResponse Grant Project Access
 	//
 	// Grant one relation on the project to a user or to a role's assignees.
 	//
@@ -6308,10 +6308,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccessManagementV1ProjectsIdAccessGrantPost` operationId).
-	GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBodyWithResponse(ctx context.Context, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse, error)
+	// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccess` operationId).
+	GrantProjectAccessWithBodyWithResponse(ctx context.Context, id string, params *GrantProjectAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantProjectAccessAnswer, error)
 
-	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithResponse Grant Project Access
+	// GrantProjectAccessWithResponse Grant Project Access
 	//
 	// Grant one relation on the project to a user or to a role's assignees.
 	//
@@ -6329,10 +6329,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccessManagementV1ProjectsIdAccessGrantPost` operationId).
-	GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithResponse(ctx context.Context, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, body GrantProjectAccessManagementV1ProjectsIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse, error)
+	// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccess` operationId).
+	GrantProjectAccessWithResponse(ctx context.Context, id string, params *GrantProjectAccessParams, body GrantProjectAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantProjectAccessAnswer, error)
 
-	// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBodyWithResponse Revoke Project Access
+	// RevokeProjectAccessWithBodyWithResponse Revoke Project Access
 	//
 	// Revoke one relation on the project from a user or from a role's assignees.
 	//
@@ -6344,10 +6344,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost` operationId).
-	RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBodyWithResponse(ctx context.Context, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse, error)
+	// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccess` operationId).
+	RevokeProjectAccessWithBodyWithResponse(ctx context.Context, id string, params *RevokeProjectAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeProjectAccessAnswer, error)
 
-	// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithResponse Revoke Project Access
+	// RevokeProjectAccessWithResponse Revoke Project Access
 	//
 	// Revoke one relation on the project from a user or from a role's assignees.
 	//
@@ -6359,10 +6359,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost` operationId).
-	RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithResponse(ctx context.Context, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, body RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse, error)
+	// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccess` operationId).
+	RevokeProjectAccessWithResponse(ctx context.Context, id string, params *RevokeProjectAccessParams, body RevokeProjectAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeProjectAccessAnswer, error)
 
-	// DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse Delete Project
+	// DeleteProjectWithResponse Delete Project
 	//
 	// Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.
 	//
@@ -6380,10 +6380,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
-	DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteProjectManagementV1ProjectsProjectIdDeleteResponse, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProject` operationId).
+	DeleteProjectWithResponse(ctx context.Context, projectId string, params *DeleteProjectParams, reqEditors ...RequestEditorFn) (*DeleteProjectAnswer, error)
 
-	// GetProjectManagementV1ProjectsProjectIdGetWithResponse Get Project
+	// GetProjectWithResponse Get Project
 	//
 	// Describe one project, with its warehouses and its admins.
 	//
@@ -6393,10 +6393,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with GET /management/v1/projects/{project_id} (the `GetProjectManagementV1ProjectsProjectIdGet` operationId).
-	GetProjectManagementV1ProjectsProjectIdGetWithResponse(ctx context.Context, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams, reqEditors ...RequestEditorFn) (*GetProjectManagementV1ProjectsProjectIdGetResponse, error)
+	// Corresponds with GET /management/v1/projects/{project_id} (the `GetProject` operationId).
+	GetProjectWithResponse(ctx context.Context, projectId string, params *GetProjectParams, reqEditors ...RequestEditorFn) (*GetProjectAnswer, error)
 
-	// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse Revoke Member
+	// RevokeMemberWithBodyWithResponse Revoke Member
 	//
 	// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 	//
@@ -6407,10 +6407,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
-	RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMember` operationId).
+	RevokeMemberWithBodyWithResponse(ctx context.Context, projectId string, params *RevokeMemberParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeMemberAnswer, error)
 
-	// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse Revoke Member
+	// RevokeMemberWithResponse Revoke Member
 	//
 	// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 	//
@@ -6421,10 +6421,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
-	RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMember` operationId).
+	RevokeMemberWithResponse(ctx context.Context, projectId string, params *RevokeMemberParams, body RevokeMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeMemberAnswer, error)
 
-	// ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse List Members
+	// ListMembersWithResponse List Members
 	//
 	// Who holds `admin` or `member` directly on the project, and whether git declares each grant.
 	//
@@ -6433,10 +6433,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
-	ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*ListMembersManagementV1ProjectsProjectIdMembersGetResponse, error)
+	// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembers` operationId).
+	ListMembersWithResponse(ctx context.Context, projectId string, params *ListMembersParams, reqEditors ...RequestEditorFn) (*ListMembersAnswer, error)
 
-	// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse Grant Member
+	// GrantMemberWithBodyWithResponse Grant Member
 	//
 	// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 	//
@@ -6451,10 +6451,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
-	GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error)
+	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMember` operationId).
+	GrantMemberWithBodyWithResponse(ctx context.Context, projectId string, params *GrantMemberParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantMemberAnswer, error)
 
-	// GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse Grant Member
+	// GrantMemberWithResponse Grant Member
 	//
 	// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 	//
@@ -6469,10 +6469,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
-	GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error)
+	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMember` operationId).
+	GrantMemberWithResponse(ctx context.Context, projectId string, params *GrantMemberParams, body GrantMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantMemberAnswer, error)
 
-	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse Set Project Protection
+	// SetProjectProtectionWithBodyWithResponse Set Project Protection
 	//
 	// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 	//
@@ -6484,10 +6484,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
-	SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtection` operationId).
+	SetProjectProtectionWithBodyWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectProtectionAnswer, error)
 
-	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse Set Project Protection
+	// SetProjectProtectionWithResponse Set Project Protection
 	//
 	// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 	//
@@ -6499,10 +6499,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
-	SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtection` operationId).
+	SetProjectProtectionWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionParams, body SetProjectProtectionJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectProtectionAnswer, error)
 
-	// ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse Release Project
+	// ReleaseProjectWithResponse Release Project
 	//
 	// Stop a project from being declared in git, so that its own admins manage it again.
 	//
@@ -6515,10 +6515,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
-	ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProject` operationId).
+	ReleaseProjectWithResponse(ctx context.Context, projectId string, params *ReleaseProjectParams, reqEditors ...RequestEditorFn) (*ReleaseProjectAnswer, error)
 
-	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse Create Role
+	// CreateRoleWithBodyWithResponse Create Role
 	//
 	// Create a role in a project, with nobody in it and the person who creates it as its owner.
 	//
@@ -6537,10 +6537,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
-	CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRole` operationId).
+	CreateRoleWithBodyWithResponse(ctx context.Context, projectId string, params *CreateRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRoleAnswer, error)
 
-	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse Create Role
+	// CreateRoleWithResponse Create Role
 	//
 	// Create a role in a project, with nobody in it and the person who creates it as its owner.
 	//
@@ -6559,10 +6559,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
-	CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRole` operationId).
+	CreateRoleWithResponse(ctx context.Context, projectId string, params *CreateRoleParams, body CreateRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRoleAnswer, error)
 
-	// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse Delete Role
+	// DeleteRoleWithResponse Delete Role
 	//
 	// Delete a role and every grant made to it.
 	//
@@ -6574,10 +6574,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
-	DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRole` operationId).
+	DeleteRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleParams, reqEditors ...RequestEditorFn) (*DeleteRoleAnswer, error)
 
-	// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse Get Role
+	// GetRoleWithResponse Get Role
 	//
 	// Return one role with its owners and the people and roles directly in it.
 	//
@@ -6585,10 +6585,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
-	GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse, error)
+	// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRole` operationId).
+	GetRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleParams, reqEditors ...RequestEditorFn) (*GetRoleAnswer, error)
 
-	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse Unassign Role
+	// UnassignRoleWithBodyWithResponse Unassign Role
 	//
 	// Remove a person or a role from a role.
 	//
@@ -6599,10 +6599,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
-	UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRole` operationId).
+	UnassignRoleWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnassignRoleAnswer, error)
 
-	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse Unassign Role
+	// UnassignRoleWithResponse Unassign Role
 	//
 	// Remove a person or a role from a role.
 	//
@@ -6613,10 +6613,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
-	UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error)
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRole` operationId).
+	UnassignRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, body UnassignRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*UnassignRoleAnswer, error)
 
-	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse Assign Role
+	// AssignRoleWithBodyWithResponse Assign Role
 	//
 	// Add a person, or another role of the project, to a role.
 	//
@@ -6634,10 +6634,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
-	AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error)
+	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRole` operationId).
+	AssignRoleWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AssignRoleAnswer, error)
 
-	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse Assign Role
+	// AssignRoleWithResponse Assign Role
 	//
 	// Add a person, or another role of the project, to a role.
 	//
@@ -6655,10 +6655,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
-	AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody, reqEditors ...RequestEditorFn) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error)
+	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRole` operationId).
+	AssignRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, body AssignRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*AssignRoleAnswer, error)
 
-	// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse Release Role
+	// ReleaseRoleWithResponse Release Role
 	//
 	// Stop managing a role from git, keeping the people in it and its grants.
 	//
@@ -6669,10 +6669,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
-	ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse, error)
+	// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRole` operationId).
+	ReleaseRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleParams, reqEditors ...RequestEditorFn) (*ReleaseRoleAnswer, error)
 
-	// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse Warehouse Declared Grants
+	// ListWarehouseDeclaredGrantsWithResponse List Warehouse Declared Grants
 	//
 	// List the grants on the warehouse that git declares.
 	//
@@ -6683,10 +6683,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
-	WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse, error)
+	// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `ListWarehouseDeclaredGrants` operationId).
+	ListWarehouseDeclaredGrantsWithResponse(ctx context.Context, id string, params *ListWarehouseDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*ListWarehouseDeclaredGrantsAnswer, error)
 
-	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBodyWithResponse Grant Warehouse Access
+	// GrantWarehouseAccessWithBodyWithResponse Grant Warehouse Access
 	//
 	// Grant one relation on the warehouse to a user or to a role's assignees.
 	//
@@ -6702,10 +6702,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost` operationId).
-	GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBodyWithResponse(ctx context.Context, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccess` operationId).
+	GrantWarehouseAccessWithBodyWithResponse(ctx context.Context, id string, params *GrantWarehouseAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantWarehouseAccessAnswer, error)
 
-	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithResponse Grant Warehouse Access
+	// GrantWarehouseAccessWithResponse Grant Warehouse Access
 	//
 	// Grant one relation on the warehouse to a user or to a role's assignees.
 	//
@@ -6721,10 +6721,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost` operationId).
-	GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithResponse(ctx context.Context, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, body GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccess` operationId).
+	GrantWarehouseAccessWithResponse(ctx context.Context, id string, params *GrantWarehouseAccessParams, body GrantWarehouseAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantWarehouseAccessAnswer, error)
 
-	// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBodyWithResponse Revoke Warehouse Access
+	// RevokeWarehouseAccessWithBodyWithResponse Revoke Warehouse Access
 	//
 	// Revoke one relation on the warehouse from a user or from a role's assignees.
 	//
@@ -6735,10 +6735,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
-	RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBodyWithResponse(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccess` operationId).
+	RevokeWarehouseAccessWithBodyWithResponse(ctx context.Context, id string, params *RevokeWarehouseAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeWarehouseAccessAnswer, error)
 
-	// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithResponse Revoke Warehouse Access
+	// RevokeWarehouseAccessWithResponse Revoke Warehouse Access
 	//
 	// Revoke one relation on the warehouse from a user or from a role's assignees.
 	//
@@ -6749,10 +6749,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
-	RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithResponse(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, body RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccess` operationId).
+	RevokeWarehouseAccessWithResponse(ctx context.Context, id string, params *RevokeWarehouseAccessParams, body RevokeWarehouseAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeWarehouseAccessAnswer, error)
 
-	// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse Get Warehouse Managed Access
+	// GetWarehouseManagedAccessWithResponse Get Warehouse Managed Access
 	//
 	// Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
 	//
@@ -6761,10 +6761,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost` operationId).
-	GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse(ctx context.Context, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccess` operationId).
+	GetWarehouseManagedAccessWithResponse(ctx context.Context, id string, params *GetWarehouseManagedAccessParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagedAccessAnswer, error)
 
-	// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBodyWithResponse Set Warehouse Managed Access
+	// SetWarehouseManagedAccessWithBodyWithResponse Set Warehouse Managed Access
 	//
 	// Switch managed access on or off for the warehouse and everything in it.
 	//
@@ -6778,10 +6778,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
-	SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBodyWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccess` operationId).
+	SetWarehouseManagedAccessWithBodyWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessAnswer, error)
 
-	// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse Set Warehouse Managed Access
+	// SetWarehouseManagedAccessWithResponse Set Warehouse Managed Access
 	//
 	// Switch managed access on or off for the warehouse and everything in it.
 	//
@@ -6795,10 +6795,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
-	SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error)
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccess` operationId).
+	SetWarehouseManagedAccessWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessParams, body SetWarehouseManagedAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessAnswer, error)
 
-	// CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
+	// CreateWarehouseWithBodyWithResponse Create Warehouse
 	//
 	// Create a warehouse and its bucket.
 	//
@@ -6823,10 +6823,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
-	CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateWarehouseManagementV1WarehousesPostResponse, error)
+	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouse` operationId).
+	CreateWarehouseWithBodyWithResponse(ctx context.Context, params *CreateWarehouseParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateWarehouseAnswer, error)
 
-	// CreateWarehouseManagementV1WarehousesPostWithResponse Create Warehouse
+	// CreateWarehouseWithResponse Create Warehouse
 	//
 	// Create a warehouse and its bucket.
 	//
@@ -6851,10 +6851,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
-	CreateWarehouseManagementV1WarehousesPostWithResponse(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateWarehouseManagementV1WarehousesPostResponse, error)
+	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouse` operationId).
+	CreateWarehouseWithResponse(ctx context.Context, params *CreateWarehouseParams, body CreateWarehouseJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateWarehouseAnswer, error)
 
-	// DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse Delete Warehouse
+	// DeleteWarehouseWithResponse Delete Warehouse
 	//
 	// Delete a warehouse.
 	//
@@ -6886,10 +6886,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
-	DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse, error)
+	// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouse` operationId).
+	DeleteWarehouseWithResponse(ctx context.Context, warehouseId string, params *DeleteWarehouseParams, reqEditors ...RequestEditorFn) (*DeleteWarehouseAnswer, error)
 
-	// GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse Get Warehouse
+	// GetWarehouseWithResponse Get Warehouse
 	//
 	// Read a warehouse.
 	//
@@ -6898,10 +6898,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
-	GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagementV1WarehousesWarehouseIdGetResponse, error)
+	// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouse` operationId).
+	GetWarehouseWithResponse(ctx context.Context, warehouseId string, params *GetWarehouseParams, reqEditors ...RequestEditorFn) (*GetWarehouseAnswer, error)
 
-	// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse Activate Warehouse
+	// ActivateWarehouseWithResponse Activate Warehouse
 	//
 	// Put a suspended warehouse back in use.
 	//
@@ -6912,10 +6912,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
-	ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouse` operationId).
+	ActivateWarehouseWithResponse(ctx context.Context, warehouseId string, params *ActivateWarehouseParams, reqEditors ...RequestEditorFn) (*ActivateWarehouseAnswer, error)
 
-	// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse Deactivate Warehouse
+	// DeactivateWarehouseWithResponse Deactivate Warehouse
 	//
 	// Suspend a warehouse.
 	//
@@ -6928,10 +6928,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
-	DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouse` operationId).
+	DeactivateWarehouseWithResponse(ctx context.Context, warehouseId string, params *DeactivateWarehouseParams, reqEditors ...RequestEditorFn) (*DeactivateWarehouseAnswer, error)
 
-	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse Set Warehouse Protection
+	// SetWarehouseProtectionWithBodyWithResponse Set Warehouse Protection
 	//
 	// Protect a warehouse from being deleted, or stop protecting it.
 	//
@@ -6943,10 +6943,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
-	SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtection` operationId).
+	SetWarehouseProtectionWithBodyWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionAnswer, error)
 
-	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse Set Warehouse Protection
+	// SetWarehouseProtectionWithResponse Set Warehouse Protection
 	//
 	// Protect a warehouse from being deleted, or stop protecting it.
 	//
@@ -6958,10 +6958,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
-	SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtection` operationId).
+	SetWarehouseProtectionWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionParams, body SetWarehouseProtectionJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionAnswer, error)
 
-	// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse Release Warehouse
+	// ReleaseWarehouseWithResponse Release Warehouse
 	//
 	// Stop managing a warehouse by a declaration.
 	//
@@ -6974,16 +6974,16 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
-	ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse, error)
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouse` operationId).
+	ReleaseWarehouseWithResponse(ctx context.Context, warehouseId string, params *ReleaseWarehouseParams, reqEditors ...RequestEditorFn) (*ReleaseWarehouseAnswer, error)
 }
 
-// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse503Headers the declared response headers of an HTTP 503 response for NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet
-type NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse503Headers struct {
+// ListNamespaceDeclaredGrantsAnswer503Headers the declared response headers of an HTTP 503 response for ListNamespaceDeclaredGrants
+type ListNamespaceDeclaredGrantsAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse struct {
+type ListNamespaceDeclaredGrantsAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -6995,36 +6995,36 @@ type NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse str
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse503Headers
+	Headers503 *ListNamespaceDeclaredGrantsAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetJSON200() *DeclaredGrantList {
+func (r ListNamespaceDeclaredGrantsAnswer) GetJSON200() *DeclaredGrantList {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r ListNamespaceDeclaredGrantsAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r ListNamespaceDeclaredGrantsAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r ListNamespaceDeclaredGrantsAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetBody() []byte {
+func (r ListNamespaceDeclaredGrantsAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) Status() string {
+func (r ListNamespaceDeclaredGrantsAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7032,7 +7032,7 @@ func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse)
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) StatusCode() int {
+func (r ListNamespaceDeclaredGrantsAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7040,19 +7040,19 @@ func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse)
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) ContentType() string {
+func (r ListNamespaceDeclaredGrantsAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse503Headers the declared response headers of an HTTP 503 response for GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost
-type GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse503Headers struct {
+// GrantNamespaceAccessAnswer503Headers the declared response headers of an HTTP 503 response for GrantNamespaceAccess
+type GrantNamespaceAccessAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse struct {
+type GrantNamespaceAccessAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7064,36 +7064,36 @@ type GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse503Headers
+	Headers503 *GrantNamespaceAccessAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) GetJSON200() *AccessGrantResponse {
+func (r GrantNamespaceAccessAnswer) GetJSON200() *AccessGrantResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r GrantNamespaceAccessAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r GrantNamespaceAccessAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r GrantNamespaceAccessAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) GetBody() []byte {
+func (r GrantNamespaceAccessAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) Status() string {
+func (r GrantNamespaceAccessAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7101,7 +7101,7 @@ func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) Stat
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) StatusCode() int {
+func (r GrantNamespaceAccessAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7109,19 +7109,19 @@ func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) Stat
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse) ContentType() string {
+func (r GrantNamespaceAccessAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse503Headers the declared response headers of an HTTP 503 response for RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost
-type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse503Headers struct {
+// RevokeNamespaceAccessAnswer503Headers the declared response headers of an HTTP 503 response for RevokeNamespaceAccess
+type RevokeNamespaceAccessAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse struct {
+type RevokeNamespaceAccessAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7133,36 +7133,36 @@ type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse struct
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse503Headers
+	Headers503 *RevokeNamespaceAccessAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) GetJSON200() *AccessGrantResponse {
+func (r RevokeNamespaceAccessAnswer) GetJSON200() *AccessGrantResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r RevokeNamespaceAccessAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r RevokeNamespaceAccessAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r RevokeNamespaceAccessAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) GetBody() []byte {
+func (r RevokeNamespaceAccessAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) Status() string {
+func (r RevokeNamespaceAccessAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7170,7 +7170,7 @@ func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) St
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) StatusCode() int {
+func (r RevokeNamespaceAccessAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7178,19 +7178,19 @@ func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) St
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) ContentType() string {
+func (r RevokeNamespaceAccessAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse503Headers the declared response headers of an HTTP 503 response for DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost
-type DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse503Headers struct {
+// DeleteProjectPolicyAnswer503Headers the declared response headers of an HTTP 503 response for DeleteProjectPolicy
+type DeleteProjectPolicyAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse struct {
+type DeleteProjectPolicyAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7202,36 +7202,36 @@ type DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse503Headers
+	Headers503 *DeleteProjectPolicyAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetJSON200() *PolicyDeleteResponse {
+func (r DeleteProjectPolicyAnswer) GetJSON200() *PolicyDeleteResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r DeleteProjectPolicyAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r DeleteProjectPolicyAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r DeleteProjectPolicyAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetBody() []byte {
+func (r DeleteProjectPolicyAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) Status() string {
+func (r DeleteProjectPolicyAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7239,7 +7239,7 @@ func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) Status
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) StatusCode() int {
+func (r DeleteProjectPolicyAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7247,23 +7247,23 @@ func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) Status
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) ContentType() string {
+func (r DeleteProjectPolicyAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse503Headers the declared response headers of an HTTP 503 response for DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost
-type DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse503Headers struct {
+// DescribeProjectPolicyAnswer503Headers the declared response headers of an HTTP 503 response for DescribeProjectPolicy
+type DescribeProjectPolicyAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse struct {
+type DescribeProjectPolicyAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody
+	JSON200 *DescribeProjectPolicy200JSONResponseBody
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *ProblemDetails
 	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
@@ -7271,36 +7271,36 @@ type DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse struct
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse503Headers
+	Headers503 *DescribeProjectPolicyAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetJSON200() *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody {
+func (r DescribeProjectPolicyAnswer) GetJSON200() *DescribeProjectPolicy200JSONResponseBody {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r DescribeProjectPolicyAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r DescribeProjectPolicyAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r DescribeProjectPolicyAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetBody() []byte {
+func (r DescribeProjectPolicyAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) Status() string {
+func (r DescribeProjectPolicyAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7308,7 +7308,7 @@ func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) St
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) StatusCode() int {
+func (r DescribeProjectPolicyAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7316,19 +7316,19 @@ func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) St
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) ContentType() string {
+func (r DescribeProjectPolicyAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse503Headers the declared response headers of an HTTP 503 response for SetProjectPolicyManagementV1ProjectIdPolicySetPost
-type SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse503Headers struct {
+// SetProjectPolicyAnswer503Headers the declared response headers of an HTTP 503 response for SetProjectPolicy
+type SetProjectPolicyAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse struct {
+type SetProjectPolicyAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7340,36 +7340,36 @@ type SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse503Headers
+	Headers503 *SetProjectPolicyAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetJSON200() *PolicyResponse {
+func (r SetProjectPolicyAnswer) GetJSON200() *PolicyResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r SetProjectPolicyAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r SetProjectPolicyAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r SetProjectPolicyAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetBody() []byte {
+func (r SetProjectPolicyAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) Status() string {
+func (r SetProjectPolicyAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7377,7 +7377,7 @@ func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) Status() str
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) StatusCode() int {
+func (r SetProjectPolicyAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7385,19 +7385,19 @@ func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) StatusCode()
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) ContentType() string {
+func (r SetProjectPolicyAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// CreateProjectManagementV1ProjectsPostResponse503Headers the declared response headers of an HTTP 503 response for CreateProjectManagementV1ProjectsPost
-type CreateProjectManagementV1ProjectsPostResponse503Headers struct {
+// CreateProjectAnswer503Headers the declared response headers of an HTTP 503 response for CreateProject
+type CreateProjectAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type CreateProjectManagementV1ProjectsPostResponse struct {
+type CreateProjectAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7409,36 +7409,36 @@ type CreateProjectManagementV1ProjectsPostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *CreateProjectManagementV1ProjectsPostResponse503Headers
+	Headers503 *CreateProjectAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r CreateProjectManagementV1ProjectsPostResponse) GetJSON200() *ProjectResponse {
+func (r CreateProjectAnswer) GetJSON200() *ProjectResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r CreateProjectManagementV1ProjectsPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r CreateProjectAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r CreateProjectManagementV1ProjectsPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r CreateProjectAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r CreateProjectManagementV1ProjectsPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r CreateProjectAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r CreateProjectManagementV1ProjectsPostResponse) GetBody() []byte {
+func (r CreateProjectAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r CreateProjectManagementV1ProjectsPostResponse) Status() string {
+func (r CreateProjectAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7446,7 +7446,7 @@ func (r CreateProjectManagementV1ProjectsPostResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r CreateProjectManagementV1ProjectsPostResponse) StatusCode() int {
+func (r CreateProjectAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7454,19 +7454,19 @@ func (r CreateProjectManagementV1ProjectsPostResponse) StatusCode() int {
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r CreateProjectManagementV1ProjectsPostResponse) ContentType() string {
+func (r CreateProjectAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse503Headers the declared response headers of an HTTP 503 response for ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet
-type ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse503Headers struct {
+// ListProjectDeclaredGrantsAnswer503Headers the declared response headers of an HTTP 503 response for ListProjectDeclaredGrants
+type ListProjectDeclaredGrantsAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse struct {
+type ListProjectDeclaredGrantsAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7478,36 +7478,36 @@ type ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse struct
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse503Headers
+	Headers503 *ListProjectDeclaredGrantsAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetJSON200() *DeclaredGrantList {
+func (r ListProjectDeclaredGrantsAnswer) GetJSON200() *DeclaredGrantList {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r ListProjectDeclaredGrantsAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r ListProjectDeclaredGrantsAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r ListProjectDeclaredGrantsAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetBody() []byte {
+func (r ListProjectDeclaredGrantsAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) Status() string {
+func (r ListProjectDeclaredGrantsAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7515,7 +7515,7 @@ func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) St
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) StatusCode() int {
+func (r ListProjectDeclaredGrantsAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7523,19 +7523,19 @@ func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) St
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) ContentType() string {
+func (r ListProjectDeclaredGrantsAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse503Headers the declared response headers of an HTTP 503 response for GrantProjectAccessManagementV1ProjectsIdAccessGrantPost
-type GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse503Headers struct {
+// GrantProjectAccessAnswer503Headers the declared response headers of an HTTP 503 response for GrantProjectAccess
+type GrantProjectAccessAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse struct {
+type GrantProjectAccessAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7547,36 +7547,36 @@ type GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse503Headers
+	Headers503 *GrantProjectAccessAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) GetJSON200() *AccessGrantResponse {
+func (r GrantProjectAccessAnswer) GetJSON200() *AccessGrantResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r GrantProjectAccessAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r GrantProjectAccessAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r GrantProjectAccessAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) GetBody() []byte {
+func (r GrantProjectAccessAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) Status() string {
+func (r GrantProjectAccessAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7584,7 +7584,7 @@ func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) Status(
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) StatusCode() int {
+func (r GrantProjectAccessAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7592,19 +7592,19 @@ func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) StatusC
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse) ContentType() string {
+func (r GrantProjectAccessAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse503Headers the declared response headers of an HTTP 503 response for RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost
-type RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse503Headers struct {
+// RevokeProjectAccessAnswer503Headers the declared response headers of an HTTP 503 response for RevokeProjectAccess
+type RevokeProjectAccessAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse struct {
+type RevokeProjectAccessAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7616,36 +7616,36 @@ type RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse503Headers
+	Headers503 *RevokeProjectAccessAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) GetJSON200() *AccessGrantResponse {
+func (r RevokeProjectAccessAnswer) GetJSON200() *AccessGrantResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r RevokeProjectAccessAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r RevokeProjectAccessAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r RevokeProjectAccessAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) GetBody() []byte {
+func (r RevokeProjectAccessAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) Status() string {
+func (r RevokeProjectAccessAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7653,7 +7653,7 @@ func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) Statu
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) StatusCode() int {
+func (r RevokeProjectAccessAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7661,19 +7661,19 @@ func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) Statu
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse) ContentType() string {
+func (r RevokeProjectAccessAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// DeleteProjectManagementV1ProjectsProjectIdDeleteResponse503Headers the declared response headers of an HTTP 503 response for DeleteProjectManagementV1ProjectsProjectIdDelete
-type DeleteProjectManagementV1ProjectsProjectIdDeleteResponse503Headers struct {
+// DeleteProjectAnswer503Headers the declared response headers of an HTTP 503 response for DeleteProject
+type DeleteProjectAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type DeleteProjectManagementV1ProjectsProjectIdDeleteResponse struct {
+type DeleteProjectAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7685,36 +7685,36 @@ type DeleteProjectManagementV1ProjectsProjectIdDeleteResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *DeleteProjectManagementV1ProjectsProjectIdDeleteResponse503Headers
+	Headers503 *DeleteProjectAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetJSON200() *DeleteProjectResponse {
+func (r DeleteProjectAnswer) GetJSON200() *DeleteProjectResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r DeleteProjectAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r DeleteProjectAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r DeleteProjectAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetBody() []byte {
+func (r DeleteProjectAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) Status() string {
+func (r DeleteProjectAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7722,7 +7722,7 @@ func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) Status() strin
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) StatusCode() int {
+func (r DeleteProjectAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7730,19 +7730,19 @@ func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) StatusCode() i
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) ContentType() string {
+func (r DeleteProjectAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// GetProjectManagementV1ProjectsProjectIdGetResponse503Headers the declared response headers of an HTTP 503 response for GetProjectManagementV1ProjectsProjectIdGet
-type GetProjectManagementV1ProjectsProjectIdGetResponse503Headers struct {
+// GetProjectAnswer503Headers the declared response headers of an HTTP 503 response for GetProject
+type GetProjectAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type GetProjectManagementV1ProjectsProjectIdGetResponse struct {
+type GetProjectAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7754,36 +7754,36 @@ type GetProjectManagementV1ProjectsProjectIdGetResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *GetProjectManagementV1ProjectsProjectIdGetResponse503Headers
+	Headers503 *GetProjectAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GetProjectManagementV1ProjectsProjectIdGetResponse) GetJSON200() *ProjectResponse {
+func (r GetProjectAnswer) GetJSON200() *ProjectResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r GetProjectManagementV1ProjectsProjectIdGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r GetProjectAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r GetProjectManagementV1ProjectsProjectIdGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r GetProjectAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r GetProjectManagementV1ProjectsProjectIdGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r GetProjectAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r GetProjectManagementV1ProjectsProjectIdGetResponse) GetBody() []byte {
+func (r GetProjectAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r GetProjectManagementV1ProjectsProjectIdGetResponse) Status() string {
+func (r GetProjectAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7791,7 +7791,7 @@ func (r GetProjectManagementV1ProjectsProjectIdGetResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r GetProjectManagementV1ProjectsProjectIdGetResponse) StatusCode() int {
+func (r GetProjectAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7799,19 +7799,19 @@ func (r GetProjectManagementV1ProjectsProjectIdGetResponse) StatusCode() int {
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GetProjectManagementV1ProjectsProjectIdGetResponse) ContentType() string {
+func (r GetProjectAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse503Headers the declared response headers of an HTTP 503 response for RevokeMemberManagementV1ProjectsProjectIdMembersDelete
-type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse503Headers struct {
+// RevokeMemberAnswer503Headers the declared response headers of an HTTP 503 response for RevokeMember
+type RevokeMemberAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse struct {
+type RevokeMemberAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7823,36 +7823,36 @@ type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse503Headers
+	Headers503 *RevokeMemberAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetJSON200() *MemberList {
+func (r RevokeMemberAnswer) GetJSON200() *MemberList {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r RevokeMemberAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r RevokeMemberAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r RevokeMemberAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetBody() []byte {
+func (r RevokeMemberAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) Status() string {
+func (r RevokeMemberAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7860,7 +7860,7 @@ func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) Status()
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) StatusCode() int {
+func (r RevokeMemberAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7868,19 +7868,19 @@ func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) StatusCo
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) ContentType() string {
+func (r RevokeMemberAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// ListMembersManagementV1ProjectsProjectIdMembersGetResponse503Headers the declared response headers of an HTTP 503 response for ListMembersManagementV1ProjectsProjectIdMembersGet
-type ListMembersManagementV1ProjectsProjectIdMembersGetResponse503Headers struct {
+// ListMembersAnswer503Headers the declared response headers of an HTTP 503 response for ListMembers
+type ListMembersAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type ListMembersManagementV1ProjectsProjectIdMembersGetResponse struct {
+type ListMembersAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7892,36 +7892,36 @@ type ListMembersManagementV1ProjectsProjectIdMembersGetResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *ListMembersManagementV1ProjectsProjectIdMembersGetResponse503Headers
+	Headers503 *ListMembersAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetJSON200() *MemberList {
+func (r ListMembersAnswer) GetJSON200() *MemberList {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r ListMembersAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r ListMembersAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r ListMembersAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetBody() []byte {
+func (r ListMembersAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) Status() string {
+func (r ListMembersAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7929,7 +7929,7 @@ func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) Status() str
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) StatusCode() int {
+func (r ListMembersAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -7937,19 +7937,19 @@ func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) StatusCode()
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) ContentType() string {
+func (r ListMembersAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// GrantMemberManagementV1ProjectsProjectIdMembersPutResponse503Headers the declared response headers of an HTTP 503 response for GrantMemberManagementV1ProjectsProjectIdMembersPut
-type GrantMemberManagementV1ProjectsProjectIdMembersPutResponse503Headers struct {
+// GrantMemberAnswer503Headers the declared response headers of an HTTP 503 response for GrantMember
+type GrantMemberAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type GrantMemberManagementV1ProjectsProjectIdMembersPutResponse struct {
+type GrantMemberAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -7961,36 +7961,36 @@ type GrantMemberManagementV1ProjectsProjectIdMembersPutResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *GrantMemberManagementV1ProjectsProjectIdMembersPutResponse503Headers
+	Headers503 *GrantMemberAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetJSON200() *MemberList {
+func (r GrantMemberAnswer) GetJSON200() *MemberList {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r GrantMemberAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r GrantMemberAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r GrantMemberAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetBody() []byte {
+func (r GrantMemberAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) Status() string {
+func (r GrantMemberAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -7998,7 +7998,7 @@ func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) Status() str
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) StatusCode() int {
+func (r GrantMemberAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8006,19 +8006,19 @@ func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) StatusCode()
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) ContentType() string {
+func (r GrantMemberAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse503Headers the declared response headers of an HTTP 503 response for SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
-type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse503Headers struct {
+// SetProjectProtectionAnswer503Headers the declared response headers of an HTTP 503 response for SetProjectProtection
+type SetProjectProtectionAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse struct {
+type SetProjectProtectionAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8030,36 +8030,36 @@ type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse str
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse503Headers
+	Headers503 *SetProjectProtectionAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetJSON200() *ProtectionResponse {
+func (r SetProjectProtectionAnswer) GetJSON200() *ProtectionResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r SetProjectProtectionAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r SetProjectProtectionAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r SetProjectProtectionAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetBody() []byte {
+func (r SetProjectProtectionAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) Status() string {
+func (r SetProjectProtectionAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8067,7 +8067,7 @@ func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse)
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) StatusCode() int {
+func (r SetProjectProtectionAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8075,19 +8075,19 @@ func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse)
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) ContentType() string {
+func (r SetProjectProtectionAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers the declared response headers of an HTTP 503 response for ReleaseProjectManagementV1ProjectsProjectIdReleasePost
-type ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers struct {
+// ReleaseProjectAnswer503Headers the declared response headers of an HTTP 503 response for ReleaseProject
+type ReleaseProjectAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse struct {
+type ReleaseProjectAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8099,36 +8099,36 @@ type ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers
+	Headers503 *ReleaseProjectAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetJSON200() *ProjectResponse {
+func (r ReleaseProjectAnswer) GetJSON200() *ProjectResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r ReleaseProjectAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r ReleaseProjectAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r ReleaseProjectAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetBody() []byte {
+func (r ReleaseProjectAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) Status() string {
+func (r ReleaseProjectAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8136,7 +8136,7 @@ func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) Status()
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) StatusCode() int {
+func (r ReleaseProjectAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8144,19 +8144,19 @@ func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) StatusCo
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) ContentType() string {
+func (r ReleaseProjectAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// CreateRoleManagementV1ProjectsProjectIdRolesPostResponse503Headers the declared response headers of an HTTP 503 response for CreateRoleManagementV1ProjectsProjectIdRolesPost
-type CreateRoleManagementV1ProjectsProjectIdRolesPostResponse503Headers struct {
+// CreateRoleAnswer503Headers the declared response headers of an HTTP 503 response for CreateRole
+type CreateRoleAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type CreateRoleManagementV1ProjectsProjectIdRolesPostResponse struct {
+type CreateRoleAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8170,41 +8170,41 @@ type CreateRoleManagementV1ProjectsProjectIdRolesPostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *CreateRoleManagementV1ProjectsProjectIdRolesPostResponse503Headers
+	Headers503 *CreateRoleAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetJSON200() *Role {
+func (r CreateRoleAnswer) GetJSON200() *Role {
 	return r.JSON200
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
-func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetJSON201() *Role {
+func (r CreateRoleAnswer) GetJSON201() *Role {
 	return r.JSON201
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r CreateRoleAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r CreateRoleAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r CreateRoleAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetBody() []byte {
+func (r CreateRoleAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) Status() string {
+func (r CreateRoleAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8212,7 +8212,7 @@ func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) Status() strin
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) StatusCode() int {
+func (r CreateRoleAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8220,19 +8220,19 @@ func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) StatusCode() i
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) ContentType() string {
+func (r CreateRoleAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse503Headers the declared response headers of an HTTP 503 response for DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete
-type DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse503Headers struct {
+// DeleteRoleAnswer503Headers the declared response headers of an HTTP 503 response for DeleteRole
+type DeleteRoleAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse struct {
+type DeleteRoleAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8244,36 +8244,36 @@ type DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse503Headers
+	Headers503 *DeleteRoleAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetJSON200() *RoleDeleted {
+func (r DeleteRoleAnswer) GetJSON200() *RoleDeleted {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r DeleteRoleAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r DeleteRoleAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r DeleteRoleAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetBody() []byte {
+func (r DeleteRoleAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) Status() string {
+func (r DeleteRoleAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8281,7 +8281,7 @@ func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) Status
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) StatusCode() int {
+func (r DeleteRoleAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8289,19 +8289,19 @@ func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) Status
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) ContentType() string {
+func (r DeleteRoleAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse503Headers the declared response headers of an HTTP 503 response for GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet
-type GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse503Headers struct {
+// GetRoleAnswer503Headers the declared response headers of an HTTP 503 response for GetRole
+type GetRoleAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse struct {
+type GetRoleAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8313,36 +8313,36 @@ type GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse503Headers
+	Headers503 *GetRoleAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetJSON200() *Role {
+func (r GetRoleAnswer) GetJSON200() *Role {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r GetRoleAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r GetRoleAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r GetRoleAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetBody() []byte {
+func (r GetRoleAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) Status() string {
+func (r GetRoleAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8350,7 +8350,7 @@ func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) Status() str
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) StatusCode() int {
+func (r GetRoleAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8358,19 +8358,19 @@ func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) StatusCode()
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) ContentType() string {
+func (r GetRoleAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse503Headers the declared response headers of an HTTP 503 response for UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete
-type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse503Headers struct {
+// UnassignRoleAnswer503Headers the declared response headers of an HTTP 503 response for UnassignRole
+type UnassignRoleAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse struct {
+type UnassignRoleAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8382,36 +8382,36 @@ type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse503Headers
+	Headers503 *UnassignRoleAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetJSON200() *Role {
+func (r UnassignRoleAnswer) GetJSON200() *Role {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r UnassignRoleAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r UnassignRoleAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r UnassignRoleAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetBody() []byte {
+func (r UnassignRoleAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) Status() string {
+func (r UnassignRoleAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8419,7 +8419,7 @@ func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRespo
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) StatusCode() int {
+func (r UnassignRoleAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8427,19 +8427,19 @@ func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRespo
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) ContentType() string {
+func (r UnassignRoleAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse503Headers the declared response headers of an HTTP 503 response for AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut
-type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse503Headers struct {
+// AssignRoleAnswer503Headers the declared response headers of an HTTP 503 response for AssignRole
+type AssignRoleAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse struct {
+type AssignRoleAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8451,36 +8451,36 @@ type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse stru
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse503Headers
+	Headers503 *AssignRoleAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetJSON200() *Role {
+func (r AssignRoleAnswer) GetJSON200() *Role {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r AssignRoleAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r AssignRoleAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r AssignRoleAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetBody() []byte {
+func (r AssignRoleAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) Status() string {
+func (r AssignRoleAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8488,7 +8488,7 @@ func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) 
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) StatusCode() int {
+func (r AssignRoleAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8496,19 +8496,19 @@ func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) 
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) ContentType() string {
+func (r AssignRoleAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse503Headers the declared response headers of an HTTP 503 response for ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost
-type ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse503Headers struct {
+// ReleaseRoleAnswer503Headers the declared response headers of an HTTP 503 response for ReleaseRole
+type ReleaseRoleAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse struct {
+type ReleaseRoleAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8520,36 +8520,36 @@ type ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse stru
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse503Headers
+	Headers503 *ReleaseRoleAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetJSON200() *Role {
+func (r ReleaseRoleAnswer) GetJSON200() *Role {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r ReleaseRoleAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r ReleaseRoleAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r ReleaseRoleAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetBody() []byte {
+func (r ReleaseRoleAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) Status() string {
+func (r ReleaseRoleAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8557,7 +8557,7 @@ func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) 
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) StatusCode() int {
+func (r ReleaseRoleAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8565,19 +8565,19 @@ func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) 
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) ContentType() string {
+func (r ReleaseRoleAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse503Headers the declared response headers of an HTTP 503 response for WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet
-type WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse503Headers struct {
+// ListWarehouseDeclaredGrantsAnswer503Headers the declared response headers of an HTTP 503 response for ListWarehouseDeclaredGrants
+type ListWarehouseDeclaredGrantsAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse struct {
+type ListWarehouseDeclaredGrantsAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8589,36 +8589,36 @@ type WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse str
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse503Headers
+	Headers503 *ListWarehouseDeclaredGrantsAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetJSON200() *DeclaredGrantList {
+func (r ListWarehouseDeclaredGrantsAnswer) GetJSON200() *DeclaredGrantList {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r ListWarehouseDeclaredGrantsAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r ListWarehouseDeclaredGrantsAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r ListWarehouseDeclaredGrantsAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetBody() []byte {
+func (r ListWarehouseDeclaredGrantsAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) Status() string {
+func (r ListWarehouseDeclaredGrantsAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8626,7 +8626,7 @@ func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse)
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) StatusCode() int {
+func (r ListWarehouseDeclaredGrantsAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8634,19 +8634,19 @@ func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse)
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) ContentType() string {
+func (r ListWarehouseDeclaredGrantsAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse503Headers the declared response headers of an HTTP 503 response for GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost
-type GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse503Headers struct {
+// GrantWarehouseAccessAnswer503Headers the declared response headers of an HTTP 503 response for GrantWarehouseAccess
+type GrantWarehouseAccessAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse struct {
+type GrantWarehouseAccessAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8658,36 +8658,36 @@ type GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse503Headers
+	Headers503 *GrantWarehouseAccessAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) GetJSON200() *AccessGrantResponse {
+func (r GrantWarehouseAccessAnswer) GetJSON200() *AccessGrantResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r GrantWarehouseAccessAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r GrantWarehouseAccessAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r GrantWarehouseAccessAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) GetBody() []byte {
+func (r GrantWarehouseAccessAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) Status() string {
+func (r GrantWarehouseAccessAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8695,7 +8695,7 @@ func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) Stat
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) StatusCode() int {
+func (r GrantWarehouseAccessAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8703,19 +8703,19 @@ func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) Stat
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse) ContentType() string {
+func (r GrantWarehouseAccessAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse503Headers the declared response headers of an HTTP 503 response for RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost
-type RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse503Headers struct {
+// RevokeWarehouseAccessAnswer503Headers the declared response headers of an HTTP 503 response for RevokeWarehouseAccess
+type RevokeWarehouseAccessAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse struct {
+type RevokeWarehouseAccessAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8727,36 +8727,36 @@ type RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse struct
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse503Headers
+	Headers503 *RevokeWarehouseAccessAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) GetJSON200() *AccessGrantResponse {
+func (r RevokeWarehouseAccessAnswer) GetJSON200() *AccessGrantResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r RevokeWarehouseAccessAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r RevokeWarehouseAccessAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r RevokeWarehouseAccessAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) GetBody() []byte {
+func (r RevokeWarehouseAccessAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) Status() string {
+func (r RevokeWarehouseAccessAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8764,7 +8764,7 @@ func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) St
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) StatusCode() int {
+func (r RevokeWarehouseAccessAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8772,19 +8772,19 @@ func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) St
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) ContentType() string {
+func (r RevokeWarehouseAccessAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse503Headers the declared response headers of an HTTP 503 response for GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost
-type GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse503Headers struct {
+// GetWarehouseManagedAccessAnswer503Headers the declared response headers of an HTTP 503 response for GetWarehouseManagedAccess
+type GetWarehouseManagedAccessAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse struct {
+type GetWarehouseManagedAccessAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8796,36 +8796,36 @@ type GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostRe
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse503Headers
+	Headers503 *GetWarehouseManagedAccessAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetJSON200() *ManagedAccessResponse {
+func (r GetWarehouseManagedAccessAnswer) GetJSON200() *ManagedAccessResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r GetWarehouseManagedAccessAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r GetWarehouseManagedAccessAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r GetWarehouseManagedAccessAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetBody() []byte {
+func (r GetWarehouseManagedAccessAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) Status() string {
+func (r GetWarehouseManagedAccessAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8833,7 +8833,7 @@ func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePos
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) StatusCode() int {
+func (r GetWarehouseManagedAccessAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8841,19 +8841,19 @@ func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePos
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) ContentType() string {
+func (r GetWarehouseManagedAccessAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse503Headers the declared response headers of an HTTP 503 response for SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost
-type SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse503Headers struct {
+// SetWarehouseManagedAccessAnswer503Headers the declared response headers of an HTTP 503 response for SetWarehouseManagedAccess
+type SetWarehouseManagedAccessAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse struct {
+type SetWarehouseManagedAccessAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8865,36 +8865,36 @@ type SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRespons
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse503Headers
+	Headers503 *SetWarehouseManagedAccessAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetJSON200() *ManagedAccessResponse {
+func (r SetWarehouseManagedAccessAnswer) GetJSON200() *ManagedAccessResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r SetWarehouseManagedAccessAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r SetWarehouseManagedAccessAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r SetWarehouseManagedAccessAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetBody() []byte {
+func (r SetWarehouseManagedAccessAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) Status() string {
+func (r SetWarehouseManagedAccessAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8902,7 +8902,7 @@ func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResp
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) StatusCode() int {
+func (r SetWarehouseManagedAccessAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8910,19 +8910,19 @@ func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResp
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) ContentType() string {
+func (r SetWarehouseManagedAccessAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// CreateWarehouseManagementV1WarehousesPostResponse503Headers the declared response headers of an HTTP 503 response for CreateWarehouseManagementV1WarehousesPost
-type CreateWarehouseManagementV1WarehousesPostResponse503Headers struct {
+// CreateWarehouseAnswer503Headers the declared response headers of an HTTP 503 response for CreateWarehouse
+type CreateWarehouseAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type CreateWarehouseManagementV1WarehousesPostResponse struct {
+type CreateWarehouseAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -8934,36 +8934,36 @@ type CreateWarehouseManagementV1WarehousesPostResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *CreateWarehouseManagementV1WarehousesPostResponse503Headers
+	Headers503 *CreateWarehouseAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r CreateWarehouseManagementV1WarehousesPostResponse) GetJSON200() *WarehouseResponse {
+func (r CreateWarehouseAnswer) GetJSON200() *WarehouseResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r CreateWarehouseManagementV1WarehousesPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r CreateWarehouseAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r CreateWarehouseManagementV1WarehousesPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r CreateWarehouseAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r CreateWarehouseManagementV1WarehousesPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r CreateWarehouseAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r CreateWarehouseManagementV1WarehousesPostResponse) GetBody() []byte {
+func (r CreateWarehouseAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r CreateWarehouseManagementV1WarehousesPostResponse) Status() string {
+func (r CreateWarehouseAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -8971,7 +8971,7 @@ func (r CreateWarehouseManagementV1WarehousesPostResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r CreateWarehouseManagementV1WarehousesPostResponse) StatusCode() int {
+func (r CreateWarehouseAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -8979,19 +8979,19 @@ func (r CreateWarehouseManagementV1WarehousesPostResponse) StatusCode() int {
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r CreateWarehouseManagementV1WarehousesPostResponse) ContentType() string {
+func (r CreateWarehouseAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse503Headers the declared response headers of an HTTP 503 response for DeleteWarehouseManagementV1WarehousesWarehouseIdDelete
-type DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse503Headers struct {
+// DeleteWarehouseAnswer503Headers the declared response headers of an HTTP 503 response for DeleteWarehouse
+type DeleteWarehouseAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse struct {
+type DeleteWarehouseAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -9003,36 +9003,36 @@ type DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse503Headers
+	Headers503 *DeleteWarehouseAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetJSON200() *DeleteWarehouseResponse {
+func (r DeleteWarehouseAnswer) GetJSON200() *DeleteWarehouseResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r DeleteWarehouseAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r DeleteWarehouseAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r DeleteWarehouseAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetBody() []byte {
+func (r DeleteWarehouseAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) Status() string {
+func (r DeleteWarehouseAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -9040,7 +9040,7 @@ func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) Status()
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) StatusCode() int {
+func (r DeleteWarehouseAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -9048,19 +9048,19 @@ func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) StatusCo
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) ContentType() string {
+func (r DeleteWarehouseAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// GetWarehouseManagementV1WarehousesWarehouseIdGetResponse503Headers the declared response headers of an HTTP 503 response for GetWarehouseManagementV1WarehousesWarehouseIdGet
-type GetWarehouseManagementV1WarehousesWarehouseIdGetResponse503Headers struct {
+// GetWarehouseAnswer503Headers the declared response headers of an HTTP 503 response for GetWarehouse
+type GetWarehouseAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type GetWarehouseManagementV1WarehousesWarehouseIdGetResponse struct {
+type GetWarehouseAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -9072,36 +9072,36 @@ type GetWarehouseManagementV1WarehousesWarehouseIdGetResponse struct {
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *GetWarehouseManagementV1WarehousesWarehouseIdGetResponse503Headers
+	Headers503 *GetWarehouseAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetJSON200() *WarehouseResponse {
+func (r GetWarehouseAnswer) GetJSON200() *WarehouseResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r GetWarehouseAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r GetWarehouseAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r GetWarehouseAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetBody() []byte {
+func (r GetWarehouseAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) Status() string {
+func (r GetWarehouseAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -9109,7 +9109,7 @@ func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) Status() strin
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) StatusCode() int {
+func (r GetWarehouseAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -9117,19 +9117,19 @@ func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) StatusCode() i
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) ContentType() string {
+func (r GetWarehouseAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse503Headers the declared response headers of an HTTP 503 response for ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost
-type ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse503Headers struct {
+// ActivateWarehouseAnswer503Headers the declared response headers of an HTTP 503 response for ActivateWarehouse
+type ActivateWarehouseAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse struct {
+type ActivateWarehouseAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -9141,36 +9141,36 @@ type ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse stru
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse503Headers
+	Headers503 *ActivateWarehouseAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetJSON200() *WarehouseResponse {
+func (r ActivateWarehouseAnswer) GetJSON200() *WarehouseResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r ActivateWarehouseAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r ActivateWarehouseAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r ActivateWarehouseAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetBody() []byte {
+func (r ActivateWarehouseAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) Status() string {
+func (r ActivateWarehouseAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -9178,7 +9178,7 @@ func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) 
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) StatusCode() int {
+func (r ActivateWarehouseAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -9186,19 +9186,19 @@ func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) 
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) ContentType() string {
+func (r ActivateWarehouseAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse503Headers the declared response headers of an HTTP 503 response for DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost
-type DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse503Headers struct {
+// DeactivateWarehouseAnswer503Headers the declared response headers of an HTTP 503 response for DeactivateWarehouse
+type DeactivateWarehouseAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse struct {
+type DeactivateWarehouseAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -9210,36 +9210,36 @@ type DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse 
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse503Headers
+	Headers503 *DeactivateWarehouseAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetJSON200() *WarehouseResponse {
+func (r DeactivateWarehouseAnswer) GetJSON200() *WarehouseResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r DeactivateWarehouseAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r DeactivateWarehouseAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r DeactivateWarehouseAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetBody() []byte {
+func (r DeactivateWarehouseAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) Status() string {
+func (r DeactivateWarehouseAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -9247,7 +9247,7 @@ func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostRespon
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) StatusCode() int {
+func (r DeactivateWarehouseAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -9255,19 +9255,19 @@ func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostRespon
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) ContentType() string {
+func (r DeactivateWarehouseAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse503Headers the declared response headers of an HTTP 503 response for SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost
-type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse503Headers struct {
+// SetWarehouseProtectionAnswer503Headers the declared response headers of an HTTP 503 response for SetWarehouseProtection
+type SetWarehouseProtectionAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse struct {
+type SetWarehouseProtectionAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -9279,36 +9279,36 @@ type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRespon
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse503Headers
+	Headers503 *SetWarehouseProtectionAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetJSON200() *ProtectionResponse {
+func (r SetWarehouseProtectionAnswer) GetJSON200() *ProtectionResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r SetWarehouseProtectionAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r SetWarehouseProtectionAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r SetWarehouseProtectionAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetBody() []byte {
+func (r SetWarehouseProtectionAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) Status() string {
+func (r SetWarehouseProtectionAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -9316,7 +9316,7 @@ func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRes
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) StatusCode() int {
+func (r SetWarehouseProtectionAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -9324,19 +9324,19 @@ func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRes
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) ContentType() string {
+func (r SetWarehouseProtectionAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse503Headers the declared response headers of an HTTP 503 response for ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost
-type ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse503Headers struct {
+// ReleaseWarehouseAnswer503Headers the declared response headers of an HTTP 503 response for ReleaseWarehouse
+type ReleaseWarehouseAnswer503Headers struct {
 	RetryAfter *int
 }
 
-type ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse struct {
+type ReleaseWarehouseAnswer struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
@@ -9348,36 +9348,36 @@ type ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse struct
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ProblemDetails
 	// Headers503 the parsed response headers for an HTTP 503 response
-	Headers503 *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse503Headers
+	Headers503 *ReleaseWarehouseAnswer503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetJSON200() *WarehouseResponse {
+func (r ReleaseWarehouseAnswer) GetJSON200() *WarehouseResponse {
 	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
-func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+func (r ReleaseWarehouseAnswer) GetApplicationproblemJSON400() *ProblemDetails {
 	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
-func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+func (r ReleaseWarehouseAnswer) GetApplicationproblemJSON503() *ProblemDetails {
 	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+func (r ReleaseWarehouseAnswer) GetApplicationproblemJSONDefault() *ProblemDetails {
 	return r.ApplicationproblemJSONDefault
 }
 
 // GetBody returns the raw response body bytes
-func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetBody() []byte {
+func (r ReleaseWarehouseAnswer) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) Status() string {
+func (r ReleaseWarehouseAnswer) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -9385,7 +9385,7 @@ func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) St
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) StatusCode() int {
+func (r ReleaseWarehouseAnswer) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -9393,14 +9393,14 @@ func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) St
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) ContentType() string {
+func (r ReleaseWarehouseAnswer) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
 	return ""
 }
 
-// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse Namespace Declared Grants
+// ListNamespaceDeclaredGrantsWithResponse List Namespace Declared Grants
 //
 // List the grants on the namespace that git declares.
 //
@@ -9412,16 +9412,16 @@ func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) Co
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
-func (c *ClientWithResponses) NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse, error) {
-	rsp, err := c.NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet(ctx, id, params, reqEditors...)
+// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `ListNamespaceDeclaredGrants` operationId).
+func (c *ClientWithResponses) ListNamespaceDeclaredGrantsWithResponse(ctx context.Context, id string, params *ListNamespaceDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*ListNamespaceDeclaredGrantsAnswer, error) {
+	rsp, err := c.ListNamespaceDeclaredGrants(ctx, id, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse(rsp)
+	return ParseListNamespaceDeclaredGrantsAnswer(rsp)
 }
 
-// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBodyWithResponse Grant Namespace Access
+// GrantNamespaceAccessWithBodyWithResponse Grant Namespace Access
 //
 // Grant one relation on the namespace to a user or to a role's assignees.
 //
@@ -9437,16 +9437,16 @@ func (c *ClientWithResponses) NamespaceDeclaredGrantsManagementV1NamespaceIdAcce
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost` operationId).
-func (c *ClientWithResponses) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBodyWithResponse(ctx context.Context, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse, error) {
-	rsp, err := c.GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBody(ctx, id, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccess` operationId).
+func (c *ClientWithResponses) GrantNamespaceAccessWithBodyWithResponse(ctx context.Context, id string, params *GrantNamespaceAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantNamespaceAccessAnswer, error) {
+	rsp, err := c.GrantNamespaceAccessWithBody(ctx, id, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse(rsp)
+	return ParseGrantNamespaceAccessAnswer(rsp)
 }
 
-// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithResponse Grant Namespace Access
+// GrantNamespaceAccessWithResponse Grant Namespace Access
 //
 // Grant one relation on the namespace to a user or to a role's assignees.
 //
@@ -9462,16 +9462,16 @@ func (c *ClientWithResponses) GrantNamespaceAccessManagementV1NamespaceIdAccessG
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost` operationId).
-func (c *ClientWithResponses) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithResponse(ctx context.Context, id string, params *GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams, body GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse, error) {
-	rsp, err := c.GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost(ctx, id, params, body, reqEditors...)
+// Corresponds with POST /management/v1/namespace/{id}/access/grant (the `GrantNamespaceAccess` operationId).
+func (c *ClientWithResponses) GrantNamespaceAccessWithResponse(ctx context.Context, id string, params *GrantNamespaceAccessParams, body GrantNamespaceAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantNamespaceAccessAnswer, error) {
+	rsp, err := c.GrantNamespaceAccess(ctx, id, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse(rsp)
+	return ParseGrantNamespaceAccessAnswer(rsp)
 }
 
-// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBodyWithResponse Revoke Namespace Access
+// RevokeNamespaceAccessWithBodyWithResponse Revoke Namespace Access
 //
 // Revoke one relation on the namespace from a user or from a role's assignees.
 //
@@ -9488,16 +9488,16 @@ func (c *ClientWithResponses) GrantNamespaceAccessManagementV1NamespaceIdAccessG
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
-func (c *ClientWithResponses) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBodyWithResponse(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse, error) {
-	rsp, err := c.RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBody(ctx, id, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccess` operationId).
+func (c *ClientWithResponses) RevokeNamespaceAccessWithBodyWithResponse(ctx context.Context, id string, params *RevokeNamespaceAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeNamespaceAccessAnswer, error) {
+	rsp, err := c.RevokeNamespaceAccessWithBody(ctx, id, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse(rsp)
+	return ParseRevokeNamespaceAccessAnswer(rsp)
 }
 
-// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithResponse Revoke Namespace Access
+// RevokeNamespaceAccessWithResponse Revoke Namespace Access
 //
 // Revoke one relation on the namespace from a user or from a role's assignees.
 //
@@ -9514,16 +9514,16 @@ func (c *ClientWithResponses) RevokeNamespaceAccessManagementV1NamespaceIdAccess
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
-func (c *ClientWithResponses) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithResponse(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, body RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse, error) {
-	rsp, err := c.RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost(ctx, id, params, body, reqEditors...)
+// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccess` operationId).
+func (c *ClientWithResponses) RevokeNamespaceAccessWithResponse(ctx context.Context, id string, params *RevokeNamespaceAccessParams, body RevokeNamespaceAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeNamespaceAccessAnswer, error) {
+	rsp, err := c.RevokeNamespaceAccess(ctx, id, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse(rsp)
+	return ParseRevokeNamespaceAccessAnswer(rsp)
 }
 
-// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse Delete Project Policy
+// DeleteProjectPolicyWithResponse Delete Project Policy
 //
 // Remove the project's maintenance policy; a project with none answers the same.
 //
@@ -9533,16 +9533,16 @@ func (c *ClientWithResponses) RevokeNamespaceAccessManagementV1NamespaceIdAccess
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost` operationId).
-func (c *ClientWithResponses) DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse(ctx context.Context, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams, reqEditors ...RequestEditorFn) (*DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse, error) {
-	rsp, err := c.DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost(ctx, id, params, reqEditors...)
+// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicy` operationId).
+func (c *ClientWithResponses) DeleteProjectPolicyWithResponse(ctx context.Context, id string, params *DeleteProjectPolicyParams, reqEditors ...RequestEditorFn) (*DeleteProjectPolicyAnswer, error) {
+	rsp, err := c.DeleteProjectPolicy(ctx, id, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse(rsp)
+	return ParseDeleteProjectPolicyAnswer(rsp)
 }
 
-// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse Describe Project Policy
+// DescribeProjectPolicyWithResponse Describe Project Policy
 //
 // The project's maintenance policy, or `set: false` when it has none.
 //
@@ -9551,16 +9551,16 @@ func (c *ClientWithResponses) DeleteProjectPolicyManagementV1ProjectIdPolicyDele
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost` operationId).
-func (c *ClientWithResponses) DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse(ctx context.Context, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams, reqEditors ...RequestEditorFn) (*DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse, error) {
-	rsp, err := c.DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost(ctx, id, params, reqEditors...)
+// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicy` operationId).
+func (c *ClientWithResponses) DescribeProjectPolicyWithResponse(ctx context.Context, id string, params *DescribeProjectPolicyParams, reqEditors ...RequestEditorFn) (*DescribeProjectPolicyAnswer, error) {
+	rsp, err := c.DescribeProjectPolicy(ctx, id, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse(rsp)
+	return ParseDescribeProjectPolicyAnswer(rsp)
 }
 
-// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBodyWithResponse Set Project Policy
+// SetProjectPolicyWithBodyWithResponse Set Project Policy
 //
 // Set the project's maintenance policy, for every table that no table or namespace policy governs.
 //
@@ -9573,16 +9573,16 @@ func (c *ClientWithResponses) DescribeProjectPolicyManagementV1ProjectIdPolicyDe
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
-func (c *ClientWithResponses) SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBodyWithResponse(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error) {
-	rsp, err := c.SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody(ctx, id, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicy` operationId).
+func (c *ClientWithResponses) SetProjectPolicyWithBodyWithResponse(ctx context.Context, id string, params *SetProjectPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectPolicyAnswer, error) {
+	rsp, err := c.SetProjectPolicyWithBody(ctx, id, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse(rsp)
+	return ParseSetProjectPolicyAnswer(rsp)
 }
 
-// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse Set Project Policy
+// SetProjectPolicyWithResponse Set Project Policy
 //
 // Set the project's maintenance policy, for every table that no table or namespace policy governs.
 //
@@ -9595,16 +9595,16 @@ func (c *ClientWithResponses) SetProjectPolicyManagementV1ProjectIdPolicySetPost
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
-func (c *ClientWithResponses) SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error) {
-	rsp, err := c.SetProjectPolicyManagementV1ProjectIdPolicySetPost(ctx, id, params, body, reqEditors...)
+// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicy` operationId).
+func (c *ClientWithResponses) SetProjectPolicyWithResponse(ctx context.Context, id string, params *SetProjectPolicyParams, body SetProjectPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectPolicyAnswer, error) {
+	rsp, err := c.SetProjectPolicy(ctx, id, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse(rsp)
+	return ParseSetProjectPolicyAnswer(rsp)
 }
 
-// CreateProjectManagementV1ProjectsPostWithBodyWithResponse Create Project
+// CreateProjectWithBodyWithResponse Create Project
 //
 // Create a project and make its creator an admin of it.
 //
@@ -9618,16 +9618,16 @@ func (c *ClientWithResponses) SetProjectPolicyManagementV1ProjectIdPolicySetPost
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
-func (c *ClientWithResponses) CreateProjectManagementV1ProjectsPostWithBodyWithResponse(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateProjectManagementV1ProjectsPostResponse, error) {
-	rsp, err := c.CreateProjectManagementV1ProjectsPostWithBody(ctx, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/projects (the `CreateProject` operationId).
+func (c *ClientWithResponses) CreateProjectWithBodyWithResponse(ctx context.Context, params *CreateProjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateProjectAnswer, error) {
+	rsp, err := c.CreateProjectWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseCreateProjectManagementV1ProjectsPostResponse(rsp)
+	return ParseCreateProjectAnswer(rsp)
 }
 
-// CreateProjectManagementV1ProjectsPostWithResponse Create Project
+// CreateProjectWithResponse Create Project
 //
 // Create a project and make its creator an admin of it.
 //
@@ -9641,16 +9641,16 @@ func (c *ClientWithResponses) CreateProjectManagementV1ProjectsPostWithBodyWithR
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
-func (c *ClientWithResponses) CreateProjectManagementV1ProjectsPostWithResponse(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateProjectManagementV1ProjectsPostResponse, error) {
-	rsp, err := c.CreateProjectManagementV1ProjectsPost(ctx, params, body, reqEditors...)
+// Corresponds with POST /management/v1/projects (the `CreateProject` operationId).
+func (c *ClientWithResponses) CreateProjectWithResponse(ctx context.Context, params *CreateProjectParams, body CreateProjectJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateProjectAnswer, error) {
+	rsp, err := c.CreateProject(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseCreateProjectManagementV1ProjectsPostResponse(rsp)
+	return ParseCreateProjectAnswer(rsp)
 }
 
-// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse Project Declared Grants
+// ListProjectDeclaredGrantsWithResponse List Project Declared Grants
 //
 // List the grants on the project that git declares.
 //
@@ -9661,16 +9661,16 @@ func (c *ClientWithResponses) CreateProjectManagementV1ProjectsPostWithResponse(
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
-func (c *ClientWithResponses) ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse, error) {
-	rsp, err := c.ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ctx, id, params, reqEditors...)
+// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ListProjectDeclaredGrants` operationId).
+func (c *ClientWithResponses) ListProjectDeclaredGrantsWithResponse(ctx context.Context, id string, params *ListProjectDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*ListProjectDeclaredGrantsAnswer, error) {
+	rsp, err := c.ListProjectDeclaredGrants(ctx, id, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse(rsp)
+	return ParseListProjectDeclaredGrantsAnswer(rsp)
 }
 
-// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBodyWithResponse Grant Project Access
+// GrantProjectAccessWithBodyWithResponse Grant Project Access
 //
 // Grant one relation on the project to a user or to a role's assignees.
 //
@@ -9688,16 +9688,16 @@ func (c *ClientWithResponses) ProjectDeclaredGrantsManagementV1ProjectsIdAccessD
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccessManagementV1ProjectsIdAccessGrantPost` operationId).
-func (c *ClientWithResponses) GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBodyWithResponse(ctx context.Context, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse, error) {
-	rsp, err := c.GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody(ctx, id, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccess` operationId).
+func (c *ClientWithResponses) GrantProjectAccessWithBodyWithResponse(ctx context.Context, id string, params *GrantProjectAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantProjectAccessAnswer, error) {
+	rsp, err := c.GrantProjectAccessWithBody(ctx, id, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse(rsp)
+	return ParseGrantProjectAccessAnswer(rsp)
 }
 
-// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithResponse Grant Project Access
+// GrantProjectAccessWithResponse Grant Project Access
 //
 // Grant one relation on the project to a user or to a role's assignees.
 //
@@ -9715,16 +9715,16 @@ func (c *ClientWithResponses) GrantProjectAccessManagementV1ProjectsIdAccessGran
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccessManagementV1ProjectsIdAccessGrantPost` operationId).
-func (c *ClientWithResponses) GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithResponse(ctx context.Context, id string, params *GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams, body GrantProjectAccessManagementV1ProjectsIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse, error) {
-	rsp, err := c.GrantProjectAccessManagementV1ProjectsIdAccessGrantPost(ctx, id, params, body, reqEditors...)
+// Corresponds with POST /management/v1/projects/{id}/access/grant (the `GrantProjectAccess` operationId).
+func (c *ClientWithResponses) GrantProjectAccessWithResponse(ctx context.Context, id string, params *GrantProjectAccessParams, body GrantProjectAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantProjectAccessAnswer, error) {
+	rsp, err := c.GrantProjectAccess(ctx, id, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse(rsp)
+	return ParseGrantProjectAccessAnswer(rsp)
 }
 
-// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBodyWithResponse Revoke Project Access
+// RevokeProjectAccessWithBodyWithResponse Revoke Project Access
 //
 // Revoke one relation on the project from a user or from a role's assignees.
 //
@@ -9736,16 +9736,16 @@ func (c *ClientWithResponses) GrantProjectAccessManagementV1ProjectsIdAccessGran
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost` operationId).
-func (c *ClientWithResponses) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBodyWithResponse(ctx context.Context, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse, error) {
-	rsp, err := c.RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBody(ctx, id, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccess` operationId).
+func (c *ClientWithResponses) RevokeProjectAccessWithBodyWithResponse(ctx context.Context, id string, params *RevokeProjectAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeProjectAccessAnswer, error) {
+	rsp, err := c.RevokeProjectAccessWithBody(ctx, id, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse(rsp)
+	return ParseRevokeProjectAccessAnswer(rsp)
 }
 
-// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithResponse Revoke Project Access
+// RevokeProjectAccessWithResponse Revoke Project Access
 //
 // Revoke one relation on the project from a user or from a role's assignees.
 //
@@ -9757,16 +9757,16 @@ func (c *ClientWithResponses) RevokeProjectAccessManagementV1ProjectsIdAccessRev
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost` operationId).
-func (c *ClientWithResponses) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithResponse(ctx context.Context, id string, params *RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams, body RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse, error) {
-	rsp, err := c.RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost(ctx, id, params, body, reqEditors...)
+// Corresponds with POST /management/v1/projects/{id}/access/revoke (the `RevokeProjectAccess` operationId).
+func (c *ClientWithResponses) RevokeProjectAccessWithResponse(ctx context.Context, id string, params *RevokeProjectAccessParams, body RevokeProjectAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeProjectAccessAnswer, error) {
+	rsp, err := c.RevokeProjectAccess(ctx, id, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse(rsp)
+	return ParseRevokeProjectAccessAnswer(rsp)
 }
 
-// DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse Delete Project
+// DeleteProjectWithResponse Delete Project
 //
 // Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.
 //
@@ -9784,16 +9784,16 @@ func (c *ClientWithResponses) RevokeProjectAccessManagementV1ProjectsIdAccessRev
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
-func (c *ClientWithResponses) DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteProjectManagementV1ProjectsProjectIdDeleteResponse, error) {
-	rsp, err := c.DeleteProjectManagementV1ProjectsProjectIdDelete(ctx, projectId, params, reqEditors...)
+// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProject` operationId).
+func (c *ClientWithResponses) DeleteProjectWithResponse(ctx context.Context, projectId string, params *DeleteProjectParams, reqEditors ...RequestEditorFn) (*DeleteProjectAnswer, error) {
+	rsp, err := c.DeleteProject(ctx, projectId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseDeleteProjectManagementV1ProjectsProjectIdDeleteResponse(rsp)
+	return ParseDeleteProjectAnswer(rsp)
 }
 
-// GetProjectManagementV1ProjectsProjectIdGetWithResponse Get Project
+// GetProjectWithResponse Get Project
 //
 // Describe one project, with its warehouses and its admins.
 //
@@ -9803,16 +9803,16 @@ func (c *ClientWithResponses) DeleteProjectManagementV1ProjectsProjectIdDeleteWi
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with GET /management/v1/projects/{project_id} (the `GetProjectManagementV1ProjectsProjectIdGet` operationId).
-func (c *ClientWithResponses) GetProjectManagementV1ProjectsProjectIdGetWithResponse(ctx context.Context, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams, reqEditors ...RequestEditorFn) (*GetProjectManagementV1ProjectsProjectIdGetResponse, error) {
-	rsp, err := c.GetProjectManagementV1ProjectsProjectIdGet(ctx, projectId, params, reqEditors...)
+// Corresponds with GET /management/v1/projects/{project_id} (the `GetProject` operationId).
+func (c *ClientWithResponses) GetProjectWithResponse(ctx context.Context, projectId string, params *GetProjectParams, reqEditors ...RequestEditorFn) (*GetProjectAnswer, error) {
+	rsp, err := c.GetProject(ctx, projectId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGetProjectManagementV1ProjectsProjectIdGetResponse(rsp)
+	return ParseGetProjectAnswer(rsp)
 }
 
-// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse Revoke Member
+// RevokeMemberWithBodyWithResponse Revoke Member
 //
 // Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 //
@@ -9823,16 +9823,16 @@ func (c *ClientWithResponses) GetProjectManagementV1ProjectsProjectIdGetWithResp
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
-func (c *ClientWithResponses) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error) {
-	rsp, err := c.RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(ctx, projectId, params, contentType, body, reqEditors...)
+// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMember` operationId).
+func (c *ClientWithResponses) RevokeMemberWithBodyWithResponse(ctx context.Context, projectId string, params *RevokeMemberParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeMemberAnswer, error) {
+	rsp, err := c.RevokeMemberWithBody(ctx, projectId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse(rsp)
+	return ParseRevokeMemberAnswer(rsp)
 }
 
-// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse Revoke Member
+// RevokeMemberWithResponse Revoke Member
 //
 // Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 //
@@ -9843,16 +9843,16 @@ func (c *ClientWithResponses) RevokeMemberManagementV1ProjectsProjectIdMembersDe
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
-func (c *ClientWithResponses) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error) {
-	rsp, err := c.RevokeMemberManagementV1ProjectsProjectIdMembersDelete(ctx, projectId, params, body, reqEditors...)
+// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMember` operationId).
+func (c *ClientWithResponses) RevokeMemberWithResponse(ctx context.Context, projectId string, params *RevokeMemberParams, body RevokeMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeMemberAnswer, error) {
+	rsp, err := c.RevokeMember(ctx, projectId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse(rsp)
+	return ParseRevokeMemberAnswer(rsp)
 }
 
-// ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse List Members
+// ListMembersWithResponse List Members
 //
 // Who holds `admin` or `member` directly on the project, and whether git declares each grant.
 //
@@ -9861,16 +9861,16 @@ func (c *ClientWithResponses) RevokeMemberManagementV1ProjectsProjectIdMembersDe
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
-func (c *ClientWithResponses) ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*ListMembersManagementV1ProjectsProjectIdMembersGetResponse, error) {
-	rsp, err := c.ListMembersManagementV1ProjectsProjectIdMembersGet(ctx, projectId, params, reqEditors...)
+// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembers` operationId).
+func (c *ClientWithResponses) ListMembersWithResponse(ctx context.Context, projectId string, params *ListMembersParams, reqEditors ...RequestEditorFn) (*ListMembersAnswer, error) {
+	rsp, err := c.ListMembers(ctx, projectId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseListMembersManagementV1ProjectsProjectIdMembersGetResponse(rsp)
+	return ParseListMembersAnswer(rsp)
 }
 
-// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse Grant Member
+// GrantMemberWithBodyWithResponse Grant Member
 //
 // Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 //
@@ -9885,16 +9885,16 @@ func (c *ClientWithResponses) ListMembersManagementV1ProjectsProjectIdMembersGet
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
-func (c *ClientWithResponses) GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error) {
-	rsp, err := c.GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx, projectId, params, contentType, body, reqEditors...)
+// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMember` operationId).
+func (c *ClientWithResponses) GrantMemberWithBodyWithResponse(ctx context.Context, projectId string, params *GrantMemberParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantMemberAnswer, error) {
+	rsp, err := c.GrantMemberWithBody(ctx, projectId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse(rsp)
+	return ParseGrantMemberAnswer(rsp)
 }
 
-// GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse Grant Member
+// GrantMemberWithResponse Grant Member
 //
 // Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 //
@@ -9909,16 +9909,16 @@ func (c *ClientWithResponses) GrantMemberManagementV1ProjectsProjectIdMembersPut
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
-func (c *ClientWithResponses) GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error) {
-	rsp, err := c.GrantMemberManagementV1ProjectsProjectIdMembersPut(ctx, projectId, params, body, reqEditors...)
+// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMember` operationId).
+func (c *ClientWithResponses) GrantMemberWithResponse(ctx context.Context, projectId string, params *GrantMemberParams, body GrantMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantMemberAnswer, error) {
+	rsp, err := c.GrantMember(ctx, projectId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse(rsp)
+	return ParseGrantMemberAnswer(rsp)
 }
 
-// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse Set Project Protection
+// SetProjectProtectionWithBodyWithResponse Set Project Protection
 //
 // Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 //
@@ -9930,16 +9930,16 @@ func (c *ClientWithResponses) GrantMemberManagementV1ProjectsProjectIdMembersPut
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
-func (c *ClientWithResponses) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error) {
-	rsp, err := c.SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody(ctx, projectId, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtection` operationId).
+func (c *ClientWithResponses) SetProjectProtectionWithBodyWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectProtectionAnswer, error) {
+	rsp, err := c.SetProjectProtectionWithBody(ctx, projectId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse(rsp)
+	return ParseSetProjectProtectionAnswer(rsp)
 }
 
-// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse Set Project Protection
+// SetProjectProtectionWithResponse Set Project Protection
 //
 // Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 //
@@ -9951,16 +9951,16 @@ func (c *ClientWithResponses) SetProjectProtectionManagementV1ProjectsProjectIdP
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
-func (c *ClientWithResponses) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error) {
-	rsp, err := c.SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost(ctx, projectId, params, body, reqEditors...)
+// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtection` operationId).
+func (c *ClientWithResponses) SetProjectProtectionWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionParams, body SetProjectProtectionJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectProtectionAnswer, error) {
+	rsp, err := c.SetProjectProtection(ctx, projectId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse(rsp)
+	return ParseSetProjectProtectionAnswer(rsp)
 }
 
-// ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse Release Project
+// ReleaseProjectWithResponse Release Project
 //
 // Stop a project from being declared in git, so that its own admins manage it again.
 //
@@ -9973,16 +9973,16 @@ func (c *ClientWithResponses) SetProjectProtectionManagementV1ProjectsProjectIdP
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
-func (c *ClientWithResponses) ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse, error) {
-	rsp, err := c.ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx, projectId, params, reqEditors...)
+// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProject` operationId).
+func (c *ClientWithResponses) ReleaseProjectWithResponse(ctx context.Context, projectId string, params *ReleaseProjectParams, reqEditors ...RequestEditorFn) (*ReleaseProjectAnswer, error) {
+	rsp, err := c.ReleaseProject(ctx, projectId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp)
+	return ParseReleaseProjectAnswer(rsp)
 }
 
-// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse Create Role
+// CreateRoleWithBodyWithResponse Create Role
 //
 // Create a role in a project, with nobody in it and the person who creates it as its owner.
 //
@@ -10001,16 +10001,16 @@ func (c *ClientWithResponses) ReleaseProjectManagementV1ProjectsProjectIdRelease
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
-func (c *ClientWithResponses) CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error) {
-	rsp, err := c.CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx, projectId, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRole` operationId).
+func (c *ClientWithResponses) CreateRoleWithBodyWithResponse(ctx context.Context, projectId string, params *CreateRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRoleAnswer, error) {
+	rsp, err := c.CreateRoleWithBody(ctx, projectId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse(rsp)
+	return ParseCreateRoleAnswer(rsp)
 }
 
-// CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse Create Role
+// CreateRoleWithResponse Create Role
 //
 // Create a role in a project, with nobody in it and the person who creates it as its owner.
 //
@@ -10029,16 +10029,16 @@ func (c *ClientWithResponses) CreateRoleManagementV1ProjectsProjectIdRolesPostWi
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
-func (c *ClientWithResponses) CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error) {
-	rsp, err := c.CreateRoleManagementV1ProjectsProjectIdRolesPost(ctx, projectId, params, body, reqEditors...)
+// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRole` operationId).
+func (c *ClientWithResponses) CreateRoleWithResponse(ctx context.Context, projectId string, params *CreateRoleParams, body CreateRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRoleAnswer, error) {
+	rsp, err := c.CreateRole(ctx, projectId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse(rsp)
+	return ParseCreateRoleAnswer(rsp)
 }
 
-// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse Delete Role
+// DeleteRoleWithResponse Delete Role
 //
 // Delete a role and every grant made to it.
 //
@@ -10050,16 +10050,16 @@ func (c *ClientWithResponses) CreateRoleManagementV1ProjectsProjectIdRolesPostWi
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
-func (c *ClientWithResponses) DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse, error) {
-	rsp, err := c.DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx, projectId, roleId, params, reqEditors...)
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRole` operationId).
+func (c *ClientWithResponses) DeleteRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleParams, reqEditors ...RequestEditorFn) (*DeleteRoleAnswer, error) {
+	rsp, err := c.DeleteRole(ctx, projectId, roleId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse(rsp)
+	return ParseDeleteRoleAnswer(rsp)
 }
 
-// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse Get Role
+// GetRoleWithResponse Get Role
 //
 // Return one role with its owners and the people and roles directly in it.
 //
@@ -10067,16 +10067,16 @@ func (c *ClientWithResponses) DeleteRoleManagementV1ProjectsProjectIdRolesRoleId
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
-func (c *ClientWithResponses) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse, error) {
-	rsp, err := c.GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx, projectId, roleId, params, reqEditors...)
+// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRole` operationId).
+func (c *ClientWithResponses) GetRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleParams, reqEditors ...RequestEditorFn) (*GetRoleAnswer, error) {
+	rsp, err := c.GetRole(ctx, projectId, roleId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse(rsp)
+	return ParseGetRoleAnswer(rsp)
 }
 
-// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse Unassign Role
+// UnassignRoleWithBodyWithResponse Unassign Role
 //
 // Remove a person or a role from a role.
 //
@@ -10087,16 +10087,16 @@ func (c *ClientWithResponses) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
-func (c *ClientWithResponses) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error) {
-	rsp, err := c.UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody(ctx, projectId, roleId, params, contentType, body, reqEditors...)
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRole` operationId).
+func (c *ClientWithResponses) UnassignRoleWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnassignRoleAnswer, error) {
+	rsp, err := c.UnassignRoleWithBody(ctx, projectId, roleId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse(rsp)
+	return ParseUnassignRoleAnswer(rsp)
 }
 
-// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse Unassign Role
+// UnassignRoleWithResponse Unassign Role
 //
 // Remove a person or a role from a role.
 //
@@ -10107,16 +10107,16 @@ func (c *ClientWithResponses) UnassignRoleManagementV1ProjectsProjectIdRolesRole
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
-func (c *ClientWithResponses) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error) {
-	rsp, err := c.UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete(ctx, projectId, roleId, params, body, reqEditors...)
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRole` operationId).
+func (c *ClientWithResponses) UnassignRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleParams, body UnassignRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*UnassignRoleAnswer, error) {
+	rsp, err := c.UnassignRole(ctx, projectId, roleId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse(rsp)
+	return ParseUnassignRoleAnswer(rsp)
 }
 
-// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse Assign Role
+// AssignRoleWithBodyWithResponse Assign Role
 //
 // Add a person, or another role of the project, to a role.
 //
@@ -10134,16 +10134,16 @@ func (c *ClientWithResponses) UnassignRoleManagementV1ProjectsProjectIdRolesRole
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
-func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error) {
-	rsp, err := c.AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody(ctx, projectId, roleId, params, contentType, body, reqEditors...)
+// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRole` operationId).
+func (c *ClientWithResponses) AssignRoleWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AssignRoleAnswer, error) {
+	rsp, err := c.AssignRoleWithBody(ctx, projectId, roleId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse(rsp)
+	return ParseAssignRoleAnswer(rsp)
 }
 
-// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse Assign Role
+// AssignRoleWithResponse Assign Role
 //
 // Add a person, or another role of the project, to a role.
 //
@@ -10161,16 +10161,16 @@ func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleId
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
-func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody, reqEditors ...RequestEditorFn) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error) {
-	rsp, err := c.AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(ctx, projectId, roleId, params, body, reqEditors...)
+// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRole` operationId).
+func (c *ClientWithResponses) AssignRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleParams, body AssignRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*AssignRoleAnswer, error) {
+	rsp, err := c.AssignRole(ctx, projectId, roleId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse(rsp)
+	return ParseAssignRoleAnswer(rsp)
 }
 
-// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse Release Role
+// ReleaseRoleWithResponse Release Role
 //
 // Stop managing a role from git, keeping the people in it and its grants.
 //
@@ -10181,16 +10181,16 @@ func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleId
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
-func (c *ClientWithResponses) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse, error) {
-	rsp, err := c.ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(ctx, projectId, roleId, params, reqEditors...)
+// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRole` operationId).
+func (c *ClientWithResponses) ReleaseRoleWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleParams, reqEditors ...RequestEditorFn) (*ReleaseRoleAnswer, error) {
+	rsp, err := c.ReleaseRole(ctx, projectId, roleId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse(rsp)
+	return ParseReleaseRoleAnswer(rsp)
 }
 
-// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse Warehouse Declared Grants
+// ListWarehouseDeclaredGrantsWithResponse List Warehouse Declared Grants
 //
 // List the grants on the warehouse that git declares.
 //
@@ -10201,16 +10201,16 @@ func (c *ClientWithResponses) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleI
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
-func (c *ClientWithResponses) WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse, error) {
-	rsp, err := c.WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet(ctx, id, params, reqEditors...)
+// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `ListWarehouseDeclaredGrants` operationId).
+func (c *ClientWithResponses) ListWarehouseDeclaredGrantsWithResponse(ctx context.Context, id string, params *ListWarehouseDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*ListWarehouseDeclaredGrantsAnswer, error) {
+	rsp, err := c.ListWarehouseDeclaredGrants(ctx, id, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse(rsp)
+	return ParseListWarehouseDeclaredGrantsAnswer(rsp)
 }
 
-// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBodyWithResponse Grant Warehouse Access
+// GrantWarehouseAccessWithBodyWithResponse Grant Warehouse Access
 //
 // Grant one relation on the warehouse to a user or to a role's assignees.
 //
@@ -10226,16 +10226,16 @@ func (c *ClientWithResponses) WarehouseDeclaredGrantsManagementV1WarehouseIdAcce
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost` operationId).
-func (c *ClientWithResponses) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBodyWithResponse(ctx context.Context, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse, error) {
-	rsp, err := c.GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBody(ctx, id, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccess` operationId).
+func (c *ClientWithResponses) GrantWarehouseAccessWithBodyWithResponse(ctx context.Context, id string, params *GrantWarehouseAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantWarehouseAccessAnswer, error) {
+	rsp, err := c.GrantWarehouseAccessWithBody(ctx, id, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse(rsp)
+	return ParseGrantWarehouseAccessAnswer(rsp)
 }
 
-// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithResponse Grant Warehouse Access
+// GrantWarehouseAccessWithResponse Grant Warehouse Access
 //
 // Grant one relation on the warehouse to a user or to a role's assignees.
 //
@@ -10251,16 +10251,16 @@ func (c *ClientWithResponses) GrantWarehouseAccessManagementV1WarehouseIdAccessG
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost` operationId).
-func (c *ClientWithResponses) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithResponse(ctx context.Context, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, body GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse, error) {
-	rsp, err := c.GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost(ctx, id, params, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouse/{id}/access/grant (the `GrantWarehouseAccess` operationId).
+func (c *ClientWithResponses) GrantWarehouseAccessWithResponse(ctx context.Context, id string, params *GrantWarehouseAccessParams, body GrantWarehouseAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantWarehouseAccessAnswer, error) {
+	rsp, err := c.GrantWarehouseAccess(ctx, id, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse(rsp)
+	return ParseGrantWarehouseAccessAnswer(rsp)
 }
 
-// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBodyWithResponse Revoke Warehouse Access
+// RevokeWarehouseAccessWithBodyWithResponse Revoke Warehouse Access
 //
 // Revoke one relation on the warehouse from a user or from a role's assignees.
 //
@@ -10271,16 +10271,16 @@ func (c *ClientWithResponses) GrantWarehouseAccessManagementV1WarehouseIdAccessG
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
-func (c *ClientWithResponses) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBodyWithResponse(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse, error) {
-	rsp, err := c.RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBody(ctx, id, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccess` operationId).
+func (c *ClientWithResponses) RevokeWarehouseAccessWithBodyWithResponse(ctx context.Context, id string, params *RevokeWarehouseAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeWarehouseAccessAnswer, error) {
+	rsp, err := c.RevokeWarehouseAccessWithBody(ctx, id, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse(rsp)
+	return ParseRevokeWarehouseAccessAnswer(rsp)
 }
 
-// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithResponse Revoke Warehouse Access
+// RevokeWarehouseAccessWithResponse Revoke Warehouse Access
 //
 // Revoke one relation on the warehouse from a user or from a role's assignees.
 //
@@ -10291,16 +10291,16 @@ func (c *ClientWithResponses) RevokeWarehouseAccessManagementV1WarehouseIdAccess
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
-func (c *ClientWithResponses) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithResponse(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, body RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse, error) {
-	rsp, err := c.RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost(ctx, id, params, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccess` operationId).
+func (c *ClientWithResponses) RevokeWarehouseAccessWithResponse(ctx context.Context, id string, params *RevokeWarehouseAccessParams, body RevokeWarehouseAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeWarehouseAccessAnswer, error) {
+	rsp, err := c.RevokeWarehouseAccess(ctx, id, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse(rsp)
+	return ParseRevokeWarehouseAccessAnswer(rsp)
 }
 
-// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse Get Warehouse Managed Access
+// GetWarehouseManagedAccessWithResponse Get Warehouse Managed Access
 //
 // Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
 //
@@ -10309,16 +10309,16 @@ func (c *ClientWithResponses) RevokeWarehouseAccessManagementV1WarehouseIdAccess
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost` operationId).
-func (c *ClientWithResponses) GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse(ctx context.Context, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse, error) {
-	rsp, err := c.GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost(ctx, id, params, reqEditors...)
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccess` operationId).
+func (c *ClientWithResponses) GetWarehouseManagedAccessWithResponse(ctx context.Context, id string, params *GetWarehouseManagedAccessParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagedAccessAnswer, error) {
+	rsp, err := c.GetWarehouseManagedAccess(ctx, id, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse(rsp)
+	return ParseGetWarehouseManagedAccessAnswer(rsp)
 }
 
-// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBodyWithResponse Set Warehouse Managed Access
+// SetWarehouseManagedAccessWithBodyWithResponse Set Warehouse Managed Access
 //
 // Switch managed access on or off for the warehouse and everything in it.
 //
@@ -10332,16 +10332,16 @@ func (c *ClientWithResponses) GetWarehouseManagedAccessManagementV1WarehouseIdMa
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
-func (c *ClientWithResponses) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBodyWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error) {
-	rsp, err := c.SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody(ctx, id, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccess` operationId).
+func (c *ClientWithResponses) SetWarehouseManagedAccessWithBodyWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessAnswer, error) {
+	rsp, err := c.SetWarehouseManagedAccessWithBody(ctx, id, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse(rsp)
+	return ParseSetWarehouseManagedAccessAnswer(rsp)
 }
 
-// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse Set Warehouse Managed Access
+// SetWarehouseManagedAccessWithResponse Set Warehouse Managed Access
 //
 // Switch managed access on or off for the warehouse and everything in it.
 //
@@ -10355,16 +10355,16 @@ func (c *ClientWithResponses) SetWarehouseManagedAccessManagementV1WarehouseIdMa
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
-func (c *ClientWithResponses) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error) {
-	rsp, err := c.SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost(ctx, id, params, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccess` operationId).
+func (c *ClientWithResponses) SetWarehouseManagedAccessWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessParams, body SetWarehouseManagedAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessAnswer, error) {
+	rsp, err := c.SetWarehouseManagedAccess(ctx, id, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse(rsp)
+	return ParseSetWarehouseManagedAccessAnswer(rsp)
 }
 
-// CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
+// CreateWarehouseWithBodyWithResponse Create Warehouse
 //
 // Create a warehouse and its bucket.
 //
@@ -10389,16 +10389,16 @@ func (c *ClientWithResponses) SetWarehouseManagedAccessManagementV1WarehouseIdMa
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
-func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateWarehouseManagementV1WarehousesPostResponse, error) {
-	rsp, err := c.CreateWarehouseManagementV1WarehousesPostWithBody(ctx, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouses (the `CreateWarehouse` operationId).
+func (c *ClientWithResponses) CreateWarehouseWithBodyWithResponse(ctx context.Context, params *CreateWarehouseParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateWarehouseAnswer, error) {
+	rsp, err := c.CreateWarehouseWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseCreateWarehouseManagementV1WarehousesPostResponse(rsp)
+	return ParseCreateWarehouseAnswer(rsp)
 }
 
-// CreateWarehouseManagementV1WarehousesPostWithResponse Create Warehouse
+// CreateWarehouseWithResponse Create Warehouse
 //
 // Create a warehouse and its bucket.
 //
@@ -10423,16 +10423,16 @@ func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithBodyW
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
-func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithResponse(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateWarehouseManagementV1WarehousesPostResponse, error) {
-	rsp, err := c.CreateWarehouseManagementV1WarehousesPost(ctx, params, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouses (the `CreateWarehouse` operationId).
+func (c *ClientWithResponses) CreateWarehouseWithResponse(ctx context.Context, params *CreateWarehouseParams, body CreateWarehouseJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateWarehouseAnswer, error) {
+	rsp, err := c.CreateWarehouse(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseCreateWarehouseManagementV1WarehousesPostResponse(rsp)
+	return ParseCreateWarehouseAnswer(rsp)
 }
 
-// DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse Delete Warehouse
+// DeleteWarehouseWithResponse Delete Warehouse
 //
 // Delete a warehouse.
 //
@@ -10464,16 +10464,16 @@ func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithRespo
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
-func (c *ClientWithResponses) DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse, error) {
-	rsp, err := c.DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx, warehouseId, params, reqEditors...)
+// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouse` operationId).
+func (c *ClientWithResponses) DeleteWarehouseWithResponse(ctx context.Context, warehouseId string, params *DeleteWarehouseParams, reqEditors ...RequestEditorFn) (*DeleteWarehouseAnswer, error) {
+	rsp, err := c.DeleteWarehouse(ctx, warehouseId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse(rsp)
+	return ParseDeleteWarehouseAnswer(rsp)
 }
 
-// GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse Get Warehouse
+// GetWarehouseWithResponse Get Warehouse
 //
 // Read a warehouse.
 //
@@ -10482,16 +10482,16 @@ func (c *ClientWithResponses) DeleteWarehouseManagementV1WarehousesWarehouseIdDe
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
-func (c *ClientWithResponses) GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagementV1WarehousesWarehouseIdGetResponse, error) {
-	rsp, err := c.GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx, warehouseId, params, reqEditors...)
+// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouse` operationId).
+func (c *ClientWithResponses) GetWarehouseWithResponse(ctx context.Context, warehouseId string, params *GetWarehouseParams, reqEditors ...RequestEditorFn) (*GetWarehouseAnswer, error) {
+	rsp, err := c.GetWarehouse(ctx, warehouseId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseGetWarehouseManagementV1WarehousesWarehouseIdGetResponse(rsp)
+	return ParseGetWarehouseAnswer(rsp)
 }
 
-// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse Activate Warehouse
+// ActivateWarehouseWithResponse Activate Warehouse
 //
 // Put a suspended warehouse back in use.
 //
@@ -10502,16 +10502,16 @@ func (c *ClientWithResponses) GetWarehouseManagementV1WarehousesWarehouseIdGetWi
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
-func (c *ClientWithResponses) ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse, error) {
-	rsp, err := c.ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(ctx, warehouseId, params, reqEditors...)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouse` operationId).
+func (c *ClientWithResponses) ActivateWarehouseWithResponse(ctx context.Context, warehouseId string, params *ActivateWarehouseParams, reqEditors ...RequestEditorFn) (*ActivateWarehouseAnswer, error) {
+	rsp, err := c.ActivateWarehouse(ctx, warehouseId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse(rsp)
+	return ParseActivateWarehouseAnswer(rsp)
 }
 
-// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse Deactivate Warehouse
+// DeactivateWarehouseWithResponse Deactivate Warehouse
 //
 // Suspend a warehouse.
 //
@@ -10524,16 +10524,16 @@ func (c *ClientWithResponses) ActivateWarehouseManagementV1WarehousesWarehouseId
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
-func (c *ClientWithResponses) DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse, error) {
-	rsp, err := c.DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost(ctx, warehouseId, params, reqEditors...)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouse` operationId).
+func (c *ClientWithResponses) DeactivateWarehouseWithResponse(ctx context.Context, warehouseId string, params *DeactivateWarehouseParams, reqEditors ...RequestEditorFn) (*DeactivateWarehouseAnswer, error) {
+	rsp, err := c.DeactivateWarehouse(ctx, warehouseId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse(rsp)
+	return ParseDeactivateWarehouseAnswer(rsp)
 }
 
-// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse Set Warehouse Protection
+// SetWarehouseProtectionWithBodyWithResponse Set Warehouse Protection
 //
 // Protect a warehouse from being deleted, or stop protecting it.
 //
@@ -10545,16 +10545,16 @@ func (c *ClientWithResponses) DeactivateWarehouseManagementV1WarehousesWarehouse
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
-func (c *ClientWithResponses) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error) {
-	rsp, err := c.SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody(ctx, warehouseId, params, contentType, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtection` operationId).
+func (c *ClientWithResponses) SetWarehouseProtectionWithBodyWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionAnswer, error) {
+	rsp, err := c.SetWarehouseProtectionWithBody(ctx, warehouseId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse(rsp)
+	return ParseSetWarehouseProtectionAnswer(rsp)
 }
 
-// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse Set Warehouse Protection
+// SetWarehouseProtectionWithResponse Set Warehouse Protection
 //
 // Protect a warehouse from being deleted, or stop protecting it.
 //
@@ -10566,16 +10566,16 @@ func (c *ClientWithResponses) SetWarehouseProtectionManagementV1WarehousesWareho
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
-func (c *ClientWithResponses) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error) {
-	rsp, err := c.SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost(ctx, warehouseId, params, body, reqEditors...)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtection` operationId).
+func (c *ClientWithResponses) SetWarehouseProtectionWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionParams, body SetWarehouseProtectionJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionAnswer, error) {
+	rsp, err := c.SetWarehouseProtection(ctx, warehouseId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse(rsp)
+	return ParseSetWarehouseProtectionAnswer(rsp)
 }
 
-// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse Release Warehouse
+// ReleaseWarehouseWithResponse Release Warehouse
 //
 // Stop managing a warehouse by a declaration.
 //
@@ -10588,24 +10588,24 @@ func (c *ClientWithResponses) SetWarehouseProtectionManagementV1WarehousesWareho
 //
 // Returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
-func (c *ClientWithResponses) ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse, error) {
-	rsp, err := c.ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ctx, warehouseId, params, reqEditors...)
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouse` operationId).
+func (c *ClientWithResponses) ReleaseWarehouseWithResponse(ctx context.Context, warehouseId string, params *ReleaseWarehouseParams, reqEditors ...RequestEditorFn) (*ReleaseWarehouseAnswer, error) {
+	rsp, err := c.ReleaseWarehouse(ctx, warehouseId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse(rsp)
+	return ParseReleaseWarehouseAnswer(rsp)
 }
 
-// ParseNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse parses an HTTP response from a NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse call
-func ParseNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse(rsp *http.Response) (*NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse, error) {
+// ParseListNamespaceDeclaredGrantsAnswer parses an HTTP response from a ListNamespaceDeclaredGrantsWithResponse call
+func ParseListNamespaceDeclaredGrantsAnswer(rsp *http.Response) (*ListNamespaceDeclaredGrantsAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse{
+	response := &ListNamespaceDeclaredGrantsAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -10643,7 +10643,7 @@ func ParseNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetRespons
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse503Headers
+		var headers ListNamespaceDeclaredGrantsAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -10657,15 +10657,15 @@ func ParseNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetRespons
 	return response, nil
 }
 
-// ParseGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse parses an HTTP response from a GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithResponse call
-func ParseGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse(rsp *http.Response) (*GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse, error) {
+// ParseGrantNamespaceAccessAnswer parses an HTTP response from a GrantNamespaceAccessWithResponse call
+func ParseGrantNamespaceAccessAnswer(rsp *http.Response) (*GrantNamespaceAccessAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse{
+	response := &GrantNamespaceAccessAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -10703,7 +10703,7 @@ func ParseGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse(rsp
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse503Headers
+		var headers GrantNamespaceAccessAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -10717,15 +10717,15 @@ func ParseGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse(rsp
 	return response, nil
 }
 
-// ParseRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse parses an HTTP response from a RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithResponse call
-func ParseRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse(rsp *http.Response) (*RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse, error) {
+// ParseRevokeNamespaceAccessAnswer parses an HTTP response from a RevokeNamespaceAccessWithResponse call
+func ParseRevokeNamespaceAccessAnswer(rsp *http.Response) (*RevokeNamespaceAccessAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse{
+	response := &RevokeNamespaceAccessAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -10763,7 +10763,7 @@ func ParseRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse(r
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse503Headers
+		var headers RevokeNamespaceAccessAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -10777,15 +10777,15 @@ func ParseRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse(r
 	return response, nil
 }
 
-// ParseDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse parses an HTTP response from a DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse call
-func ParseDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse(rsp *http.Response) (*DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse, error) {
+// ParseDeleteProjectPolicyAnswer parses an HTTP response from a DeleteProjectPolicyWithResponse call
+func ParseDeleteProjectPolicyAnswer(rsp *http.Response) (*DeleteProjectPolicyAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse{
+	response := &DeleteProjectPolicyAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -10823,7 +10823,7 @@ func ParseDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse(rsp *
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse503Headers
+		var headers DeleteProjectPolicyAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -10837,22 +10837,22 @@ func ParseDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse(rsp *
 	return response, nil
 }
 
-// ParseDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse parses an HTTP response from a DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse call
-func ParseDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse(rsp *http.Response) (*DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse, error) {
+// ParseDescribeProjectPolicyAnswer parses an HTTP response from a DescribeProjectPolicyWithResponse call
+func ParseDescribeProjectPolicyAnswer(rsp *http.Response) (*DescribeProjectPolicyAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse{
+	response := &DescribeProjectPolicyAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody
+		var dest DescribeProjectPolicy200JSONResponseBody
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -10883,7 +10883,7 @@ func ParseDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse(r
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse503Headers
+		var headers DescribeProjectPolicyAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -10897,15 +10897,15 @@ func ParseDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse(r
 	return response, nil
 }
 
-// ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse parses an HTTP response from a SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse call
-func ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse(rsp *http.Response) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error) {
+// ParseSetProjectPolicyAnswer parses an HTTP response from a SetProjectPolicyWithResponse call
+func ParseSetProjectPolicyAnswer(rsp *http.Response) (*SetProjectPolicyAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse{
+	response := &SetProjectPolicyAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -10943,7 +10943,7 @@ func ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse(rsp *http.R
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse503Headers
+		var headers SetProjectPolicyAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -10957,15 +10957,15 @@ func ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse(rsp *http.R
 	return response, nil
 }
 
-// ParseCreateProjectManagementV1ProjectsPostResponse parses an HTTP response from a CreateProjectManagementV1ProjectsPostWithResponse call
-func ParseCreateProjectManagementV1ProjectsPostResponse(rsp *http.Response) (*CreateProjectManagementV1ProjectsPostResponse, error) {
+// ParseCreateProjectAnswer parses an HTTP response from a CreateProjectWithResponse call
+func ParseCreateProjectAnswer(rsp *http.Response) (*CreateProjectAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &CreateProjectManagementV1ProjectsPostResponse{
+	response := &CreateProjectAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11003,7 +11003,7 @@ func ParseCreateProjectManagementV1ProjectsPostResponse(rsp *http.Response) (*Cr
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers CreateProjectManagementV1ProjectsPostResponse503Headers
+		var headers CreateProjectAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11017,15 +11017,15 @@ func ParseCreateProjectManagementV1ProjectsPostResponse(rsp *http.Response) (*Cr
 	return response, nil
 }
 
-// ParseProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse parses an HTTP response from a ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse call
-func ParseProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse(rsp *http.Response) (*ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse, error) {
+// ParseListProjectDeclaredGrantsAnswer parses an HTTP response from a ListProjectDeclaredGrantsWithResponse call
+func ParseListProjectDeclaredGrantsAnswer(rsp *http.Response) (*ListProjectDeclaredGrantsAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse{
+	response := &ListProjectDeclaredGrantsAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11063,7 +11063,7 @@ func ParseProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse(r
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse503Headers
+		var headers ListProjectDeclaredGrantsAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11077,15 +11077,15 @@ func ParseProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse(r
 	return response, nil
 }
 
-// ParseGrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse parses an HTTP response from a GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithResponse call
-func ParseGrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse(rsp *http.Response) (*GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse, error) {
+// ParseGrantProjectAccessAnswer parses an HTTP response from a GrantProjectAccessWithResponse call
+func ParseGrantProjectAccessAnswer(rsp *http.Response) (*GrantProjectAccessAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse{
+	response := &GrantProjectAccessAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11123,7 +11123,7 @@ func ParseGrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse(rsp *h
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers GrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse503Headers
+		var headers GrantProjectAccessAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11137,15 +11137,15 @@ func ParseGrantProjectAccessManagementV1ProjectsIdAccessGrantPostResponse(rsp *h
 	return response, nil
 }
 
-// ParseRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse parses an HTTP response from a RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithResponse call
-func ParseRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse(rsp *http.Response) (*RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse, error) {
+// ParseRevokeProjectAccessAnswer parses an HTTP response from a RevokeProjectAccessWithResponse call
+func ParseRevokeProjectAccessAnswer(rsp *http.Response) (*RevokeProjectAccessAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse{
+	response := &RevokeProjectAccessAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11183,7 +11183,7 @@ func ParseRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse(rsp 
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse503Headers
+		var headers RevokeProjectAccessAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11197,15 +11197,15 @@ func ParseRevokeProjectAccessManagementV1ProjectsIdAccessRevokePostResponse(rsp 
 	return response, nil
 }
 
-// ParseDeleteProjectManagementV1ProjectsProjectIdDeleteResponse parses an HTTP response from a DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse call
-func ParseDeleteProjectManagementV1ProjectsProjectIdDeleteResponse(rsp *http.Response) (*DeleteProjectManagementV1ProjectsProjectIdDeleteResponse, error) {
+// ParseDeleteProjectAnswer parses an HTTP response from a DeleteProjectWithResponse call
+func ParseDeleteProjectAnswer(rsp *http.Response) (*DeleteProjectAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &DeleteProjectManagementV1ProjectsProjectIdDeleteResponse{
+	response := &DeleteProjectAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11243,7 +11243,7 @@ func ParseDeleteProjectManagementV1ProjectsProjectIdDeleteResponse(rsp *http.Res
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers DeleteProjectManagementV1ProjectsProjectIdDeleteResponse503Headers
+		var headers DeleteProjectAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11257,15 +11257,15 @@ func ParseDeleteProjectManagementV1ProjectsProjectIdDeleteResponse(rsp *http.Res
 	return response, nil
 }
 
-// ParseGetProjectManagementV1ProjectsProjectIdGetResponse parses an HTTP response from a GetProjectManagementV1ProjectsProjectIdGetWithResponse call
-func ParseGetProjectManagementV1ProjectsProjectIdGetResponse(rsp *http.Response) (*GetProjectManagementV1ProjectsProjectIdGetResponse, error) {
+// ParseGetProjectAnswer parses an HTTP response from a GetProjectWithResponse call
+func ParseGetProjectAnswer(rsp *http.Response) (*GetProjectAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &GetProjectManagementV1ProjectsProjectIdGetResponse{
+	response := &GetProjectAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11303,7 +11303,7 @@ func ParseGetProjectManagementV1ProjectsProjectIdGetResponse(rsp *http.Response)
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers GetProjectManagementV1ProjectsProjectIdGetResponse503Headers
+		var headers GetProjectAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11317,15 +11317,15 @@ func ParseGetProjectManagementV1ProjectsProjectIdGetResponse(rsp *http.Response)
 	return response, nil
 }
 
-// ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse parses an HTTP response from a RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse call
-func ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse(rsp *http.Response) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error) {
+// ParseRevokeMemberAnswer parses an HTTP response from a RevokeMemberWithResponse call
+func ParseRevokeMemberAnswer(rsp *http.Response) (*RevokeMemberAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse{
+	response := &RevokeMemberAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11363,7 +11363,7 @@ func ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse(rsp *ht
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse503Headers
+		var headers RevokeMemberAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11377,15 +11377,15 @@ func ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse(rsp *ht
 	return response, nil
 }
 
-// ParseListMembersManagementV1ProjectsProjectIdMembersGetResponse parses an HTTP response from a ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse call
-func ParseListMembersManagementV1ProjectsProjectIdMembersGetResponse(rsp *http.Response) (*ListMembersManagementV1ProjectsProjectIdMembersGetResponse, error) {
+// ParseListMembersAnswer parses an HTTP response from a ListMembersWithResponse call
+func ParseListMembersAnswer(rsp *http.Response) (*ListMembersAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &ListMembersManagementV1ProjectsProjectIdMembersGetResponse{
+	response := &ListMembersAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11423,7 +11423,7 @@ func ParseListMembersManagementV1ProjectsProjectIdMembersGetResponse(rsp *http.R
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers ListMembersManagementV1ProjectsProjectIdMembersGetResponse503Headers
+		var headers ListMembersAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11437,15 +11437,15 @@ func ParseListMembersManagementV1ProjectsProjectIdMembersGetResponse(rsp *http.R
 	return response, nil
 }
 
-// ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse parses an HTTP response from a GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse call
-func ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse(rsp *http.Response) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error) {
+// ParseGrantMemberAnswer parses an HTTP response from a GrantMemberWithResponse call
+func ParseGrantMemberAnswer(rsp *http.Response) (*GrantMemberAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &GrantMemberManagementV1ProjectsProjectIdMembersPutResponse{
+	response := &GrantMemberAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11483,7 +11483,7 @@ func ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse(rsp *http.R
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers GrantMemberManagementV1ProjectsProjectIdMembersPutResponse503Headers
+		var headers GrantMemberAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11497,15 +11497,15 @@ func ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse(rsp *http.R
 	return response, nil
 }
 
-// ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse parses an HTTP response from a SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse call
-func ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse(rsp *http.Response) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error) {
+// ParseSetProjectProtectionAnswer parses an HTTP response from a SetProjectProtectionWithResponse call
+func ParseSetProjectProtectionAnswer(rsp *http.Response) (*SetProjectProtectionAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse{
+	response := &SetProjectProtectionAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11543,7 +11543,7 @@ func ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRespons
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse503Headers
+		var headers SetProjectProtectionAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11557,15 +11557,15 @@ func ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRespons
 	return response, nil
 }
 
-// ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse parses an HTTP response from a ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse call
-func ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp *http.Response) (*ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse, error) {
+// ParseReleaseProjectAnswer parses an HTTP response from a ReleaseProjectWithResponse call
+func ParseReleaseProjectAnswer(rsp *http.Response) (*ReleaseProjectAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse{
+	response := &ReleaseProjectAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11603,7 +11603,7 @@ func ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp *ht
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers
+		var headers ReleaseProjectAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11617,15 +11617,15 @@ func ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp *ht
 	return response, nil
 }
 
-// ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse parses an HTTP response from a CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse call
-func ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse(rsp *http.Response) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error) {
+// ParseCreateRoleAnswer parses an HTTP response from a CreateRoleWithResponse call
+func ParseCreateRoleAnswer(rsp *http.Response) (*CreateRoleAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &CreateRoleManagementV1ProjectsProjectIdRolesPostResponse{
+	response := &CreateRoleAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11670,7 +11670,7 @@ func ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse(rsp *http.Res
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers CreateRoleManagementV1ProjectsProjectIdRolesPostResponse503Headers
+		var headers CreateRoleAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11684,15 +11684,15 @@ func ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse(rsp *http.Res
 	return response, nil
 }
 
-// ParseDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse parses an HTTP response from a DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse call
-func ParseDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse(rsp *http.Response) (*DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse, error) {
+// ParseDeleteRoleAnswer parses an HTTP response from a DeleteRoleWithResponse call
+func ParseDeleteRoleAnswer(rsp *http.Response) (*DeleteRoleAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse{
+	response := &DeleteRoleAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11730,7 +11730,7 @@ func ParseDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse(rsp *
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse503Headers
+		var headers DeleteRoleAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11744,15 +11744,15 @@ func ParseDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse(rsp *
 	return response, nil
 }
 
-// ParseGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse parses an HTTP response from a GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse call
-func ParseGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse(rsp *http.Response) (*GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse, error) {
+// ParseGetRoleAnswer parses an HTTP response from a GetRoleWithResponse call
+func ParseGetRoleAnswer(rsp *http.Response) (*GetRoleAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse{
+	response := &GetRoleAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11790,7 +11790,7 @@ func ParseGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse(rsp *http.R
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse503Headers
+		var headers GetRoleAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11804,15 +11804,15 @@ func ParseGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse(rsp *http.R
 	return response, nil
 }
 
-// ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse parses an HTTP response from a UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse call
-func ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse(rsp *http.Response) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error) {
+// ParseUnassignRoleAnswer parses an HTTP response from a UnassignRoleWithResponse call
+func ParseUnassignRoleAnswer(rsp *http.Response) (*UnassignRoleAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse{
+	response := &UnassignRoleAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11850,7 +11850,7 @@ func ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRes
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse503Headers
+		var headers UnassignRoleAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11864,15 +11864,15 @@ func ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRes
 	return response, nil
 }
 
-// ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse parses an HTTP response from a AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse call
-func ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse(rsp *http.Response) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error) {
+// ParseAssignRoleAnswer parses an HTTP response from a AssignRoleWithResponse call
+func ParseAssignRoleAnswer(rsp *http.Response) (*AssignRoleAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse{
+	response := &AssignRoleAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11910,7 +11910,7 @@ func ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse503Headers
+		var headers AssignRoleAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11924,15 +11924,15 @@ func ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse
 	return response, nil
 }
 
-// ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse parses an HTTP response from a ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse call
-func ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse(rsp *http.Response) (*ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse, error) {
+// ParseReleaseRoleAnswer parses an HTTP response from a ReleaseRoleWithResponse call
+func ParseReleaseRoleAnswer(rsp *http.Response) (*ReleaseRoleAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse{
+	response := &ReleaseRoleAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -11970,7 +11970,7 @@ func ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse503Headers
+		var headers ReleaseRoleAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11984,15 +11984,15 @@ func ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse
 	return response, nil
 }
 
-// ParseWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse parses an HTTP response from a WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse call
-func ParseWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse(rsp *http.Response) (*WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse, error) {
+// ParseListWarehouseDeclaredGrantsAnswer parses an HTTP response from a ListWarehouseDeclaredGrantsWithResponse call
+func ParseListWarehouseDeclaredGrantsAnswer(rsp *http.Response) (*ListWarehouseDeclaredGrantsAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse{
+	response := &ListWarehouseDeclaredGrantsAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12030,7 +12030,7 @@ func ParseWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetRespons
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse503Headers
+		var headers ListWarehouseDeclaredGrantsAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12044,15 +12044,15 @@ func ParseWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetRespons
 	return response, nil
 }
 
-// ParseGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse parses an HTTP response from a GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithResponse call
-func ParseGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse(rsp *http.Response) (*GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse, error) {
+// ParseGrantWarehouseAccessAnswer parses an HTTP response from a GrantWarehouseAccessWithResponse call
+func ParseGrantWarehouseAccessAnswer(rsp *http.Response) (*GrantWarehouseAccessAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse{
+	response := &GrantWarehouseAccessAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12090,7 +12090,7 @@ func ParseGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse(rsp
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse503Headers
+		var headers GrantWarehouseAccessAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12104,15 +12104,15 @@ func ParseGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse(rsp
 	return response, nil
 }
 
-// ParseRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse parses an HTTP response from a RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithResponse call
-func ParseRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse(rsp *http.Response) (*RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse, error) {
+// ParseRevokeWarehouseAccessAnswer parses an HTTP response from a RevokeWarehouseAccessWithResponse call
+func ParseRevokeWarehouseAccessAnswer(rsp *http.Response) (*RevokeWarehouseAccessAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse{
+	response := &RevokeWarehouseAccessAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12150,7 +12150,7 @@ func ParseRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse(r
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse503Headers
+		var headers RevokeWarehouseAccessAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12164,15 +12164,15 @@ func ParseRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse(r
 	return response, nil
 }
 
-// ParseGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse parses an HTTP response from a GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse call
-func ParseGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse(rsp *http.Response) (*GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse, error) {
+// ParseGetWarehouseManagedAccessAnswer parses an HTTP response from a GetWarehouseManagedAccessWithResponse call
+func ParseGetWarehouseManagedAccessAnswer(rsp *http.Response) (*GetWarehouseManagedAccessAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse{
+	response := &GetWarehouseManagedAccessAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12210,7 +12210,7 @@ func ParseGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribeP
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse503Headers
+		var headers GetWarehouseManagedAccessAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12224,15 +12224,15 @@ func ParseGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribeP
 	return response, nil
 }
 
-// ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse parses an HTTP response from a SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse call
-func ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse(rsp *http.Response) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error) {
+// ParseSetWarehouseManagedAccessAnswer parses an HTTP response from a SetWarehouseManagedAccessWithResponse call
+func ParseSetWarehouseManagedAccessAnswer(rsp *http.Response) (*SetWarehouseManagedAccessAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse{
+	response := &SetWarehouseManagedAccessAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12270,7 +12270,7 @@ func ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRe
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse503Headers
+		var headers SetWarehouseManagedAccessAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12284,15 +12284,15 @@ func ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRe
 	return response, nil
 }
 
-// ParseCreateWarehouseManagementV1WarehousesPostResponse parses an HTTP response from a CreateWarehouseManagementV1WarehousesPostWithResponse call
-func ParseCreateWarehouseManagementV1WarehousesPostResponse(rsp *http.Response) (*CreateWarehouseManagementV1WarehousesPostResponse, error) {
+// ParseCreateWarehouseAnswer parses an HTTP response from a CreateWarehouseWithResponse call
+func ParseCreateWarehouseAnswer(rsp *http.Response) (*CreateWarehouseAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &CreateWarehouseManagementV1WarehousesPostResponse{
+	response := &CreateWarehouseAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12330,7 +12330,7 @@ func ParseCreateWarehouseManagementV1WarehousesPostResponse(rsp *http.Response) 
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers CreateWarehouseManagementV1WarehousesPostResponse503Headers
+		var headers CreateWarehouseAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12344,15 +12344,15 @@ func ParseCreateWarehouseManagementV1WarehousesPostResponse(rsp *http.Response) 
 	return response, nil
 }
 
-// ParseDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse parses an HTTP response from a DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse call
-func ParseDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse(rsp *http.Response) (*DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse, error) {
+// ParseDeleteWarehouseAnswer parses an HTTP response from a DeleteWarehouseWithResponse call
+func ParseDeleteWarehouseAnswer(rsp *http.Response) (*DeleteWarehouseAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse{
+	response := &DeleteWarehouseAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12390,7 +12390,7 @@ func ParseDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse(rsp *ht
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse503Headers
+		var headers DeleteWarehouseAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12404,15 +12404,15 @@ func ParseDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse(rsp *ht
 	return response, nil
 }
 
-// ParseGetWarehouseManagementV1WarehousesWarehouseIdGetResponse parses an HTTP response from a GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse call
-func ParseGetWarehouseManagementV1WarehousesWarehouseIdGetResponse(rsp *http.Response) (*GetWarehouseManagementV1WarehousesWarehouseIdGetResponse, error) {
+// ParseGetWarehouseAnswer parses an HTTP response from a GetWarehouseWithResponse call
+func ParseGetWarehouseAnswer(rsp *http.Response) (*GetWarehouseAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &GetWarehouseManagementV1WarehousesWarehouseIdGetResponse{
+	response := &GetWarehouseAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12450,7 +12450,7 @@ func ParseGetWarehouseManagementV1WarehousesWarehouseIdGetResponse(rsp *http.Res
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers GetWarehouseManagementV1WarehousesWarehouseIdGetResponse503Headers
+		var headers GetWarehouseAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12464,15 +12464,15 @@ func ParseGetWarehouseManagementV1WarehousesWarehouseIdGetResponse(rsp *http.Res
 	return response, nil
 }
 
-// ParseActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse parses an HTTP response from a ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse call
-func ParseActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse(rsp *http.Response) (*ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse, error) {
+// ParseActivateWarehouseAnswer parses an HTTP response from a ActivateWarehouseWithResponse call
+func ParseActivateWarehouseAnswer(rsp *http.Response) (*ActivateWarehouseAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse{
+	response := &ActivateWarehouseAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12510,7 +12510,7 @@ func ParseActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse503Headers
+		var headers ActivateWarehouseAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12524,15 +12524,15 @@ func ParseActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse
 	return response, nil
 }
 
-// ParseDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse parses an HTTP response from a DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse call
-func ParseDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse(rsp *http.Response) (*DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse, error) {
+// ParseDeactivateWarehouseAnswer parses an HTTP response from a DeactivateWarehouseWithResponse call
+func ParseDeactivateWarehouseAnswer(rsp *http.Response) (*DeactivateWarehouseAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse{
+	response := &DeactivateWarehouseAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12570,7 +12570,7 @@ func ParseDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResp
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse503Headers
+		var headers DeactivateWarehouseAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12584,15 +12584,15 @@ func ParseDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResp
 	return response, nil
 }
 
-// ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse parses an HTTP response from a SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse call
-func ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse(rsp *http.Response) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error) {
+// ParseSetWarehouseProtectionAnswer parses an HTTP response from a SetWarehouseProtectionWithResponse call
+func ParseSetWarehouseProtectionAnswer(rsp *http.Response) (*SetWarehouseProtectionAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse{
+	response := &SetWarehouseProtectionAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12630,7 +12630,7 @@ func ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostR
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse503Headers
+		var headers SetWarehouseProtectionAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -12644,15 +12644,15 @@ func ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostR
 	return response, nil
 }
 
-// ParseReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse parses an HTTP response from a ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse call
-func ParseReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse(rsp *http.Response) (*ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse, error) {
+// ParseReleaseWarehouseAnswer parses an HTTP response from a ReleaseWarehouseWithResponse call
+func ParseReleaseWarehouseAnswer(rsp *http.Response) (*ReleaseWarehouseAnswer, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse{
+	response := &ReleaseWarehouseAnswer{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -12690,7 +12690,7 @@ func ParseReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse(r
 
 	switch {
 	case rsp.StatusCode == 503:
-		var headers ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse503Headers
+		var headers ReleaseWarehouseAnswer503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

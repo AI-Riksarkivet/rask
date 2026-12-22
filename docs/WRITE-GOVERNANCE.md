@@ -47,7 +47,7 @@ notifier, a client the lakehouse does not run, targets a person from the catalog
   transaction properties, and a stock commit carries those properties in its staged manifest, which `version/create`
   judges. `update`, `add_columns` and `register` cannot carry a run and are refused there, and so is a rename into such a
   namespace from one that does not declare it. Every named input, under the rule or not, must be a table the committer
-  may read.
+  may read. [Use rask from Python](getting-started/python.md) shows both ways from the stock clients.
 - **The platform's keys and the table's key are reserved.** The `lineage.*` / `rask.*` schema-metadata keys cannot be
   set or removed by a writer, and the table's primary key cannot be dropped, renamed or retyped
   (`catalog/core/provenance_guard.py`). Every column is the writer's: no table carries a workload-shaped schema.

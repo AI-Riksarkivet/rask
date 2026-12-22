@@ -118,7 +118,7 @@ def _history_token(page_token: str | None) -> int | None:
 
 
 @management_router.get("/{id}/history", response_model_exclude_none=True)
-async def table_history(
+async def get_table_history(
     *,
     id: str,
     table: DoorTableDep,

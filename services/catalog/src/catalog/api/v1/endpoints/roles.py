@@ -556,7 +556,7 @@ async def remove_role_owner(
 
 
 @management_router.put("/{project_id}/roles/{role_id}/description")
-async def describe_role(
+async def set_role_description(
     *,
     project_id: ProjectId,
     role_id: uuid.UUID,

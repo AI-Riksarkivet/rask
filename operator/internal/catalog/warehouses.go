@@ -24,8 +24,8 @@ type Warehouse struct {
 // answers the operator 403 in that case, and the same 403 where the operator lacks its role, which Client.Authorized
 // tells apart.
 func (c *Client) ReadWarehouse(ctx context.Context, id string) (*doors.WarehouseResponse, error) {
-	read, err := c.api.GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse(ctx, id,
-		&doors.GetWarehouseManagementV1WarehousesWarehouseIdGetParams{})
+	read, err := c.api.GetWarehouseWithResponse(ctx, id,
+		&doors.GetWarehouseParams{})
 	if err != nil {
 		return nil, fmt.Errorf("reading warehouse %q: %w", id, err)
 	}
@@ -48,8 +48,8 @@ func (c *Client) ReadWarehouse(ctx context.Context, id string) (*doors.Warehouse
 func (c *Client) CreateWarehouse(ctx context.Context, wanted Warehouse) error {
 	managed := doors.CreateWarehouseRequestManagedByGit
 
-	created, err := c.api.CreateWarehouseManagementV1WarehousesPostWithResponse(ctx,
-		&doors.CreateWarehouseManagementV1WarehousesPostParams{},
+	created, err := c.api.CreateWarehouseWithResponse(ctx,
+		&doors.CreateWarehouseParams{},
 		doors.CreateWarehouseRequest{
 			Id:            wanted.ID,
 			Project:       wanted.Project,
@@ -70,8 +70,8 @@ func (c *Client) CreateWarehouse(ctx context.Context, wanted Warehouse) error {
 // SetWarehouseActive activates or deactivates warehouse id.
 func (c *Client) SetWarehouseActive(ctx context.Context, id string, active bool) error {
 	if active {
-		activated, err := c.api.ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse(ctx, id,
-			&doors.ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams{})
+		activated, err := c.api.ActivateWarehouseWithResponse(ctx, id,
+			&doors.ActivateWarehouseParams{})
 		if err != nil {
 			return fmt.Errorf("activating warehouse %q: %w", id, err)
 		}
@@ -80,8 +80,8 @@ func (c *Client) SetWarehouseActive(ctx context.Context, id string, active bool)
 			activated.ApplicationproblemJSON503, activated.ApplicationproblemJSONDefault)
 	}
 
-	deactivated, err := c.api.DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse(ctx, id,
-		&doors.DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams{})
+	deactivated, err := c.api.DeactivateWarehouseWithResponse(ctx, id,
+		&doors.DeactivateWarehouseParams{})
 	if err != nil {
 		return fmt.Errorf("deactivating warehouse %q: %w", id, err)
 	}
@@ -92,8 +92,8 @@ func (c *Client) SetWarehouseActive(ctx context.Context, id string, active bool)
 
 // SetWarehouseProtection sets or clears warehouse id's deletion protection.
 func (c *Client) SetWarehouseProtection(ctx context.Context, id string, protected bool) error {
-	set, err := c.api.SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse(ctx, id,
-		&doors.SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams{},
+	set, err := c.api.SetWarehouseProtectionWithResponse(ctx, id,
+		&doors.SetWarehouseProtectionParams{},
 		doors.SetProtectionRequest{Protected: protected})
 	if err != nil {
 		return fmt.Errorf("setting the protection of warehouse %q: %w", id, err)
@@ -105,8 +105,8 @@ func (c *Client) SetWarehouseProtection(ctx context.Context, id string, protecte
 
 // ManagedAccess says whether managed access is on for warehouse id.
 func (c *Client) ManagedAccess(ctx context.Context, id string) (bool, error) {
-	read, err := c.api.GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse(ctx, id,
-		&doors.GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams{})
+	read, err := c.api.GetWarehouseManagedAccessWithResponse(ctx, id,
+		&doors.GetWarehouseManagedAccessParams{})
 	if err != nil {
 		return false, fmt.Errorf("reading the managed access of warehouse %q: %w", id, err)
 	}
@@ -121,8 +121,8 @@ func (c *Client) ManagedAccess(ctx context.Context, id string) (bool, error) {
 
 // SetManagedAccess switches managed access on or off for warehouse id.
 func (c *Client) SetManagedAccess(ctx context.Context, id string, enabled bool) error {
-	set, err := c.api.SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse(ctx, id,
-		&doors.SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams{},
+	set, err := c.api.SetWarehouseManagedAccessWithResponse(ctx, id,
+		&doors.SetWarehouseManagedAccessParams{},
 		doors.ManagedAccessRequest{Enabled: enabled})
 	if err != nil {
 		return fmt.Errorf("setting the managed access of warehouse %q: %w", id, err)
@@ -134,8 +134,8 @@ func (c *Client) SetManagedAccess(ctx context.Context, id string, enabled bool) 
 
 // ReleaseWarehouse hands warehouse id back to its doors, clearing git's mark; its tables, bucket and grants stay.
 func (c *Client) ReleaseWarehouse(ctx context.Context, id string) error {
-	released, err := c.api.ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse(ctx, id,
-		&doors.ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams{})
+	released, err := c.api.ReleaseWarehouseWithResponse(ctx, id,
+		&doors.ReleaseWarehouseParams{})
 	if err != nil {
 		return fmt.Errorf("releasing warehouse %q: %w", id, err)
 	}
@@ -147,8 +147,8 @@ func (c *Client) ReleaseWarehouse(ctx context.Context, id string) error {
 // DeleteWarehouse deletes warehouse id with no cascade, no force and no purge of its bucket, so a protected or
 // non-empty warehouse is refused and stays, and its bucket is kept.
 func (c *Client) DeleteWarehouse(ctx context.Context, id string) error {
-	deleted, err := c.api.DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse(ctx, id,
-		&doors.DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams{})
+	deleted, err := c.api.DeleteWarehouseWithResponse(ctx, id,
+		&doors.DeleteWarehouseParams{})
 	if err != nil {
 		return fmt.Errorf("deleting warehouse %q: %w", id, err)
 	}

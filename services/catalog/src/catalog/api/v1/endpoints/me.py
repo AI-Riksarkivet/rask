@@ -87,6 +87,9 @@ async def get_me(context: AuthzContextDep, database: DatabaseDep) -> MeResponse:
     time, the call still succeeds: `unanswered` names the lookup, and its field reads as false or empty. With authorization
     switched off, `estate_admin` and `can_create_project` are true and `projects` is empty.
 
+    `catalog_version` is the version of the catalog that answers, null when it was built without one. While `read_only` is
+    true, every request that writes is refused with 503.
+
     The call also records the caller's name and email from the token, so that others can find them with
     `POST /management/v1/principals/search`.
     """
@@ -97,7 +100,16 @@ async def get_me(context: AuthzContextDep, database: DatabaseDep) -> MeResponse:
     name, email = _claim(context.token, "name"), _claim(context.token, "email")
     if (client := decisions.wired(context.settings, context.client)) is None:
         # With authorization off no endpoint refuses anybody, so the caller can do everything.
-        return MeResponse(sub=context.token.subject, name=name, email=email, estate_admin=True, can_create_project=True, projects=[])
+        return MeResponse(
+            sub=context.token.subject,
+            name=name,
+            email=email,
+            estate_admin=True,
+            can_create_project=True,
+            projects=[],
+            catalog_version=context.settings.image_version or None,
+            read_only=context.settings.maintenance_read_only,
+        )
     # The admin list before the member list, so that running out of time costs the weaker one.
     deadline = asyncio.get_running_loop().time() + _LOOKUP_BUDGET_SECONDS
     estate_admin = await _estate_standing(client, context.settings, context.token.subject, relation="can_administer_estate", deadline=deadline)
@@ -121,5 +133,7 @@ async def get_me(context: AuthzContextDep, database: DatabaseDep) -> MeResponse:
         estate_admin=bool(estate_admin),
         can_create_project=bool(can_create_project),
         projects=projects,
+        catalog_version=context.settings.image_version or None,
+        read_only=context.settings.maintenance_read_only,
         unanswered=[lookup for lookup, answer in looked_up.items() if answer is None],
     )

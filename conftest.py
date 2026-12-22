@@ -4,6 +4,7 @@ What has to be set before a test module is imported is set at this module's own 
 before it collects, and runs the first fixture only after every test module is imported.
 """
 
+import logging
 import os
 import pathlib
 from collections.abc import Callable, Iterator, Mapping
@@ -112,6 +113,26 @@ def _lance_reads_commit_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     on whether an earlier test had built an app.
     """
     monkeypatch.setenv("LANCE_AUTO_MIGRATION", "false")
+
+
+@pytest.fixture(autouse=True)
+def off_schema_audit_records() -> Iterator[list[str]]:
+    """Fail the test that made an audit record its action's schema does not hold, which a service only logs.
+
+    A test that makes one on purpose asserts what the list holds and empties it.
+    """
+    found: list[str] = []
+
+    class _Collector(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            found.append(f"{vars(record)['audit_action']}: {vars(record)['mismatch']}")
+
+    operational = logging.getLogger("lakehouse.governed.audit")
+    collector = _Collector(logging.ERROR)
+    operational.addHandler(collector)
+    yield found
+    operational.removeHandler(collector)
+    assert found == [], "audit records outside their action's model in lakehouse.governed.audit_records"
 
 
 @pytest.fixture

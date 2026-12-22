@@ -213,6 +213,9 @@ have the store drop the token (`tests/secret_store_double.py`; `references/fixtu
 route's `call_count` while its router answers: stopping a respx router rolls back the calls of every route it held when
 it started.
 
+It fails a test during which an audit record did not fit its action's model (`off_schema_audit_records`, autouse; a test
+that emits one on purpose takes the fixture, asserts on it and clears it).
+
 It also guards the process-global state a test can leave behind. It makes bare
 `@respx.mock` strict (`assert_all_called`; a test whose unused routes are the point takes the
 `respx_allows_unused_routes` fixture), and around every test, as autouse fixtures, it writes the projected

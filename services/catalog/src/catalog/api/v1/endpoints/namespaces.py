@@ -837,7 +837,7 @@ async def _end_what_a_destroying_drop_removed(plan: _DropPlan, removed: list[obj
 
 
 @management_router.get("/{id}/tasks", response_model_exclude_none=True)
-async def namespace_tasks(
+async def list_namespace_tasks(
     id: str,
     resolver: ResolverDep,
     uuid: TrashedUuidQuery = None,  # noqa: ARG001

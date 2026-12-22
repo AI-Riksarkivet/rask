@@ -16,7 +16,7 @@ all of it: the toolchain, the clone, and the k3s estate installed from empty.
 ```bash
 make install        # = bun --cwd=frontend install + uv sync --all-packages + git hooks + make k3s-deps + make claude-bootstrap
 make test           # offline suites
-make check          # fmt + lint + import contracts + typecheck + knip + fga-test + go-fmt + operator-check + chart-docs-check + openlineage-models-check
+make check          # fmt + lint + import contracts + typecheck + knip + fga-test + go-fmt + operator-check + chart-docs-check + openlineage-models-check + audit-schema-check
 ```
 
 !!! warning "Shared virtualenv"

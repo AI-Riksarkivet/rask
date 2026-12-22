@@ -9,8 +9,8 @@ import (
 
 // ReadPolicy is the settings of project id's own maintenance policy, or nil where it has none.
 func (c *Client) ReadPolicy(ctx context.Context, id string) (*doors.PolicyRequest, error) {
-	read, err := c.api.DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse(ctx, id,
-		&doors.DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams{})
+	read, err := c.api.DescribeProjectPolicyWithResponse(ctx, id,
+		&doors.DescribeProjectPolicyParams{})
 	if err != nil {
 		return nil, fmt.Errorf("reading the maintenance policy of project %q: %w", id, err)
 	}
@@ -44,8 +44,8 @@ func (c *Client) ReadPolicy(ctx context.Context, id string) (*doors.PolicyReques
 // SetPolicy sets project id's maintenance policy. The door keeps a field the request leaves out, so wanted names every
 // one; a nil number is sent as null, which clears it.
 func (c *Client) SetPolicy(ctx context.Context, id string, wanted doors.PolicyRequest) error {
-	set, err := c.api.SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse(ctx, id,
-		&doors.SetProjectPolicyManagementV1ProjectIdPolicySetPostParams{}, wanted)
+	set, err := c.api.SetProjectPolicyWithResponse(ctx, id,
+		&doors.SetProjectPolicyParams{}, wanted)
 	if err != nil {
 		return fmt.Errorf("setting the maintenance policy of project %q: %w", id, err)
 	}
@@ -56,8 +56,8 @@ func (c *Client) SetPolicy(ctx context.Context, id string, wanted doors.PolicyRe
 
 // DeletePolicy removes project id's maintenance policy.
 func (c *Client) DeletePolicy(ctx context.Context, id string) error {
-	deleted, err := c.api.DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse(ctx, id,
-		&doors.DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams{})
+	deleted, err := c.api.DeleteProjectPolicyWithResponse(ctx, id,
+		&doors.DeleteProjectPolicyParams{})
 	if err != nil {
 		return fmt.Errorf("removing the maintenance policy of project %q: %w", id, err)
 	}

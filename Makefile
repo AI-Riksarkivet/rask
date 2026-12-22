@@ -1,4 +1,4 @@
-.PHONY: openlineage-models openlineage-models-check k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-import k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k3s-purge k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous backup-restore governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
+.PHONY: audit-schema audit-schema-check openlineage-models openlineage-models-check k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-import k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k3s-purge k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous backup-restore governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
 
 help:
 	@echo "Targets:"
@@ -143,6 +143,15 @@ openlineage-models-check: openlineage-models
 	  || { echo "!! OpenLineage model drift: a schema or the generator changed without regenerating the models. Commit the diff above."; exit 1; }
 	@echo "OpenLineage models match the committed schemas"
 
+# ---- the audit record's schema (docs/audit-records.schema.json) -------------------------------------------------------
+audit-schema: ## Regenerate docs/audit-records.schema.json from the audit record's models
+	uv run --no-sync scripts/gen_audit_schema.py
+
+audit-schema-check: audit-schema ## Fail when docs/audit-records.schema.json is not what the models generate
+	@git diff HEAD --exit-code -- docs/audit-records.schema.json \
+	  || { echo "!! Audit schema drift: a record's model changed without regenerating the document. Commit the diff above."; exit 1; }
+	@echo "The audit record's schema matches its models"
+
 # ---- the console image -----------------------------------------------------
 CONSOLE_TAG ?= dev
 
@@ -172,7 +181,7 @@ knip:
 coverage: $(OPENFGA_BIN) $(POSTGRES_STAMP) $(OPENBAO_BIN) ## The offline suite with a coverage report over every source file, whichever tests ran
 	uv run pytest -m "not e2e" --cov --cov-report=term-missing:skip-covered
 
-check: fmt lint lint-imports typecheck knip fga-test go-fmt operator-check chart-docs-check openlineage-models-check
+check: fmt lint lint-imports typecheck knip fga-test go-fmt operator-check chart-docs-check openlineage-models-check audit-schema-check
 
 chart-docs: ## Regenerate chart/README.md and chart/values.schema.json from values.yaml (helm-docs, helm-schema)
 	@bash scripts/chart_docs.sh

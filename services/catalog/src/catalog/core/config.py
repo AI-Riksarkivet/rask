@@ -327,6 +327,8 @@ class Settings(
     #: The path prefix the gateway publishes the catalog under, which the catalog removes itself. The gateway must forward it
     #: unchanged: one that rewrites paths decodes them first (Traefik 3.7.8), and a name with `%2F` would arrive as two.
     public_path_prefix: str = Field(default="", pattern=r"^(/[^/]+)*$", alias="LANCE_PUBLIC_PATH_PREFIX")
+    #: The version the image was built as, which the image sets itself. Empty in one built without a version.
+    image_version: str = Field(default="", alias="RASK_IMAGE_VERSION")
     #: Whether `/docs` and the OpenAPI schema are served. They need no authentication.
     docs_enabled: bool = Field(default=False, alias="LANCE_REST_DOCS")
     #: The places outside the catalog's storage that blob columns may point to, each a base URI with the warehouses that may

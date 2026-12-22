@@ -1,0 +1,3301 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rask audit record, format 2.2",
+  "description": "One record of the `lance.audit` log scope, by its `audit.*` attributes. `audit.action` says which definition it follows.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Authn"
+    },
+    {
+      "$ref": "#/$defs/Authz"
+    },
+    {
+      "$ref": "#/$defs/AuthzDecision"
+    },
+    {
+      "$ref": "#/$defs/AuthzListing"
+    },
+    {
+      "$ref": "#/$defs/ReadData"
+    },
+    {
+      "$ref": "#/$defs/VendCredentials"
+    },
+    {
+      "$ref": "#/$defs/CommitVersion"
+    },
+    {
+      "$ref": "#/$defs/CommitVersionAnnounced"
+    },
+    {
+      "$ref": "#/$defs/WriteJudge"
+    },
+    {
+      "$ref": "#/$defs/EventStreamOpened"
+    },
+    {
+      "$ref": "#/$defs/ListProjects"
+    },
+    {
+      "$ref": "#/$defs/AccessGrant"
+    },
+    {
+      "$ref": "#/$defs/AccessRevoke"
+    },
+    {
+      "$ref": "#/$defs/AccessReview"
+    },
+    {
+      "$ref": "#/$defs/AccessSimulate"
+    },
+    {
+      "$ref": "#/$defs/AccessSimulateHypothetical"
+    },
+    {
+      "$ref": "#/$defs/AccessGraph"
+    },
+    {
+      "$ref": "#/$defs/AccessTuplesRead"
+    },
+    {
+      "$ref": "#/$defs/AccessTupleWrite"
+    },
+    {
+      "$ref": "#/$defs/AccessTupleDelete"
+    },
+    {
+      "$ref": "#/$defs/AccessListObjects"
+    },
+    {
+      "$ref": "#/$defs/AccessListUsers"
+    },
+    {
+      "$ref": "#/$defs/AccessExpand"
+    },
+    {
+      "$ref": "#/$defs/ManagedAccessSet"
+    },
+    {
+      "$ref": "#/$defs/ProjectCreate"
+    },
+    {
+      "$ref": "#/$defs/ProjectMemberGrant"
+    },
+    {
+      "$ref": "#/$defs/ProjectMemberRevoke"
+    },
+    {
+      "$ref": "#/$defs/PrincipalDelete"
+    },
+    {
+      "$ref": "#/$defs/PrincipalSearch"
+    },
+    {
+      "$ref": "#/$defs/PrincipalNames"
+    },
+    {
+      "$ref": "#/$defs/RoleCreate"
+    },
+    {
+      "$ref": "#/$defs/RoleUpdate"
+    },
+    {
+      "$ref": "#/$defs/RoleDelete"
+    },
+    {
+      "$ref": "#/$defs/RoleAssign"
+    },
+    {
+      "$ref": "#/$defs/RoleUnassign"
+    },
+    {
+      "$ref": "#/$defs/RoleOwnerAdd"
+    },
+    {
+      "$ref": "#/$defs/RoleOwnerRemove"
+    },
+    {
+      "$ref": "#/$defs/ErasureObligationRecorded"
+    },
+    {
+      "$ref": "#/$defs/ErasureRefObliged"
+    },
+    {
+      "$ref": "#/$defs/ErasureHiddenBranchPurged"
+    },
+    {
+      "$ref": "#/$defs/DeregisterHiddenBranchPurged"
+    },
+    {
+      "$ref": "#/$defs/ErasureObligationVerified"
+    },
+    {
+      "$ref": "#/$defs/ExpireVersions"
+    },
+    {
+      "$ref": "#/$defs/CloneEndingFinish"
+    },
+    {
+      "$ref": "#/$defs/TrashRelease"
+    },
+    {
+      "$ref": "#/$defs/TrashEnd"
+    },
+    {
+      "$ref": "#/$defs/EventsOwedRetry"
+    },
+    {
+      "$ref": "#/$defs/EventsOwedEnd"
+    },
+    {
+      "$ref": "#/$defs/IdempotentReplay"
+    }
+  ],
+  "$defs": {
+    "AccessExpand": {
+      "additionalProperties": false,
+      "description": "How a relation on an object is reached was read.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_expand",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.depth": {
+          "description": "How many steps were followed.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "AccessExpand",
+      "type": "object"
+    },
+    "AccessGrant": {
+      "additionalProperties": false,
+      "description": "A role or permission was granted on an object.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_grant",
+          "type": "string"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.changed": {
+          "$ref": "#/$defs/Changed"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.grantee",
+        "audit.relation"
+      ],
+      "title": "AccessGrant",
+      "type": "object"
+    },
+    "AccessGraph": {
+      "additionalProperties": false,
+      "description": "The grants that lead to an object were read as a graph.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_graph",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "AccessGraph",
+      "type": "object"
+    },
+    "AccessListObjects": {
+      "additionalProperties": false,
+      "description": "The objects a principal holds a relation on were listed.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_list_objects",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.delivered": {
+          "$ref": "#/$defs/Delivered"
+        },
+        "audit.truncated": {
+          "$ref": "#/$defs/Truncated"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "AccessListObjects",
+      "type": "object"
+    },
+    "AccessListUsers": {
+      "additionalProperties": false,
+      "description": "The principals that hold a relation on an object were listed.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_list_users",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.delivered": {
+          "$ref": "#/$defs/Delivered"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "AccessListUsers",
+      "type": "object"
+    },
+    "AccessReview": {
+      "additionalProperties": false,
+      "description": "Who holds what on an object, or beneath it, was read.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_review",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.delivered": {
+          "$ref": "#/$defs/Delivered"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "AccessReview",
+      "type": "object"
+    },
+    "AccessRevoke": {
+      "additionalProperties": false,
+      "description": "A role or permission on an object was taken back.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_revoke",
+          "type": "string"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.changed": {
+          "$ref": "#/$defs/Changed"
+        },
+        "audit.removed": {
+          "description": "How many grants went, where every one on the object did.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.grantee",
+        "audit.relation"
+      ],
+      "title": "AccessRevoke",
+      "type": "object"
+    },
+    "AccessSimulate": {
+      "additionalProperties": false,
+      "description": "Whether a principal holds a relation on an object was asked.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_simulate",
+          "type": "string"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.allowed": {
+          "description": "The answer.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.grantee",
+        "audit.relation"
+      ],
+      "title": "AccessSimulate",
+      "type": "object"
+    },
+    "AccessSimulateHypothetical": {
+      "additionalProperties": false,
+      "description": "Whether a principal would hold a relation with more grants than there are was asked.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_simulate_hypothetical",
+          "type": "string"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.allowed": {
+          "description": "The answer.",
+          "type": "boolean"
+        },
+        "audit.hypotheticals": {
+          "description": "How many grants were supposed.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.grantee",
+        "audit.relation"
+      ],
+      "title": "AccessSimulateHypothetical",
+      "type": "object"
+    },
+    "AccessTupleDelete": {
+      "additionalProperties": false,
+      "description": "An authorization tuple was deleted.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_tuple_delete",
+          "type": "string"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.origin": {
+          "description": "What deleted it.",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.changed": {
+          "$ref": "#/$defs/Changed"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.grantee",
+        "audit.relation"
+      ],
+      "title": "AccessTupleDelete",
+      "type": "object"
+    },
+    "AccessTupleWrite": {
+      "additionalProperties": false,
+      "description": "An authorization tuple was written.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_tuple_write",
+          "type": "string"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.origin": {
+          "description": "What wrote it.",
+          "type": "string"
+        },
+        "audit.changed": {
+          "$ref": "#/$defs/Changed"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.grantee",
+        "audit.relation"
+      ],
+      "title": "AccessTupleWrite",
+      "type": "object"
+    },
+    "AccessTuplesRead": {
+      "additionalProperties": false,
+      "description": "Stored authorization tuples were read.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "access_tuples_read",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.delivered": {
+          "$ref": "#/$defs/Delivered"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "AccessTuplesRead",
+      "type": "object"
+    },
+    "AuditFormat": {
+      "const": "2.2",
+      "type": "string"
+    },
+    "AuditOutcome": {
+      "description": "An authorization verdict, or how an action ended.",
+      "enum": [
+        "allow",
+        "deny",
+        "success",
+        "failure"
+      ],
+      "title": "AuditOutcome",
+      "type": "string"
+    },
+    "Authn": {
+      "additionalProperties": false,
+      "description": "A request was authenticated, or refused for its token.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "authn",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "Authn",
+      "type": "object"
+    },
+    "Authz": {
+      "additionalProperties": false,
+      "description": "One relation was decided on one object.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "authz",
+          "type": "string"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "audit.namespace": {
+          "$ref": "#/$defs/NamespaceName"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.granted_relation": {
+          "description": "The relation a refused grant to oneself asked for.",
+          "type": "string"
+        },
+        "audit.decided_on": {
+          "description": "The object the relation was asked on, where that is not the resource.",
+          "type": "string"
+        },
+        "audit.on": {
+          "description": "The project the request is about, where the resource is the estate root.",
+          "type": "string"
+        },
+        "audit.suffix": {
+          "description": "The path's action, where no relation is declared for the route.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "Authz",
+      "type": "object"
+    },
+    "AuthzDecision": {
+      "additionalProperties": false,
+      "description": "A service asked what a principal may do, or who holds a role or a project.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "authz_decision",
+          "type": "string"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.objects": {
+          "description": "The objects asked about, comma-separated.",
+          "type": "string"
+        },
+        "audit.tables": {
+          "description": "The table names asked about, comma-separated.",
+          "type": "string"
+        },
+        "audit.allowed": {
+          "description": "The objects and table names answered as allowed, comma-separated.",
+          "type": "string"
+        },
+        "audit.outside_scope": {
+          "description": "The objects the asker may not be answered about, comma-separated.",
+          "type": "string"
+        },
+        "audit.users": {
+          "description": "The principals answered, comma-separated.",
+          "type": "string"
+        },
+        "audit.delivered": {
+          "$ref": "#/$defs/Delivered"
+        },
+        "audit.truncated": {
+          "$ref": "#/$defs/Truncated"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.relation"
+      ],
+      "title": "AuthzDecision",
+      "type": "object"
+    },
+    "AuthzListing": {
+      "additionalProperties": false,
+      "description": "One page of a listing was judged object by object.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "authz_listing",
+          "type": "string"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.judged": {
+          "description": "How many objects were judged for the page.",
+          "type": "integer"
+        },
+        "audit.served": {
+          "description": "How many of them the page holds.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.relation"
+      ],
+      "title": "AuthzListing",
+      "type": "object"
+    },
+    "Branch": {
+      "description": "The branch; absent for main.",
+      "type": "string"
+    },
+    "Changed": {
+      "const": "nothing",
+      "description": "Present when the grant already was as asked.",
+      "type": "string"
+    },
+    "CloneEndingFinish": {
+      "additionalProperties": false,
+      "description": "What a removed clone still held on its source tables was released.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "clone_ending_finish",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "audit.ending": {
+          "description": "The id of the ending.",
+          "type": "string"
+        },
+        "audit.sources_released": {
+          "description": "The tables a tag was released on, comma-separated.",
+          "type": "string"
+        },
+        "audit.kept": {
+          "description": "Whether nothing was released, because the clone still stands.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "CloneEndingFinish",
+      "type": "object"
+    },
+    "CommitVersion": {
+      "additionalProperties": false,
+      "description": "A table version that a client staged was committed.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "commit_version",
+          "type": "string"
+        },
+        "audit.table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "audit.version": {
+          "description": "The version committed.",
+          "type": "integer"
+        },
+        "audit.operation": {
+          "description": "The Lance operation of its transaction.",
+          "type": "string"
+        },
+        "audit.branch": {
+          "$ref": "#/$defs/Branch"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.table",
+        "audit.version",
+        "audit.operation"
+      ],
+      "title": "CommitVersion",
+      "type": "object"
+    },
+    "CommitVersionAnnounced": {
+      "additionalProperties": false,
+      "description": "A commit whose announcement was lost was announced.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "commit_version_announced",
+          "type": "string"
+        },
+        "audit.table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "audit.version": {
+          "description": "The version announced.",
+          "type": "integer"
+        },
+        "audit.operation": {
+          "description": "The Lance operation of its transaction.",
+          "type": "string"
+        },
+        "audit.branch": {
+          "$ref": "#/$defs/Branch"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.table",
+        "audit.version",
+        "audit.operation"
+      ],
+      "title": "CommitVersionAnnounced",
+      "type": "object"
+    },
+    "Delivered": {
+      "description": "How many entries were answered.",
+      "type": "integer"
+    },
+    "DeregisterHiddenBranchPurged": {
+      "additionalProperties": false,
+      "description": "A deleted branch that could still be restored was ended with its table's registration.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "deregister_hidden_branch_purged",
+          "type": "string"
+        },
+        "audit.branch": {
+          "$ref": "#/$defs/Branch"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.branch"
+      ],
+      "title": "DeregisterHiddenBranchPurged",
+      "type": "object"
+    },
+    "ErasureHiddenBranchPurged": {
+      "additionalProperties": false,
+      "description": "A deleted branch that could still be restored was ended for an erasure.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "erasure_hidden_branch_purged",
+          "type": "string"
+        },
+        "audit.branch": {
+          "$ref": "#/$defs/Branch"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.branch"
+      ],
+      "title": "ErasureHiddenBranchPurged",
+      "type": "object"
+    },
+    "ErasureObligationRecorded": {
+      "additionalProperties": false,
+      "description": "An obligation to erase rows of a table was recorded.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "erasure_obligation_recorded",
+          "type": "string"
+        },
+        "audit.obligation": {
+          "$ref": "#/$defs/Obligation"
+        },
+        "audit.deadline": {
+          "description": "When the erasure is due.",
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.obligation",
+        "audit.deadline"
+      ],
+      "title": "ErasureObligationRecorded",
+      "type": "object"
+    },
+    "ErasureObligationVerified": {
+      "additionalProperties": false,
+      "description": "What an erasure obligation still leaves was checked.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "erasure_obligation_verified",
+          "type": "string"
+        },
+        "audit.obligation": {
+          "$ref": "#/$defs/Obligation"
+        },
+        "audit.state": {
+          "description": "The obligation's state after the check.",
+          "type": "string"
+        },
+        "audit.open_surfaces": {
+          "description": "Where the rows can still be read, comma-separated.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.obligation",
+        "audit.state",
+        "audit.open_surfaces"
+      ],
+      "title": "ErasureObligationVerified",
+      "type": "object"
+    },
+    "ErasureRefObliged": {
+      "additionalProperties": false,
+      "description": "An erasure obligation covers one branch of the table.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "erasure_ref_obliged",
+          "type": "string"
+        },
+        "audit.obligation": {
+          "$ref": "#/$defs/Obligation"
+        },
+        "audit.ref": {
+          "description": "The branch, `main` for the table's own history.",
+          "type": "string"
+        },
+        "audit.version": {
+          "description": "The branch's newest version when the obligation was recorded.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.obligation",
+        "audit.ref",
+        "audit.version"
+      ],
+      "title": "ErasureRefObliged",
+      "type": "object"
+    },
+    "EventStreamOpened": {
+      "additionalProperties": false,
+      "description": "Events were read from the control feed or the commit feed.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "event_stream_opened",
+          "type": "string"
+        },
+        "audit.delivered": {
+          "$ref": "#/$defs/Delivered"
+        },
+        "audit.reset": {
+          "description": "Whether the reader's cursor was too old, so that it may have missed events.",
+          "type": "boolean"
+        },
+        "audit.door": {
+          "description": "The feed; absent for the control feed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.delivered",
+        "audit.reset"
+      ],
+      "title": "EventStreamOpened",
+      "type": "object"
+    },
+    "EventsOwedEnd": {
+      "additionalProperties": false,
+      "description": "An event the bus had refused was given up.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "events_owed_end",
+          "type": "string"
+        },
+        "audit.topic": {
+          "description": "The topic it was for.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.topic"
+      ],
+      "title": "EventsOwedEnd",
+      "type": "object"
+    },
+    "EventsOwedRetry": {
+      "additionalProperties": false,
+      "description": "An event the bus had refused was queued to be sent again.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "events_owed_retry",
+          "type": "string"
+        },
+        "audit.topic": {
+          "description": "The topic it goes to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.topic"
+      ],
+      "title": "EventsOwedRetry",
+      "type": "object"
+    },
+    "ExpireVersions": {
+      "additionalProperties": false,
+      "description": "Maintenance deleted old versions of a table, or files no version names.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "expire_versions",
+          "type": "string"
+        },
+        "audit.dataset": {
+          "description": "The URI of the table's data.",
+          "type": "string"
+        },
+        "audit.table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "audit.old_versions_removed": {
+          "description": "How many versions went.",
+          "type": "integer"
+        },
+        "audit.bytes_removed": {
+          "description": "How many bytes went from the table's own location.",
+          "type": "integer"
+        },
+        "audit.base_files_removed": {
+          "description": "How many files went from the table's other data directories.",
+          "type": "integer"
+        },
+        "audit.base_bytes_removed": {
+          "description": "How many bytes went from them.",
+          "type": "integer"
+        },
+        "audit.duration_seconds": {
+          "description": "How long the maintenance pass took.",
+          "type": "number"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.dataset",
+        "audit.old_versions_removed",
+        "audit.bytes_removed",
+        "audit.base_files_removed",
+        "audit.base_bytes_removed",
+        "audit.duration_seconds"
+      ],
+      "title": "ExpireVersions",
+      "type": "object"
+    },
+    "Grantee": {
+      "description": "Whom the grant or the question is about: a principal, or a role's members.",
+      "type": "string"
+    },
+    "IdempotentReplay": {
+      "additionalProperties": false,
+      "description": "An earlier attempt's answer was given again under its idempotency key: nothing ran.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "idempotent_replay",
+          "type": "string"
+        },
+        "audit.table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "audit.namespace": {
+          "$ref": "#/$defs/NamespaceName"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "IdempotentReplay",
+      "type": "object"
+    },
+    "ListProjects": {
+      "additionalProperties": false,
+      "description": "The list of projects could not be authorized.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "list_projects",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.reason"
+      ],
+      "title": "ListProjects",
+      "type": "object"
+    },
+    "ManagedAccessSet": {
+      "additionalProperties": false,
+      "description": "Managed access was switched on a warehouse or a namespace.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "managed_access_set",
+          "type": "string"
+        },
+        "audit.enabled": {
+          "description": "Whether it is on now.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.enabled"
+      ],
+      "title": "ManagedAccessSet",
+      "type": "object"
+    },
+    "NamespaceName": {
+      "description": "The namespace's name when the record was made.",
+      "type": "string"
+    },
+    "Obligation": {
+      "description": "The id of the erasure obligation.",
+      "type": "string"
+    },
+    "PrincipalDelete": {
+      "additionalProperties": false,
+      "description": "A principal was removed from the estate.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "principal_delete",
+          "type": "string"
+        },
+        "audit.revoked": {
+          "description": "How many grants it held.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.revoked"
+      ],
+      "title": "PrincipalDelete",
+      "type": "object"
+    },
+    "PrincipalNames": {
+      "additionalProperties": false,
+      "description": "The names of principals were read.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "principal_names",
+          "type": "string"
+        },
+        "audit.asked": {
+          "description": "How many principals were asked about.",
+          "type": "integer"
+        },
+        "audit.named": {
+          "description": "How many were answered with a name.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.asked",
+        "audit.named"
+      ],
+      "title": "PrincipalNames",
+      "type": "object"
+    },
+    "PrincipalSearch": {
+      "additionalProperties": false,
+      "description": "Principals were searched by name, email or key. The text searched for is not recorded.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "principal_search",
+          "type": "string"
+        },
+        "audit.search_length": {
+          "description": "How many characters were searched for.",
+          "type": "integer"
+        },
+        "audit.served": {
+          "description": "How many principals were answered.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.search_length",
+        "audit.served"
+      ],
+      "title": "PrincipalSearch",
+      "type": "object"
+    },
+    "ProjectCreate": {
+      "additionalProperties": false,
+      "description": "A project was created.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "project_create",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.reason"
+      ],
+      "title": "ProjectCreate",
+      "type": "object"
+    },
+    "ProjectId": {
+      "description": "The project the role belongs to.",
+      "type": "string"
+    },
+    "ProjectMemberGrant": {
+      "additionalProperties": false,
+      "description": "A principal was made a member or an administrator of a project.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "project_member_grant",
+          "type": "string"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.grantee",
+        "audit.relation"
+      ],
+      "title": "ProjectMemberGrant",
+      "type": "object"
+    },
+    "ProjectMemberRevoke": {
+      "additionalProperties": false,
+      "description": "A principal's membership or administration of a project was taken back.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "project_member_revoke",
+          "type": "string"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        },
+        "audit.relation": {
+          "$ref": "#/$defs/Relation"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.grantee",
+        "audit.relation"
+      ],
+      "title": "ProjectMemberRevoke",
+      "type": "object"
+    },
+    "ReadData": {
+      "additionalProperties": false,
+      "description": "Rows, a count, a query plan or a blob of a table were read through the catalog.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "read_data",
+          "type": "string"
+        },
+        "audit.table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "audit.columns": {
+          "description": "The columns read, comma-separated, or `all`.",
+          "type": "string"
+        },
+        "audit.version": {
+          "description": "The table version read; absent when the request named none and none was resolved.",
+          "type": "integer"
+        },
+        "audit.row": {
+          "description": "The row the blob was read from.",
+          "type": "integer"
+        },
+        "audit.offset": {
+          "description": "The first byte of the blob that was read.",
+          "type": "integer"
+        },
+        "audit.length": {
+          "description": "How many bytes of the blob were read.",
+          "type": "integer"
+        },
+        "audit.change_kind": {
+          "description": "Which changes were read: inserted, updated or deleted rows.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.table",
+        "audit.columns"
+      ],
+      "title": "ReadData",
+      "type": "object"
+    },
+    "Reason": {
+      "description": "Why the action ended as it did, or which path led to it.",
+      "type": "string"
+    },
+    "Relation": {
+      "description": "The relation of the authorization model that was asked, granted or taken back.",
+      "type": "string"
+    },
+    "RoleAssign": {
+      "additionalProperties": false,
+      "description": "A principal or another role was put in a role.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "role_assign",
+          "type": "string"
+        },
+        "audit.project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.project",
+        "audit.grantee"
+      ],
+      "title": "RoleAssign",
+      "type": "object"
+    },
+    "RoleCreate": {
+      "additionalProperties": false,
+      "description": "A role was created in a project.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "role_create",
+          "type": "string"
+        },
+        "audit.project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "audit.name": {
+          "description": "The role's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.project",
+        "audit.name"
+      ],
+      "title": "RoleCreate",
+      "type": "object"
+    },
+    "RoleDelete": {
+      "additionalProperties": false,
+      "description": "A role was deleted, with every grant it held or was held by.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "role_delete",
+          "type": "string"
+        },
+        "audit.project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "audit.removed": {
+          "description": "How many grants went with it.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.project",
+        "audit.removed"
+      ],
+      "title": "RoleDelete",
+      "type": "object"
+    },
+    "RoleOwnerAdd": {
+      "additionalProperties": false,
+      "description": "A principal was made an owner of a role.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "role_owner_add",
+          "type": "string"
+        },
+        "audit.project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.project",
+        "audit.grantee"
+      ],
+      "title": "RoleOwnerAdd",
+      "type": "object"
+    },
+    "RoleOwnerRemove": {
+      "additionalProperties": false,
+      "description": "A principal's ownership of a role was taken back.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "role_owner_remove",
+          "type": "string"
+        },
+        "audit.project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.project",
+        "audit.grantee"
+      ],
+      "title": "RoleOwnerRemove",
+      "type": "object"
+    },
+    "RoleUnassign": {
+      "additionalProperties": false,
+      "description": "A principal or another role was taken out of a role.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "role_unassign",
+          "type": "string"
+        },
+        "audit.project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "audit.grantee": {
+          "$ref": "#/$defs/Grantee"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.project",
+        "audit.grantee"
+      ],
+      "title": "RoleUnassign",
+      "type": "object"
+    },
+    "RoleUpdate": {
+      "additionalProperties": false,
+      "description": "A role's description was changed. The text is not recorded.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "role_update",
+          "type": "string"
+        },
+        "audit.project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "audit.name": {
+          "description": "The role's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.project",
+        "audit.name"
+      ],
+      "title": "RoleUpdate",
+      "type": "object"
+    },
+    "TableName": {
+      "description": "The table's name when the record was made.",
+      "type": "string"
+    },
+    "TrashEnd": {
+      "additionalProperties": false,
+      "description": "A dropped object was forgotten after its data was deleted.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "trash_end",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.tuples_revoked": {
+          "description": "How many grants went.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "TrashEnd",
+      "type": "object"
+    },
+    "TrashRelease": {
+      "additionalProperties": false,
+      "description": "A dropped object's grants were taken back at the end of its time in the trash.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "trash_release",
+          "type": "string"
+        },
+        "audit.reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "audit.tuples_revoked": {
+          "description": "How many grants went.",
+          "type": "integer"
+        },
+        "audit.stamped": {
+          "description": "Whether the object is marked released, so that its data may be deleted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action"
+      ],
+      "title": "TrashRelease",
+      "type": "object"
+    },
+    "Truncated": {
+      "description": "Whether the answer may be missing entries.",
+      "type": "boolean"
+    },
+    "VendCredentials": {
+      "additionalProperties": false,
+      "description": "A credential of the object store was given out.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "vend_credentials",
+          "type": "string"
+        },
+        "audit.tier": {
+          "description": "What the credential may do.",
+          "enum": [
+            "read",
+            "write",
+            "maintain",
+            "reclaim"
+          ],
+          "type": "string"
+        },
+        "audit.door": {
+          "description": "The operation that gave it out.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.tier",
+        "audit.door"
+      ],
+      "title": "VendCredentials",
+      "type": "object"
+    },
+    "WriteJudge": {
+      "additionalProperties": false,
+      "description": "A write was held to the run rule of its namespaces.",
+      "properties": {
+        "audit.format": {
+          "$ref": "#/$defs/AuditFormat",
+          "description": "The version of this format."
+        },
+        "audit.id": {
+          "description": "This record's own id, a UUIDv7: a record delivered twice has it twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "audit.outcome": {
+          "$ref": "#/$defs/AuditOutcome",
+          "description": "The verdict, or how the action ended."
+        },
+        "audit.trace_id": {
+          "description": "The W3C trace id of the request, or `-` outside one.",
+          "type": "string"
+        },
+        "audit.route": {
+          "description": "The endpoint's method and path template, or `-` before the request was routed and outside one.",
+          "type": "string"
+        },
+        "audit.subject": {
+          "description": "The principal that acted, empty when nobody was authenticated.",
+          "type": "string"
+        },
+        "audit.resource": {
+          "description": "The object acted on, as its grants name it, empty when the action has none.",
+          "type": "string"
+        },
+        "audit.action": {
+          "const": "write_judge",
+          "type": "string"
+        },
+        "audit.op": {
+          "description": "The operation judged.",
+          "type": "string"
+        },
+        "audit.requires_run": {
+          "description": "Whether a namespace above the table requires a run.",
+          "enum": [
+            "true",
+            "false"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "audit.format",
+        "audit.id",
+        "audit.outcome",
+        "audit.trace_id",
+        "audit.route",
+        "audit.subject",
+        "audit.resource",
+        "audit.action",
+        "audit.op",
+        "audit.requires_run"
+      ],
+      "title": "WriteJudge",
+      "type": "object"
+    }
+  }
+}

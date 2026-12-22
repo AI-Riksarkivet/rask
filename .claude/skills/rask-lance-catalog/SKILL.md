@@ -309,6 +309,13 @@ Two contracts stack here, and confusing them is how bugs happen:
   routing) is in the PATH, never only in the body. Path/body id conflict → 400. List ops are GET with
   query-param pagination; data ops (create/insert/query) are **Arrow IPC**, not JSON; count/explain
   return plain text.
+- **An operation's published name is its route function's, in PascalCase** (`lakehouse.service_app.factory._operation_name`),
+  so a function serving a spec operation carries the spec's name in snake_case (`alter_table_add_columns` →
+  `AlterTableAddColumns`), and two functions of one name fail the app's build. Renaming a route function changes the
+  operator's generated client and its callers. Pinned by `tests/integration/test_spec_conformance.py`.
+- **An audit record's fields are its action's model** (`lakehouse.governed.audit_records`, one class per `AuditAction`): a new
+  field or action goes there first, then `make audit-schema`. A record that does not fit is written all the same and
+  logged as `audit_record_off_schema`, which fails the test that made it (root `conftest.py`, `off_schema_audit_records`).
 - **Identifier:** segments joined by the delimiter `$` — `["a","b","t"]` ↔ `a$b$t`. The root namespace is the
   delimiter itself. `$` is the spec's (`spec.yaml:2314-2318`) and no setting changes it ([[LH-526]]): the router's
   shape rung (`request_reads.require_request_names`, between `authenticate` and `authorize`, so 400 before 403) refuses a

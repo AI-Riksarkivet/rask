@@ -242,7 +242,7 @@ async def _visible(authz: Authorization | None, database: Database, settings: Fg
 
 
 @management_router.post("/names")
-async def name_principals(*, context: AuthzContextDep, database: DatabaseDep, body: PrincipalNamesRequest) -> PrincipalNames:
+async def get_principal_names(*, context: AuthzContextDep, database: DatabaseDep, body: PrincipalNamesRequest) -> PrincipalNames:
     """The name and email behind each principal key, where the caller may already see that key.
 
     A caller may see itself, the assignees and owners of roles in a project where it holds `can_list_roles`, and the members

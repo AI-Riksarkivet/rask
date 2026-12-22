@@ -12,7 +12,7 @@ export interface paths {
             cookie?: never;
         };
         /** Livez */
-        get: operations["livez_livez_get"];
+        get: operations["Livez"];
         put?: never;
         post?: never;
         delete?: never;
@@ -41,7 +41,7 @@ export interface paths {
          *     Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
          *     its name does not exist.
          */
-        post: operations["check_access_management_v1_access_check_post"];
+        post: operations["CheckAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -68,7 +68,7 @@ export interface paths {
          *     Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
          *     its name does not exist.
          */
-        post: operations["expand_access_management_v1_access_expand_post"];
+        post: operations["ExpandAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -92,7 +92,7 @@ export interface paths {
          *     nothing else. `names` gives the current name of each table and namespace, and `truncated` is true when the answer may be
          *     missing objects. Refused with 400 for a type or relation the model does not define.
          */
-        post: operations["list_access_objects_management_v1_access_list_objects_post"];
+        post: operations["ListAccessObjects"];
         delete?: never;
         options?: never;
         head?: never;
@@ -119,7 +119,7 @@ export interface paths {
          *     Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
          *     its name does not exist.
          */
-        post: operations["list_access_users_management_v1_access_list_users_post"];
+        post: operations["ListAccessUsers"];
         delete?: never;
         options?: never;
         head?: never;
@@ -139,7 +139,7 @@ export interface paths {
          *
          *     Requires `can_administer_authz` on the estate.
          */
-        get: operations["get_access_model_management_v1_access_model_get"];
+        get: operations["GetAccessModel"];
         put?: never;
         post?: never;
         delete?: never;
@@ -158,7 +158,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * My Permissions On Many
+         * List My Permissions
          * @description Tell the caller which `can_*` actions it holds on each of many objects.
          *
          *     An item names a table or namespace by its name, or a warehouse, project or classification label by its id, and the
@@ -170,7 +170,7 @@ export interface paths {
          *     either limit, and for an unknown action or a malformed name; 401 when not signed in, 406 where authorization is off,
          *     and 503 when a store does not answer.
          */
-        post: operations["my_permissions_on_many_management_v1_access_my_permissions_post"];
+        post: operations["ListMyPermissions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -191,7 +191,7 @@ export interface paths {
          *     Requires `can_administer_authz` on the estate. Refused with 404 when the principal was never offboarded, and with 400
          *     when it is malformed.
          */
-        get: operations["read_principal_management_v1_access_principals__principal__get"];
+        get: operations["ReadPrincipal"];
         put?: never;
         post?: never;
         /**
@@ -206,7 +206,7 @@ export interface paths {
          *     checked before anything is revoked, and again for each grant. A call that fails after that leaves some grants revoked:
          *     call it again to finish.
          */
-        delete: operations["delete_principal_management_v1_access_principals__principal__delete"];
+        delete: operations["DeletePrincipal"];
         options?: never;
         head?: never;
         patch?: never;
@@ -232,7 +232,7 @@ export interface paths {
          *     Refused with 400 for a type or relation the model does not define and for a hypothetical tuple that could not be
          *     stored, and with 404 when a table or namespace given by its name does not exist.
          */
-        post: operations["simulate_access_management_v1_access_simulate_post"];
+        post: operations["SimulateAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -254,7 +254,7 @@ export interface paths {
          *     at all. Each table and namespace is answered with its current name. Refused with 400 for `user` or `object_type`
          *     alone and for an unknown type, and with 404 when a table or namespace given by its name does not exist.
          */
-        get: operations["read_access_tuples_management_v1_access_tuples_get"];
+        get: operations["ReadAccessTuples"];
         put?: never;
         /**
          * Write Access Tuple
@@ -272,7 +272,7 @@ export interface paths {
          *     warehouse is being deleted; and with 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
          *     for itself, and for the estate role `operator`, which only git may name.
          */
-        post: operations["write_access_tuple_management_v1_access_tuples_post"];
+        post: operations["WriteAccessTuple"];
         /**
          * Delete Access Tuple
          * @description Delete one authorization tuple, and answer it as removed.
@@ -284,7 +284,7 @@ export interface paths {
          *     namespace named does not exist, and 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
          *     for itself.
          */
-        delete: operations["delete_access_tuple_management_v1_access_tuples_delete"];
+        delete: operations["DeleteAccessTuple"];
         options?: never;
         head?: never;
         patch?: never;
@@ -310,7 +310,7 @@ export interface paths {
          *     authorization is off, and 503 when the authorization service does not answer. A repeat answers `changed: false`.
          *     Announced as `grant_added`.
          */
-        post: operations["grant_classification_access_management_v1_classification__id__access_grant_post"];
+        post: operations["GrantClassificationAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -327,13 +327,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * My Classification Permissions
+         * List My Classification Permissions
          * @description Tell the caller which `can_*` actions it holds on the classification label.
          *
          *     Requires `can_get_metadata`, which whoever may apply the label holds. Refused with 406 where authorization is off, and
          *     503 when the authorization service does not answer.
          */
-        post: operations["my_classification_permissions_management_v1_classification__id__access_my_permissions_post"];
+        post: operations["ListMyClassificationPermissions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -357,7 +357,7 @@ export interface paths {
          *     authorization is off, and 503 when the authorization service does not answer. A revoke of a relation the subject does
          *     not hold answers `changed: false`. Announced as `grant_revoked`.
          */
-        post: operations["revoke_classification_access_management_v1_classification__id__access_revoke_post"];
+        post: operations["RevokeClassificationAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -377,7 +377,7 @@ export interface paths {
          *
          *     Requires `can_reclaim_trash`. Complete each with its `finish` operation.
          */
-        get: operations["list_clone_endings_management_v1_clone_endings_get"];
+        get: operations["ListCloneEndings"];
         put?: never;
         post?: never;
         delete?: never;
@@ -405,7 +405,7 @@ export interface paths {
          *     Refused with 409 (code 14) when another finish took the ending over first, and with 404 when there is no such ending.
          *     After a 503 the ending stands and can be finished again.
          */
-        post: operations["finish_clone_ending_management_v1_clone_endings__digest___filing__finish_post"];
+        post: operations["FinishCloneEnding"];
         delete?: never;
         options?: never;
         head?: never;
@@ -432,7 +432,7 @@ export interface paths {
          *     caller may not see; 400 when `namespace` names a warehouse; 429 with `Retry-After` when too many pages are being read at
          *     once; and 503 when the events or the permissions cannot be read.
          */
-        get: operations["follow_commit_events_management_v1_commit_events_get"];
+        get: operations["FollowCommitEvents"];
         put?: never;
         post?: never;
         delete?: never;
@@ -451,7 +451,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Decide Check
+         * Check Decision
          * @description Answer whether a user holds a permission on each of the objects and tables named.
          *
          *     Any signed-in caller may ask. It is answered about the objects on which it holds `can_decide_access`, or about every
@@ -467,7 +467,7 @@ export interface paths {
          *     have, and for a user that is no principal; with 401 when nobody is signed in, 406 when authorization is off, and 503 when
          *     the permissions or a table's name cannot be read. A refused or failed call answers no part of the question.
          */
-        post: operations["decide_check_management_v1_decisions_check_post"];
+        post: operations["CheckDecision"];
         delete?: never;
         options?: never;
         head?: never;
@@ -484,14 +484,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Decide List Users
+         * List Decision Users
          * @description List the people in a role or a project.
          *
          *     Requires `can_expand_members` on the estate. The object is `role:<id>` with the relation `assignee`, or `project:<id>`
          *     with the relation `member`; anything else is refused with 400. `truncated` is true when the answer may be missing people.
          *     Refused with 403 without the permission, 406 when authorization is off, and 503 when the permissions cannot be read.
          */
-        post: operations["decide_list_users_management_v1_decisions_list_users_post"];
+        post: operations["ListDecisionUsers"];
         delete?: never;
         options?: never;
         head?: never;
@@ -514,7 +514,7 @@ export interface paths {
          *     Derived tables the caller may not see are counted, not named. A page may be short, or empty, while more obligations
          *     follow: read on while the answer has a `page_token`.
          */
-        get: operations["list_erasure_obligations_management_v1_erasures_get"];
+        get: operations["ListErasureObligations"];
         put?: never;
         post?: never;
         delete?: never;
@@ -538,7 +538,7 @@ export interface paths {
          *     the events that followed `since` are no longer kept. An event says that something changed: read the object itself for its
          *     state. Refused with 403 without the permission, and with 503 when the events or the permission cannot be read.
          */
-        get: operations["poll_control_events_management_v1_events_get"];
+        get: operations["PollControlEvents"];
         put?: never;
         post?: never;
         delete?: never;
@@ -561,7 +561,7 @@ export interface paths {
          *     Requires `can_read_parked_events` on the estate. `next` is the `after` of the following page, and `null` on the last.
          *     A retried event leaves the list, and comes back if the bus refuses it again.
          */
-        get: operations["list_refused_events_management_v1_events_owed_refused_get"];
+        get: operations["ListRefusedEvents"];
         put?: never;
         post?: never;
         delete?: never;
@@ -587,7 +587,7 @@ export interface paths {
          *     Requires `can_replay_parked_events` on the estate. Refused with 404 when no refused event has the id, which includes an
          *     event still waiting to be sent.
          */
-        delete: operations["end_refused_event_management_v1_events_owed__event_id__delete"];
+        delete: operations["EndRefusedEvent"];
         options?: never;
         head?: never;
         patch?: never;
@@ -609,7 +609,7 @@ export interface paths {
          *     Requires `can_replay_parked_events` on the estate. The event is sent shortly after the answer, so read the refused
          *     events to learn whether the bus refused it again, and why. Refused with 404 when no refused event has the id.
          */
-        post: operations["retry_refused_event_management_v1_events_owed__event_id__retry_post"];
+        post: operations["RetryRefusedEvent"];
         delete?: never;
         options?: never;
         head?: never;
@@ -624,7 +624,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Grant Census
+         * Get Grant Census
          * @description How many grants each object holds, by object type, the deployment's own root objects left out.
          *
          *     `parents` and `named_by` are the two halves of the link between each table or namespace and its container.
@@ -633,7 +633,7 @@ export interface paths {
          *     (code 17). `enabled` is false when the catalog runs with authorization off, and nothing was counted. Asks
          *     `can_reconcile_grants` on the estate root.
          */
-        get: operations["grant_census_management_v1_grants_census_get"];
+        get: operations["GetGrantCensus"];
         put?: never;
         post?: never;
         delete?: never;
@@ -665,7 +665,7 @@ export interface paths {
          *     a change of that namespace's labels, answer 409 (code 14); if the request is cut short, that lasts about 15 minutes
          *     more. Asks `can_reconcile_grants` on the estate root.
          */
-        post: operations["revoke_ghost_grants_management_v1_grants_ghosts_revoke_post"];
+        post: operations["RevokeGhostGrants"];
         delete?: never;
         options?: never;
         head?: never;
@@ -682,7 +682,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Rebuild Links
+         * Rebuild Container Links
          * @description Write back the link between each named table or namespace and its container, and never a grant.
          *
          *     The link is `<container> parent <object>` and `<object> child <container>`. The container is the namespace or warehouse
@@ -693,7 +693,7 @@ export interface paths {
          *     request runs, a recoverable drop of a namespace it names, and a change of that namespace's labels, answer 409 (code
          *     14); if the request is cut short, that lasts about 15 minutes more. Asks `can_reconcile_grants` on the estate root.
          */
-        post: operations["rebuild_links_management_v1_grants_links_rebuild_post"];
+        post: operations["RebuildContainerLinks"];
         delete?: never;
         options?: never;
         head?: never;
@@ -716,7 +716,7 @@ export interface paths {
          *     A warehouse that does not exist is answered in `unjustified` with the reason. Asks `can_reconcile_grants` on the
          *     estate root.
          */
-        post: operations["rebuild_warehouse_tenancy_management_v1_grants_tenancy_rebuild_post"];
+        post: operations["RebuildWarehouseTenancy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -740,7 +740,7 @@ export interface paths {
          *     A table is listed when the caller holds `can_maintain` on it, under its current name. One in the trash is not listed.
          *     A page may be short, or empty, while more tables follow: read on while the answer has a `page_token`.
          */
-        get: operations["list_due_maintenance_management_v1_maintenance_due_get"];
+        get: operations["ListDueMaintenance"];
         put?: never;
         post?: never;
         delete?: never;
@@ -764,10 +764,13 @@ export interface paths {
          *     time, the call still succeeds: `unanswered` names the lookup, and its field reads as false or empty. With authorization
          *     switched off, `estate_admin` and `can_create_project` are true and `projects` is empty.
          *
+         *     `catalog_version` is the version of the catalog that answers, null when it was built without one. While `read_only` is
+         *     true, every request that writes is refused with 503.
+         *
          *     The call also records the caller's name and email from the token, so that others can find them with
          *     `POST /management/v1/principals/search`.
          */
-        get: operations["get_me_management_v1_me_get"];
+        get: operations["GetMe"];
         put?: never;
         post?: never;
         delete?: never;
@@ -794,7 +797,7 @@ export interface paths {
          *     with 403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when
          *     the authorization service does not answer.
          */
-        post: operations["check_namespace_access_management_v1_namespace__id__access_check_post"];
+        post: operations["CheckNamespaceAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -809,7 +812,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Namespace Declared Grants
+         * List Namespace Declared Grants
          * @description List the grants on the namespace that git declares.
          *
          *     Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
@@ -818,7 +821,7 @@ export interface paths {
          *     without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
          *     503 when a store does not answer.
          */
-        get: operations["namespace_declared_grants_management_v1_namespace__id__access_declared_get"];
+        get: operations["ListNamespaceDeclaredGrants"];
         put?: never;
         post?: never;
         delete?: never;
@@ -850,7 +853,7 @@ export interface paths {
          *     declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
          *     answers `changed: false`. Announced as `grant_added`.
          */
-        post: operations["grant_namespace_access_management_v1_namespace__id__access_grant_post"];
+        post: operations["GrantNamespaceAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -874,7 +877,7 @@ export interface paths {
          *     container for what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such namespace, as
          *     without the permission, 406 where authorization is off, and 503 when the authorization service does not answer.
          */
-        post: operations["graph_namespace_access_management_v1_namespace__id__access_graph_post"];
+        post: operations["GraphNamespaceAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -898,7 +901,7 @@ export interface paths {
          *     `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403
          *     (code 15) for no such namespace, as without the permission, and 503 when the authorization service does not answer.
          */
-        post: operations["list_namespace_access_management_v1_namespace__id__access_list_post"];
+        post: operations["ListNamespaceAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -915,13 +918,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * My Namespace Permissions
+         * List My Namespace Permissions
          * @description Tell the caller which `can_*` actions it holds on the namespace.
          *
          *     Requires `can_get_metadata`. Refused with 404 (code 1) for no such namespace, 406 where authorization is off, and 503
          *     when the authorization service does not answer.
          */
-        post: operations["my_namespace_permissions_management_v1_namespace__id__access_my_permissions_post"];
+        post: operations["ListMyNamespacePermissions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -952,7 +955,7 @@ export interface paths {
          *     declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
          *     relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
          */
-        post: operations["revoke_namespace_access_management_v1_namespace__id__access_revoke_post"];
+        post: operations["RevokeNamespaceAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -975,7 +978,7 @@ export interface paths {
          *     (code 13) for a malformed `user` or a `relation` nobody can be granted there, 406 where authorization is off, and 503
          *     when a store does not answer.
          */
-        get: operations["list_namespace_grants_management_v1_namespace__id__grants_get"];
+        get: operations["ListNamespaceGrants"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1000,7 +1003,7 @@ export interface paths {
          *     Requires `can_get_metadata`. The root and a warehouse carry no labels: the root is refused with 403, a warehouse
          *     with 400.
          */
-        post: operations["describe_namespace_labels_management_v1_namespace__id__labels_describe_post"];
+        post: operations["DescribeNamespaceLabels"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1022,7 +1025,7 @@ export interface paths {
          *
          *     Requires `can_label`. A label the namespace does not carry is answered the same way.
          */
-        post: operations["remove_namespace_label_management_v1_namespace__id__labels_remove_post"];
+        post: operations["RemoveNamespaceLabel"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1045,7 +1048,7 @@ export interface paths {
          *     Requires `can_label`. Refused with 400 when the namespace's project does not define the label for namespaces, or the
          *     definition does not allow the value. Setting the value the label already has changes nothing and is not announced.
          */
-        post: operations["set_namespace_label_management_v1_namespace__id__labels_set_post"];
+        post: operations["SetNamespaceLabel"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1069,7 +1072,7 @@ export interface paths {
          *     where authorization is off. Refused with 404 (code 1) for no such namespace, and 503 when the authorization service
          *     does not answer.
          */
-        post: operations["get_namespace_managed_access_management_v1_namespace__id__managed_access_describe_post"];
+        post: operations["GetNamespaceManagedAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1095,7 +1098,7 @@ export interface paths {
          *     403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when the
          *     authorization service does not answer. A repeat changes nothing.
          */
-        post: operations["set_namespace_managed_access_management_v1_namespace__id__managed_access_set_post"];
+        post: operations["SetNamespaceManagedAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1115,7 +1118,7 @@ export interface paths {
          * Delete Namespace Policy
          * @description Remove the namespace's maintenance policy; one with none answers the same. Asks `can_delete` on the namespace.
          */
-        post: operations["delete_namespace_policy_management_v1_namespace__id__policy_delete_post"];
+        post: operations["DeleteNamespacePolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1135,7 +1138,7 @@ export interface paths {
          * Describe Namespace Policy
          * @description The namespace's maintenance policy, or `set: false` when it has none. Asks `can_get_metadata` on the namespace.
          */
-        post: operations["describe_namespace_policy_management_v1_namespace__id__policy_describe_post"];
+        post: operations["DescribeNamespacePolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1159,7 +1162,7 @@ export interface paths {
          *     this one. Asks `can_delete` on the namespace; one that ends meanwhile answers 409 (code 14), and the root is
          *     refused 403.
          */
-        post: operations["set_namespace_policy_management_v1_namespace__id__policy_set_post"];
+        post: operations["SetNamespacePolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1179,7 +1182,7 @@ export interface paths {
          *
          *     Requires `can_get_metadata` on the namespace. Refused with 404 when it does not exist.
          */
-        get: operations["get_namespace_protection_management_v1_namespace__id__protection_get"];
+        get: operations["GetNamespaceProtection"];
         put?: never;
         /**
          * Set Namespace Protection
@@ -1190,7 +1193,7 @@ export interface paths {
          *     permission, and with 409 when it was replaced while the request ran. Protecting it is refused with 409 too while it is
          *     being dropped.
          */
-        post: operations["set_namespace_protection_management_v1_namespace__id__protection_post"];
+        post: operations["SetNamespaceProtection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1205,13 +1208,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Namespace Tasks
+         * List Namespace Tasks
          * @description List the dropped namespaces that held a name, with the time each can be restored until.
          *
          *     Requires `can_get_metadata` on the dropped namespace. Several namespaces may have held the name, one after another; each
          *     entry's uuid tells them apart, and `uuid` narrows the answer to one.
          */
-        get: operations["namespace_tasks_management_v1_namespace__id__tasks_get"];
+        get: operations["ListNamespaceTasks"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1247,7 +1250,7 @@ export interface paths {
          *     name and `uuid` is missing (the answer lists them), when another object has taken the name of the namespace, of its
          *     parent or of something in it, or when a namespace above it is being dropped.
          */
-        post: operations["undrop_namespace_management_v1_namespace__id__undrop_post"];
+        post: operations["UndropNamespace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1264,7 +1267,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Name Principals
+         * Get Principal Names
          * @description The name and email behind each principal key, where the caller may already see that key.
          *
          *     A caller may see itself, the assignees and owners of roles in a project where it holds `can_list_roles`, and the members
@@ -1273,7 +1276,7 @@ export interface paths {
          *     A key the caller may not see is answered like an unknown one, with no name and no email. A machine has neither, and a
          *     person has them only after calling `GET /management/v1/me`. A malformed key is refused with 400.
          */
-        post: operations["name_principals_management_v1_principals_names_post"];
+        post: operations["GetPrincipalNames"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1297,7 +1300,7 @@ export interface paths {
          *     `GET /management/v1/me`, which records the name and email in its own token. A text with a NUL character and a
          *     `page_token` this endpoint did not give are refused with 400.
          */
-        post: operations["search_principals_management_v1_principals_search_post"];
+        post: operations["SearchPrincipals"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1321,7 +1324,7 @@ export interface paths {
          *     estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
          *     who was admitted.
          */
-        post: operations["delete_project_policy_management_v1_project__id__policy_delete_post"];
+        post: operations["DeleteProjectPolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1344,7 +1347,7 @@ export interface paths {
          *     Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity
          *     that applies git's declaration reads the policy of a project git declares.
          */
-        post: operations["describe_project_policy_management_v1_project__id__policy_describe_post"];
+        post: operations["DescribeProjectPolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1371,7 +1374,7 @@ export interface paths {
          *     estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
          *     project that does not exist 404 to a caller who was admitted.
          */
-        post: operations["set_project_policy_management_v1_project__id__policy_set_post"];
+        post: operations["SetProjectPolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1395,7 +1398,7 @@ export interface paths {
          *
          *     A page may be short, or empty, while more projects follow: read on while the answer has a `page_token`.
          */
-        get: operations["list_projects_management_v1_projects_get"];
+        get: operations["ListProjects"];
         put?: never;
         /**
          * Create Project
@@ -1409,7 +1412,7 @@ export interface paths {
          *     grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
          *     unless `adopt` is set.
          */
-        post: operations["create_project_management_v1_projects_post"];
+        post: operations["CreateProject"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1434,7 +1437,7 @@ export interface paths {
          *     assignee who holds nothing else. Refused with 406 where authorization is off, and 503 when the authorization service
          *     does not answer.
          */
-        post: operations["check_project_access_management_v1_projects__id__access_check_post"];
+        post: operations["CheckProjectAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1449,7 +1452,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Project Declared Grants
+         * List Project Declared Grants
          * @description List the grants on the project that git declares.
          *
          *     Requires `can_read_assignments` on the project, or `can_declare_grants` on the estate, which the identity that applies
@@ -1457,7 +1460,7 @@ export interface paths {
          *     identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
          *     store does not answer.
          */
-        get: operations["project_declared_grants_management_v1_projects__id__access_declared_get"];
+        get: operations["ListProjectDeclaredGrants"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1491,7 +1494,7 @@ export interface paths {
          *     (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
          *     not answer. A repeat answers `changed: false`. Announced as `grant_added`.
          */
-        post: operations["grant_project_access_management_v1_projects__id__access_grant_post"];
+        post: operations["GrantProjectAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1514,7 +1517,7 @@ export interface paths {
          *     An edge runs from a subject to the project. Requires `can_read_assignments`, which the project's security admins hold.
          *     Refused with 406 where authorization is off, and 503 when the authorization service does not answer.
          */
-        post: operations["graph_project_access_management_v1_projects__id__access_graph_post"];
+        post: operations["GraphProjectAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1538,7 +1541,7 @@ export interface paths {
          *     `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is
          *     off, and 503 when the authorization service does not answer.
          */
-        post: operations["list_project_access_management_v1_projects__id__access_list_post"];
+        post: operations["ListProjectAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1555,14 +1558,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * My Project Permissions
+         * List My Project Permissions
          * @description Tell the caller which `can_*` actions it holds on the project.
          *
          *     Requires `member`, so a 200 also says that the caller belongs to the project, and `can_administer` that it administers
          *     it. Anybody else is refused with 403 (code 15), whether or not the project exists. Refused with 406 where
          *     authorization is off, and 503 when the authorization service does not answer.
          */
-        post: operations["my_project_permissions_management_v1_projects__id__access_my_permissions_post"];
+        post: operations["ListMyProjectPermissions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1588,7 +1591,7 @@ export interface paths {
          *     the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
          *     Announced as `grant_revoked`.
          */
-        post: operations["revoke_project_access_management_v1_projects__id__access_revoke_post"];
+        post: operations["RevokeProjectAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1613,7 +1616,7 @@ export interface paths {
          *     malformed `user` or a `relation` nobody can be granted there, 406 where authorization is off, and 503 when a store does
          *     not answer.
          */
-        get: operations["list_project_grants_management_v1_projects__id__grants_get"];
+        get: operations["ListProjectGrants"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1635,7 +1638,7 @@ export interface paths {
          *
          *     Open to a member of the project and to whoever may list every project; anyone else is answered 404.
          */
-        get: operations["list_label_definitions_management_v1_projects__id__labels_get"];
+        get: operations["ListLabelDefinitions"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1665,7 +1668,7 @@ export interface paths {
          *     same rules. The objects that carry the label keep it. Refused with 404 when the project defines no label of that name,
          *     and with 409 (code 2) when it defines another one named `name`.
          */
-        post: operations["define_label_management_v1_projects__id__labels_define_post"];
+        post: operations["DefineLabel"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1687,7 +1690,7 @@ export interface paths {
          *     listed when the caller holds `can_get_metadata` on it, under its current name. One in the trash is not listed. A page
          *     may be short, or empty, while more objects follow: read on while the answer has a `page_token`.
          */
-        get: operations["list_labelled_objects_management_v1_projects__id__labels_objects_get"];
+        get: operations["ListLabelledObjects"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1713,7 +1716,7 @@ export interface paths {
          *     label; the refusal says how many and names up to five. An object in the trash does not count, and has lost the
          *     label if it is restored later.
          */
-        post: operations["delete_label_definition_management_v1_projects__id__labels__name__delete_post"];
+        post: operations["DeleteLabelDefinition"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1734,7 +1737,7 @@ export interface paths {
          *     Deactivated warehouses are included, and a table is listed under the name it has now. Asks `can_administer` on the
          *     project.
          */
-        get: operations["list_project_policies_management_v1_projects__id__policies_get"];
+        get: operations["ListProjectPolicies"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1758,7 +1761,7 @@ export interface paths {
          *     git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
          *     does not exist.
          */
-        get: operations["get_project_management_v1_projects__project_id__get"];
+        get: operations["GetProject"];
         put?: never;
         post?: never;
         /**
@@ -1777,7 +1780,7 @@ export interface paths {
          *     finish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same
          *     `Idempotency-Key` is answered as the first was and deletes nothing.
          */
-        delete: operations["delete_project_management_v1_projects__project_id__delete"];
+        delete: operations["DeleteProject"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1797,7 +1800,7 @@ export interface paths {
          *     Requires `can_read_assignments`, or `can_declare_grants` on the estate. A role is listed as itself; the people in it
          *     are listed by the role's assignees. The list is empty when authorization is switched off.
          */
-        get: operations["list_members_management_v1_projects__project_id__members_get"];
+        get: operations["ListMembers"];
         /**
          * Grant Member
          * @description Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
@@ -1811,7 +1814,7 @@ export interface paths {
          *     another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
          *     switched off, or not answering, the answer is 503.
          */
-        put: operations["grant_member_management_v1_projects__project_id__members_put"];
+        put: operations["GrantMember"];
         post?: never;
         /**
          * Revoke Member
@@ -1822,7 +1825,7 @@ export interface paths {
          *     nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
          *     authorization switched off, or not answering, the answer is 503.
          */
-        delete: operations["revoke_member_management_v1_projects__project_id__members_delete"];
+        delete: operations["RevokeMember"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1847,7 +1850,7 @@ export interface paths {
          *     A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
          *     Protecting a protected project keeps who protected it first.
          */
-        post: operations["set_project_protection_management_v1_projects__project_id__protection_post"];
+        post: operations["SetProjectProtection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1874,7 +1877,7 @@ export interface paths {
          *     otherwise. An admin of a project git declares is refused with 403, and anyone else gets 404. Refused with 409 while
          *     the project holds a role git declares.
          */
-        post: operations["release_project_management_v1_projects__project_id__release_post"];
+        post: operations["ReleaseProject"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1895,7 +1898,7 @@ export interface paths {
          *     Requires `can_list_roles` on the project. Refused with 404 when the project does not exist or the caller may not list
          *     its roles.
          */
-        get: operations["list_roles_management_v1_projects__project_id__roles_get"];
+        get: operations["ListRoles"];
         put?: never;
         /**
          * Create Role
@@ -1914,7 +1917,7 @@ export interface paths {
          *     unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
          *     too. A 409 with code 14 means the role changed during the call: send it again.
          */
-        post: operations["create_role_management_v1_projects__project_id__roles_post"];
+        post: operations["CreateRole"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1934,7 +1937,7 @@ export interface paths {
          *
          *     Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
          */
-        get: operations["get_role_management_v1_projects__project_id__roles__role_id__get"];
+        get: operations["GetRole"];
         put?: never;
         post?: never;
         /**
@@ -1947,7 +1950,7 @@ export interface paths {
          *     anything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some
          *     of the grants; the role is still listed, and deleting it again finishes the work.
          */
-        delete: operations["delete_role_management_v1_projects__project_id__roles__role_id__delete"];
+        delete: operations["DeleteRole"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1977,7 +1980,7 @@ export interface paths {
          *     roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
          *     call: send it again.
          */
-        put: operations["assign_role_management_v1_projects__project_id__roles__role_id__assignees_put"];
+        put: operations["AssignRole"];
         post?: never;
         /**
          * Unassign Role
@@ -1988,7 +1991,7 @@ export interface paths {
          *     not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
          *     (code 14) when a project would be left without an admin.
          */
-        delete: operations["unassign_role_management_v1_projects__project_id__roles__role_id__assignees_delete"];
+        delete: operations["UnassignRole"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2003,14 +2006,14 @@ export interface paths {
         };
         get?: never;
         /**
-         * Describe Role
+         * Set Role Description
          * @description Change a role's description, keeping its name, its owners, who is in it and its grants.
          *
          *     Requires `can_update` on the role, which its project's security admins hold and an owner does not. Refused with 404 when
          *     the role does not exist or the caller may not change it, with 403 when git declares the role and the caller is not the
          *     identity that applies the declaration, and with 409 (code 14) when git took the role over during the call.
          */
-        put: operations["describe_role_management_v1_projects__project_id__roles__role_id__description_put"];
+        put: operations["SetRoleDescription"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2038,7 +2041,7 @@ export interface paths {
          *     themselves and does not own the role, or when git declares the role and the caller is not the identity that applies the
          *     declaration; and with 400 when `user` is not a person.
          */
-        put: operations["add_role_owner_management_v1_projects__project_id__roles__role_id__owners_put"];
+        put: operations["AddRoleOwner"];
         post?: never;
         /**
          * Remove Role Owner
@@ -2048,7 +2051,7 @@ export interface paths {
          *     left without an owner. Refused with 404 when the role does not exist or the caller may not say who owns it, and with 403
          *     when git declares the role and the caller is not the identity that applies the declaration.
          */
-        delete: operations["remove_role_owner_management_v1_projects__project_id__roles__role_id__owners_delete"];
+        delete: operations["RemoveRoleOwner"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2072,7 +2075,7 @@ export interface paths {
          *     not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
          *     them in `holds`, while the role is in roles git declares: take it out of them first.
          */
-        post: operations["release_role_management_v1_projects__project_id__roles__role_id__release_post"];
+        post: operations["ReleaseRole"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2097,7 +2100,7 @@ export interface paths {
          *     (code 15) for no such table, as without the permission, 406 where authorization is off, and 503 when the
          *     authorization service does not answer.
          */
-        post: operations["check_table_access_management_v1_table__id__access_check_post"];
+        post: operations["CheckTableAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2124,7 +2127,7 @@ export interface paths {
          *     as without the permission, 406 where authorization is off, and 503 when the authorization service does not answer. A
          *     repeat answers `changed: false`. Announced as `grant_added`.
          */
-        post: operations["grant_table_access_management_v1_table__id__access_grant_post"];
+        post: operations["GrantTableAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2148,7 +2151,7 @@ export interface paths {
          *     for what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such table, as
          *     without the permission, 406 where authorization is off, and 503 when the authorization service does not answer.
          */
-        post: operations["graph_table_access_management_v1_table__id__access_graph_post"];
+        post: operations["GraphTableAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2172,7 +2175,7 @@ export interface paths {
          *     `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403
          *     (code 15) for no such table, as without the permission, and 503 when the authorization service does not answer.
          */
-        post: operations["list_table_access_management_v1_table__id__access_list_post"];
+        post: operations["ListTableAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2189,13 +2192,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * My Table Permissions
+         * List My Table Permissions
          * @description Tell the caller which `can_*` actions it holds on the table.
          *
          *     Requires `can_get_metadata`. Refused with 404 (code 4) for no such table, 406 where authorization is off, and 503 when
          *     the authorization service does not answer.
          */
-        post: operations["my_table_permissions_management_v1_table__id__access_my_permissions_post"];
+        post: operations["ListMyTablePermissions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2222,7 +2225,7 @@ export interface paths {
          *     authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
          *     Announced as `grant_revoked`.
          */
-        post: operations["revoke_table_access_management_v1_table__id__access_revoke_post"];
+        post: operations["RevokeTableAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2250,7 +2253,7 @@ export interface paths {
          *     Refused with 400 when the column holds no blobs or the row does not exist, and with 404 when the table, version or
          *     column does not exist.
          */
-        get: operations["read_table_blob_management_v1_table__id__blobs_get"];
+        get: operations["ReadTableBlob"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2274,7 +2277,7 @@ export interface paths {
          *
          *     Requires `can_get_metadata`.
          */
-        post: operations["list_deleted_table_branches_management_v1_table__id__branches_deleted_list_post"];
+        post: operations["ListDeletedTableBranches"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2299,7 +2302,7 @@ export interface paths {
          *     brought back is announced as a `table_branch_created` event. If the store or the database fails part-way the answer
          *     is 503, and the catalog finishes the restore itself.
          */
-        post: operations["restore_table_branch_management_v1_table__id__branches_restore_post"];
+        post: operations["RestoreTableBranch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2316,7 +2319,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Table Changes
+         * Read Table Changes
          * @description Return the rows that changed after one version and up to another, as an Arrow IPC file.
          *
          *     Requires `can_read_data` on the table. The range leaves out `begin_version` and includes `end_version`, which is the
@@ -2329,7 +2332,7 @@ export interface paths {
          *     or one replaced the whole table or rewrote a column in place. In the last two cases, start again from
          *     `begin_version` 0, which answers every row as inserted.
          */
-        post: operations["table_changes_management_v1_table__id__changes_post"];
+        post: operations["ReadTableChanges"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2351,7 +2354,7 @@ export interface paths {
          *
          *     Requires `can_set_contract`. A table without a contract is answered the same way.
          */
-        post: operations["delete_table_contract_management_v1_table__id__contract_delete_post"];
+        post: operations["DeleteTableContract"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2373,7 +2376,7 @@ export interface paths {
          *
          *     Requires `can_get_metadata`.
          */
-        post: operations["describe_table_contract_management_v1_table__id__contract_describe_post"];
+        post: operations["DescribeTableContract"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2403,7 +2406,7 @@ export interface paths {
          *     leaves the current contract as it was. Setting the contract the table already has changes nothing and is not
          *     announced.
          */
-        post: operations["set_table_contract_management_v1_table__id__contract_set_post"];
+        post: operations["SetTableContract"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2434,7 +2437,7 @@ export interface paths {
          *     to a storage location the catalog has not approved for it, and for the `maintain` tier when its maintenance policy
          *     keeps the whole history (code 19); and with 503 when the store does not issue the credential.
          */
-        post: operations["vend_credentials_management_v1_table__id__credentials_post"];
+        post: operations["VendCredentials"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2449,14 +2452,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Table Downstream
+         * Get Table Downstream
          * @description List the tables that were written from a table, and the links between them.
          *
          *     Requires `can_get_metadata` on the table. The answer goes forward at most `depth` links and holds at most 500 tables,
          *     and each link carries the newest commit that declared it. Tables the caller may not see are left out with their links.
          *     `complete` is false when any was left out or more lie beyond.
          */
-        get: operations["table_downstream_management_v1_table__id__downstream_get"];
+        get: operations["GetTableDownstream"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2494,7 +2497,7 @@ export interface paths {
          *     A predicate Lance cannot parse, and a `follows` that names no obligation, are refused with 400. If the store cannot be
          *     read the answer is 503. Either way no obligation is recorded.
          */
-        post: operations["erase_subject_management_v1_table__id__erasure_post"];
+        post: operations["EraseSubject"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2533,7 +2536,7 @@ export interface paths {
          *     `report.complete` covers every version kept on every branch. A data file that no version names and that is younger
          *     than 7 days is not checked, because it may belong to a write still running.
          */
-        post: operations["verify_erasure_management_v1_table__id__erasure__obligation_id__verify_post"];
+        post: operations["VerifyErasure"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2548,13 +2551,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Table History
+         * Get Table History
          * @description The commit log of the table's main branch, newest first, a page at a time: what changed, when and by whom.
          *
          *     Requires `can_get_metadata`. A delete's or an update's `predicate` names row values, so it is left out for a caller
          *     without `can_read_data`. A `page_token` that is not a version number is refused with 400.
          */
-        get: operations["table_history_management_v1_table__id__history_get"];
+        get: operations["GetTableHistory"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2578,7 +2581,7 @@ export interface paths {
          *
          *     Requires `can_get_metadata`. A label that is only a marker has no value.
          */
-        post: operations["describe_table_labels_management_v1_table__id__labels_describe_post"];
+        post: operations["DescribeTableLabels"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2600,7 +2603,7 @@ export interface paths {
          *
          *     Requires `can_label`. A label the table does not carry is answered the same way.
          */
-        post: operations["remove_table_label_management_v1_table__id__labels_remove_post"];
+        post: operations["RemoveTableLabel"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2624,7 +2627,7 @@ export interface paths {
          *     define the label for tables, or the definition does not allow the value. Setting the value the label already has
          *     changes nothing and is not announced.
          */
-        post: operations["set_table_label_management_v1_table__id__labels_set_post"];
+        post: operations["SetTableLabel"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2647,7 +2650,7 @@ export interface paths {
          *     Requires `can_maintain`. While such a key is set, Lance deletes old versions inside an ordinary commit, whatever
          *     should have kept them. A new version is committed only when a key was set.
          */
-        post: operations["disarm_commit_path_cleanup_management_v1_table__id__maintenance_disarm_post"];
+        post: operations["DisarmCommitPathCleanup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2669,7 +2672,7 @@ export interface paths {
          *
          *     Requires `can_drop`. Changes nothing.
          */
-        post: operations["preview_maintenance_management_v1_table__id__maintenance_preview_post"];
+        post: operations["PreviewMaintenance"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2692,7 +2695,7 @@ export interface paths {
          *     Requires `can_drop`. A tagged version is kept, and so is one that a credential the catalog issued may still be
          *     reading. Refused with 409 (code 14) while a tag or branch of the table is being written.
          */
-        post: operations["run_maintenance_management_v1_table__id__maintenance_run_post"];
+        post: operations["RunMaintenance"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2712,7 +2715,7 @@ export interface paths {
          * Delete Table Policy
          * @description Remove the table's maintenance policy; a table with none answers the same. Asks `can_drop` on the table.
          */
-        post: operations["delete_table_policy_management_v1_table__id__policy_delete_post"];
+        post: operations["DeleteTablePolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2735,7 +2738,7 @@ export interface paths {
          *     That is its own policy, else its nearest namespace's, else its project's, else the estate's defaults. Asks
          *     `can_get_metadata` on the table.
          */
-        post: operations["describe_table_policy_management_v1_table__id__policy_describe_post"];
+        post: operations["DescribeTablePolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2758,7 +2761,7 @@ export interface paths {
          *     Asks `can_drop` on the table, since a policy decides which versions are deleted. A table that ends meanwhile answers
          *     409 (code 14).
          */
-        post: operations["set_table_policy_management_v1_table__id__policy_set_post"];
+        post: operations["SetTablePolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2778,7 +2781,7 @@ export interface paths {
          *
          *     Requires `can_get_metadata` on the table. `set_by` names who protected it.
          */
-        get: operations["get_table_protection_management_v1_table__id__protection_get"];
+        get: operations["GetTableProtection"];
         put?: never;
         /**
          * Set Table Protection
@@ -2788,7 +2791,7 @@ export interface paths {
          *     with 409 unless the request sends `force=true`. It can still be written to. The table gets no new version. Protecting
          *     it is refused with 409 while it is being dropped or deregistered.
          */
-        post: operations["set_table_protection_management_v1_table__id__protection_post"];
+        post: operations["SetTableProtection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2803,7 +2806,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Version Provenance
+         * Get Version Provenance
          * @description Describe the commit that made one version of a table, and the tables it read.
          *
          *     Requires `can_get_metadata` on the table. Tables the caller may not see are left out, and `complete` is then false. A
@@ -2812,7 +2815,7 @@ export interface paths {
          *     Refused with 404 when the table has no such branch or no commit of that version is recorded, and with 503 when the
          *     table's branches cannot be read.
          */
-        get: operations["version_provenance_management_v1_table__id__provenance_get"];
+        get: operations["GetVersionProvenance"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2829,7 +2832,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Table Tasks
+         * Get Table Tasks
          * @description Read what is pending for a table and how its last maintenance went.
          *
          *     Requires `can_get_metadata` on the table. `trash` holds one entry for each dropped table of this name that the caller
@@ -2837,7 +2840,7 @@ export interface paths {
          *     data is deleted. `maintenance` is the last maintenance pass of the table that holds the name now, and is left out when
          *     there was none, or when `uuid` names a dropped table.
          */
-        get: operations["table_tasks_management_v1_table__id__tasks_get"];
+        get: operations["GetTableTasks"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2870,7 +2873,7 @@ export interface paths {
          *     tables were dropped under the name and `uuid` is not sent (the error lists them), when another table holds the
          *     name, and when the namespace was replaced or is being dropped. A refused restore leaves the table in the trash.
          */
-        post: operations["undrop_table_management_v1_table__id__undrop_post"];
+        post: operations["UndropTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2885,14 +2888,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Table Upstream
+         * Get Table Upstream
          * @description List the tables a table was written from, and the links between them.
          *
          *     Requires `can_get_metadata` on the table. The answer goes back at most `depth` links and holds at most 500 tables, and
          *     each link carries the newest commit that declared it. Tables the caller may not see are left out with their links.
          *     `complete` is false when any was left out or more lie beyond.
          */
-        get: operations["table_upstream_management_v1_table__id__upstream_get"];
+        get: operations["GetTableUpstream"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2916,7 +2919,7 @@ export interface paths {
          *     filter, every such table is listed. A page may be short, or empty, while more tables follow: read on while the answer
          *     has a `page_token`. A page token this search did not give is refused with 400.
          */
-        get: operations["search_tables_management_v1_tables_get"];
+        get: operations["SearchTables"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2946,7 +2949,7 @@ export interface paths {
          *     still holds a file, before the entry is released, for a location that is not the trashed table's own, and when a
          *     live object holds its name or location again. A uuid with no trash entry is answered 404.
          */
-        delete: operations["end_trash_management_v1_trash__kind___uuid__delete"];
+        delete: operations["EndTrash"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2969,7 +2972,7 @@ export interface paths {
          *     the trashed table's own, and while a live table or a registered clone still uses the bytes. A uuid with no trash
          *     entry is answered 404. Once the bytes are gone, end the entry with `DELETE /management/v1/trash/{kind}/{uuid}`.
          */
-        post: operations["vend_reclaim_credentials_management_v1_trash__kind___uuid__credentials_post"];
+        post: operations["VendReclaimCredentials"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2992,7 +2995,7 @@ export interface paths {
          *     Requires `can_reclaim_trash`. Entries refused often are taken up after the others; the count decides nothing else. A
          *     uuid with no trash entry is answered 404.
          */
-        post: operations["note_trash_refusal_management_v1_trash__kind___uuid__refusals_post"];
+        post: operations["NoteTrashRefusal"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3020,7 +3023,7 @@ export interface paths {
          *     decided for exactly one of them. A uuid with no trash entry is answered 404. After a failure the release can be sent
          *     again.
          */
-        post: operations["release_trash_management_v1_trash__kind___uuid__release_post"];
+        post: operations["ReleaseTrash"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3044,7 +3047,7 @@ export interface paths {
          *     (code 13). A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused
          *     with 406 where authorization is off, and 503 when the authorization service does not answer.
          */
-        post: operations["check_warehouse_access_management_v1_warehouse__id__access_check_post"];
+        post: operations["CheckWarehouseAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3059,7 +3062,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Warehouse Declared Grants
+         * List Warehouse Declared Grants
          * @description List the grants on the warehouse that git declares.
          *
          *     Requires `can_read_assignments` on the warehouse, or `can_declare_grants` on the estate, which the identity that
@@ -3067,7 +3070,7 @@ export interface paths {
          *     identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
          *     store does not answer.
          */
-        get: operations["warehouse_declared_grants_management_v1_warehouse__id__access_declared_get"];
+        get: operations["ListWarehouseDeclaredGrants"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3099,7 +3102,7 @@ export interface paths {
          *     declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
          *     authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
          */
-        post: operations["grant_warehouse_access_management_v1_warehouse__id__access_grant_post"];
+        post: operations["GrantWarehouseAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3123,7 +3126,7 @@ export interface paths {
          *     `can_read_assignments`. Refused with 406 where authorization is off, and 503 when the authorization service does not
          *     answer.
          */
-        post: operations["graph_warehouse_access_management_v1_warehouse__id__access_graph_post"];
+        post: operations["GraphWarehouseAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3147,7 +3150,7 @@ export interface paths {
          *     an action's list may be missing holders. Refused with 406 where authorization is off, and 503 when the
          *     authorization service does not answer.
          */
-        post: operations["list_warehouse_access_management_v1_warehouse__id__access_list_post"];
+        post: operations["ListWarehouseAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3164,13 +3167,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * My Warehouse Permissions
+         * List My Warehouse Permissions
          * @description Tell the caller which `can_*` actions it holds on the warehouse.
          *
          *     Requires `can_get_metadata`. Refused with 406 where authorization is off, and 503 when the authorization service does
          *     not answer.
          */
-        post: operations["my_warehouse_permissions_management_v1_warehouse__id__access_my_permissions_post"];
+        post: operations["ListMyWarehousePermissions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3195,7 +3198,7 @@ export interface paths {
          *     Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
          *     relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
          */
-        post: operations["revoke_warehouse_access_management_v1_warehouse__id__access_revoke_post"];
+        post: operations["RevokeWarehouseAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3218,7 +3221,7 @@ export interface paths {
          *     Requires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.
          *     False where authorization is off. Refused with 503 when the authorization service does not answer.
          */
-        post: operations["get_warehouse_managed_access_management_v1_warehouse__id__managed_access_describe_post"];
+        post: operations["GetWarehouseManagedAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3246,7 +3249,7 @@ export interface paths {
          *     estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
          *     the authorization service does not answer. A repeat changes nothing.
          */
-        post: operations["set_warehouse_managed_access_management_v1_warehouse__id__managed_access_set_post"];
+        post: operations["SetWarehouseManagedAccess"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3267,7 +3270,7 @@ export interface paths {
          *     Only those the caller holds `can_get_metadata` on are answered. A page may be short, or empty, while more warehouses
          *     follow: read on while the answer has a `page_token`.
          */
-        get: operations["list_warehouses_management_v1_warehouses_get"];
+        get: operations["ListWarehouses"];
         put?: never;
         /**
          * Create Warehouse
@@ -3292,7 +3295,7 @@ export interface paths {
          *     as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
          *     that the store could not be tested: send the request again.
          */
-        post: operations["create_warehouse_management_v1_warehouses_post"];
+        post: operations["CreateWarehouse"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3313,7 +3316,7 @@ export interface paths {
          *     Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
          *     applies the declaration. Refused with 404 when the caller may read it and it does not exist.
          */
-        get: operations["get_warehouse_management_v1_warehouses__warehouse_id__get"];
+        get: operations["GetWarehouse"];
         put?: never;
         post?: never;
         /**
@@ -3346,7 +3349,7 @@ export interface paths {
          *     `tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send
          *     the request again to finish.
          */
-        delete: operations["delete_warehouse_management_v1_warehouses__warehouse_id__delete"];
+        delete: operations["DeleteWarehouse"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3370,7 +3373,7 @@ export interface paths {
          *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
          *     a declaration, which only the identity that applies the declaration may change.
          */
-        post: operations["activate_warehouse_management_v1_warehouses__warehouse_id__activate_post"];
+        post: operations["ActivateWarehouse"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3397,7 +3400,7 @@ export interface paths {
          *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
          *     a declaration, which only the identity that applies the declaration may change.
          */
-        post: operations["deactivate_warehouse_management_v1_warehouses__warehouse_id__deactivate_post"];
+        post: operations["DeactivateWarehouse"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3418,7 +3421,7 @@ export interface paths {
          *     Requires `can_read_assignments` on the warehouse. Refused with 400 (code 13) for a malformed `user` or a `relation`
          *     nobody can be granted there, 406 where authorization is off, and 503 when a store does not answer.
          */
-        get: operations["list_warehouse_grants_management_v1_warehouses__warehouse_id__grants_get"];
+        get: operations["ListWarehouseGrants"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3446,7 +3449,7 @@ export interface paths {
          *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
          *     a declaration, which only the identity that applies the declaration may change.
          */
-        post: operations["set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post"];
+        post: operations["SetWarehouseProtection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3473,7 +3476,7 @@ export interface paths {
          *     Refused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the
          *     warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
          */
-        post: operations["release_warehouse_management_v1_warehouses__warehouse_id__release_post"];
+        post: operations["ReleaseWarehouse"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3488,7 +3491,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Warehouse Statistics
+         * Get Warehouse Statistics
          * @description Count the tables and namespaces beneath a warehouse, or beneath one namespace in it.
          *
          *     Requires `can_get_metadata` on the warehouse, and on the namespace when one is named. The counts include tables and
@@ -3499,7 +3502,7 @@ export interface paths {
          *     or the caller may not describe it; 400 when the namespace is not in the warehouse; and 503 when the counts cannot be
          *     read.
          */
-        get: operations["warehouse_statistics_management_v1_warehouses__warehouse_id__statistics_get"];
+        get: operations["GetWarehouseStatistics"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3525,7 +3528,7 @@ export interface paths {
          *
          *     Refused with 403 when the warehouse does not exist, as without the permission.
          */
-        get: operations["list_warehouse_trash_management_v1_warehouses__warehouse_id__trash_get"];
+        get: operations["ListWarehouseTrash"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3556,7 +3559,7 @@ export interface paths {
          *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 406 when it is in
          *     another object store than the catalog's.
          */
-        post: operations["validate_warehouse_credentials_management_v1_warehouses__warehouse_id__validate_post"];
+        post: operations["ValidateWarehouseCredentials"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3571,7 +3574,7 @@ export interface paths {
             cookie?: never;
         };
         /** Readyz */
-        get: operations["readyz_readyz_get"];
+        get: operations["Readyz"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3593,7 +3596,7 @@ export interface paths {
          * Create Materialized View
          * @description Not supported (406): the catalog serves no materialized views.
          */
-        post: operations["create_materialized_view_v1_materialized_view__id__create_post"];
+        post: operations["CreateMaterializedView"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3613,7 +3616,7 @@ export interface paths {
          * Refresh Materialized View
          * @description Not supported (406): the catalog serves no materialized views.
          */
-        post: operations["refresh_materialized_view_v1_materialized_view__id__refresh_post"];
+        post: operations["RefreshMaterializedView"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3649,7 +3652,7 @@ export interface paths {
          *     something, protected, or with dropped objects that could still be restored into it. Refused with 409 (code 14), to be
          *     sent again, while the parent, or the namespace an `Overwrite` replaces, is being dropped.
          */
-        post: operations["create_namespace_v1_namespace__id__create_post"];
+        post: operations["CreateNamespace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3671,7 +3674,7 @@ export interface paths {
          *
          *     Requires `can_get_metadata` on the namespace. Refused with 404 when it does not exist.
          */
-        post: operations["describe_namespace_v1_namespace__id__describe_post"];
+        post: operations["DescribeNamespace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3717,7 +3720,7 @@ export interface paths {
          *     request is dropping the namespace, and for about 15 minutes after one that stopped before it was done. A drop that
          *     can be undone is refused the same way while a namespace above this one, or one inside it, is being dropped.
          */
-        post: operations["drop_namespace_v1_namespace__id__drop_post"];
+        post: operations["DropNamespace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3739,7 +3742,7 @@ export interface paths {
          *
          *     Requires `can_get_metadata` on the namespace.
          */
-        post: operations["namespace_exists_v1_namespace__id__exists_post"];
+        post: operations["NamespaceExists"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3760,7 +3763,7 @@ export interface paths {
          *     Requires `can_get_metadata` on the namespace. Only the namespaces the caller holds `can_get_metadata` on are answered,
          *     in name order. A page may be short, or empty, while more namespaces follow: read on while the answer has a `page_token`.
          */
-        get: operations["list_namespaces_v1_namespace__id__list_get"];
+        get: operations["ListNamespaces"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3784,7 +3787,7 @@ export interface paths {
          *     name order. `include_declared=false` leaves out the tables that were declared and never written to. A page may be
          *     short, or empty, while more tables follow: read on while the answer has a `page_token`.
          */
-        get: operations["list_tables_v1_namespace__id__table_list_get"];
+        get: operations["ListTables"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3812,7 +3815,7 @@ export interface paths {
          *
          *     Refused with 503 when a warehouse's storage has to be read and does not answer.
          */
-        get: operations["list_all_tables_v1_table_get"];
+        get: operations["ListAllTables"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3836,7 +3839,7 @@ export interface paths {
          *
          *     Commit each table with `POST /v1/table/{id}/version/create`, and declare or deregister each with its own call.
          */
-        post: operations["batch_commit_tables_v1_table_batch_commit_post"];
+        post: operations["BatchCommitTables"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3856,7 +3859,7 @@ export interface paths {
          * Batch Create Table Versions
          * @description Not supported (406). Commit each table with `POST /v1/table/{id}/version/create`.
          */
-        post: operations["batch_create_table_versions_v1_table_version_batch_create_post"];
+        post: operations["BatchCreateTableVersions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3873,12 +3876,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Add Columns
+         * Alter Table Add Columns
          * @description Add columns computed from SQL expressions, as one new version of the table.
          *
          *     A column computed from a classified one also needs `can_classify`.
          */
-        post: operations["add_columns_v1_table__id__add_columns_post"];
+        post: operations["AlterTableAddColumns"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3895,10 +3898,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Alter Columns
+         * Alter Table Alter Columns
          * @description Rename columns, or change their type or nullability, as one new version of the table.
          */
-        post: operations["alter_columns_v1_table__id__alter_columns_post"];
+        post: operations["AlterTableAlterColumns"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3922,7 +3925,7 @@ export interface paths {
          *     400 when it exceeds the limit or is not valid, 404 when the table or version does not exist, and 406 for a branch other
          *     than main. The problem body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
          */
-        post: operations["analyze_table_query_plan_v1_table__id__analyze_plan_post"];
+        post: operations["AnalyzeTableQueryPlan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3939,10 +3942,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Backfill Column
+         * Alter Table Backfill Columns
          * @description Not supported (406): the catalog runs no backfill.
          */
-        post: operations["backfill_column_v1_table__id__backfill_column_post"];
+        post: operations["AlterTableBackfillColumns"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3964,7 +3967,7 @@ export interface paths {
          *
          *     Announced as a `table_branch_created` event.
          */
-        post: operations["create_table_branch_v1_table__id__branches_create_post"];
+        post: operations["CreateTableBranch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3996,7 +3999,7 @@ export interface paths {
          *     with 409 (code 19) while a tag names a version on the branch or another branch was created from it: delete that
          *     first. Refused with 409 (code 14) when the branches change or an erasure of the table starts meanwhile: retry it.
          */
-        post: operations["delete_table_branch_v1_table__id__branches_delete_post"];
+        post: operations["DeleteTableBranch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4016,7 +4019,7 @@ export interface paths {
          * List Table Branches
          * @description List the table's branches, a page at a time. Main and deleted branches are not listed.
          */
-        post: operations["list_table_branches_v1_table__id__branches_list_post"];
+        post: operations["ListTableBranches"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4040,7 +4043,7 @@ export interface paths {
          *     `branch` choose what is counted. Refused with 400 when the condition is not valid, and with 404 when the table, version
          *     or branch does not exist.
          */
-        post: operations["count_table_rows_v1_table__id__count_rows_post"];
+        post: operations["CountTableRows"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4077,7 +4080,7 @@ export interface paths {
          *     Refused with 400 when the body is not an Arrow IPC stream, when `storage_options` are sent, or when the properties
          *     ask for a format other than Lance, and with 403 when the namespace does not exist, as without the permission.
          */
-        post: operations["create_table_v1_table__id__create_post"];
+        post: operations["CreateTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4094,12 +4097,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Create Index
+         * Create Table Index
          * @description Not supported (406): build the vector index on your own compute, by calling pylance's `create_index` on the table.
          *
          *     Open the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.
          */
-        post: operations["create_index_v1_table__id__create_index_post"];
+        post: operations["CreateTableIndex"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4116,12 +4119,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Create Scalar Index
+         * Create Table Scalar Index
          * @description Not supported (406): build the index on your own compute, by calling pylance's `create_scalar_index` on the table.
          *
          *     Open the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.
          */
-        post: operations["create_scalar_index_v1_table__id__create_scalar_index_post"];
+        post: operations["CreateTableScalarIndex"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4152,7 +4155,7 @@ export interface paths {
          *     does not exist, as without the permission, 406 when it sends other `properties`, which a declaration cannot keep,
          *     and 409 when the name is taken. When credentials were asked for and cannot be issued, the declaration is undone.
          */
-        post: operations["declare_table_v1_table__id__declare_post"];
+        post: operations["DeclareTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4180,7 +4183,7 @@ export interface paths {
          *     Refused with 400 when the condition is not valid, with 404 when the branch does not exist, and with 403 when the
          *     table does not, as without the permission.
          */
-        post: operations["delete_from_table_v1_table__id__delete_post"];
+        post: operations["DeleteFromTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4211,7 +4214,7 @@ export interface paths {
          *     Refused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless
          *     `force=true`, or while maintenance or a branch operation holds its history.
          */
-        post: operations["deregister_table_v1_table__id__deregister_post"];
+        post: operations["DeregisterTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4244,7 +4247,7 @@ export interface paths {
          *     Refused with 400 when both `version` and `tag` are sent, 404 when the table, version or tag does not exist, and 406 for
          *     a branch other than main, or a tag on one.
          */
-        post: operations["describe_table_v1_table__id__describe_post"];
+        post: operations["DescribeTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4276,7 +4279,7 @@ export interface paths {
          *     `force=true`, or when another request changed it meanwhile. A drop that keeps a recovery window is also refused with
          *     409 while another request drops a namespace above the table. After a 5xx error the drop may still complete by itself.
          */
-        post: operations["drop_table_v1_table__id__drop_post"];
+        post: operations["DropTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4293,10 +4296,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Drop Columns
+         * Alter Table Drop Columns
          * @description Drop the named columns, as one new version of the table.
          */
-        post: operations["drop_columns_v1_table__id__drop_columns_post"];
+        post: operations["AlterTableDropColumns"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4319,7 +4322,7 @@ export interface paths {
          *     Requires `can_get_metadata` on the table. Answered with 200 and an empty body when it exists, and with 404 when the
          *     table or the `version` asked for does not.
          */
-        post: operations["table_exists_v1_table__id__exists_post"];
+        post: operations["TableExists"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4342,7 +4345,7 @@ export interface paths {
          *     Requires `can_read_data` on the table. Refused with 400 when the query is not valid, 404 when the table or version does
          *     not exist, and 406 for a branch other than main.
          */
-        post: operations["explain_table_query_plan_v1_table__id__explain_plan_post"];
+        post: operations["ExplainTableQueryPlan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4365,7 +4368,7 @@ export interface paths {
          *     `page_token`, `limit` and `version` are read from the request body and refused in the query. A `branch` is refused with
          *     406.
          */
-        post: operations["list_table_indices_v1_table__id__index_list_post"];
+        post: operations["ListTableIndices"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4389,7 +4392,7 @@ export interface paths {
          *     the path is refused with 400. A system index is refused with 406, and one the table does not hold with 404 (code
          *     6).
          */
-        post: operations["drop_table_index_v1_table__id__index__index_name__drop_post"];
+        post: operations["DropTableIndex"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4411,7 +4414,7 @@ export interface paths {
          *
          *     A `branch` is refused with 406, and a body naming another index than the path with 400.
          */
-        post: operations["describe_table_index_stats_v1_table__id__index__index_name__stats_post"];
+        post: operations["DescribeTableIndexStats"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4444,7 +4447,7 @@ export interface paths {
          *     and when a value cannot be cast; with 404 when the branch does not exist; and with 403 when the table does not, as
          *     without the permission.
          */
-        post: operations["insert_into_table_v1_table__id__insert_post"];
+        post: operations["InsertIntoTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4477,7 +4480,7 @@ export interface paths {
          *     exist, 403 when the table does not, as without the permission, and 406 when `timeout` is sent, which is not
          *     supported.
          */
-        post: operations["merge_insert_into_table_v1_table__id__merge_insert_post"];
+        post: operations["MergeInsertIntoTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4504,7 +4507,7 @@ export interface paths {
          *     table or version does not exist; and with 406 for a branch other than main, which queries do not support. The problem
          *     body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
          */
-        post: operations["query_table_v1_table__id__query_post"];
+        post: operations["QueryTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4540,7 +4543,7 @@ export interface paths {
          *     14) while another request is changing the table or the namespace; retry that one. A refused registration leaves
          *     nothing behind. When undoing it fails, the error says so and the catalog finishes later.
          */
-        post: operations["register_table_v1_table__id__register_post"];
+        post: operations["RegisterTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4572,7 +4575,7 @@ export interface paths {
          *     not exist, as without the permission, and 409 when the new name is taken, while the table is protected, unless
          *     `force=true`, or when another request is moving the table or dropping the destination.
          */
-        post: operations["rename_table_v1_table__id__rename_post"];
+        post: operations["RenameTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4602,7 +4605,7 @@ export interface paths {
          *     Refused with 404 when the branch or the version does not exist, and with 403 when the table does not, as without
          *     the permission.
          */
-        post: operations["restore_table_v1_table__id__restore_post"];
+        post: operations["RestoreTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4628,7 +4631,7 @@ export interface paths {
          *     A body branch that differs from the query's is refused with 400. So is a key under `lineage.*` or `rask.*`, set or
          *     null, and a key that turns on a Lance feature the catalog does not serve.
          */
-        post: operations["update_table_schema_metadata_v1_table__id__schema_metadata_update_post"];
+        post: operations["UpdateTableSchemaMetadata"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4651,7 +4654,7 @@ export interface paths {
          *     Requires `can_get_metadata` on the table. The numbers are of main's latest version. A branch other than main is refused
          *     with 406.
          */
-        post: operations["get_table_stats_v1_table__id__stats_post"];
+        post: operations["GetTableStats"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4674,7 +4677,7 @@ export interface paths {
          *     A tagged version is kept when old versions are cleaned up. A name under `rask.clone.` or `rask.trash.` is the
          *     catalog's own and is refused with 400.
          */
-        post: operations["create_table_tag_v1_table__id__tags_create_post"];
+        post: operations["CreateTableTag"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4698,7 +4701,7 @@ export interface paths {
          *     protection does not prevent it. A name under `rask.clone.` or `rask.trash.` is the catalog's own and is refused with
          *     400.
          */
-        post: operations["delete_table_tag_v1_table__id__tags_delete_post"];
+        post: operations["DeleteTableTag"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4718,7 +4721,7 @@ export interface paths {
          * List Table Tags
          * @description List the table's tags, a page at a time.
          */
-        post: operations["list_table_tags_v1_table__id__tags_list_post"];
+        post: operations["ListTableTags"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4741,7 +4744,7 @@ export interface paths {
          *     The event carries the new version. A tag that already names the version is left as it is, and nothing is announced. A
          *     name under `rask.clone.` or `rask.trash.` is the catalog's own and is refused with 400.
          */
-        post: operations["update_table_tag_v1_table__id__tags_update_post"];
+        post: operations["UpdateTableTag"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4761,7 +4764,7 @@ export interface paths {
          * Get Table Tag Version
          * @description The table version a tag points to.
          */
-        post: operations["get_table_tag_version_v1_table__id__tags_version_post"];
+        post: operations["GetTableTagVersion"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4790,7 +4793,7 @@ export interface paths {
          *     Refused with 400 when an expression is not valid, 404 when the branch does not exist, 403 when the table does not,
          *     as without the permission, and 406 when `properties` are sent, which an update cannot keep.
          */
-        post: operations["update_table_v1_table__id__update_post"];
+        post: operations["UpdateTable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4814,7 +4817,7 @@ export interface paths {
          *     `can_classify` too when the body also changes a `rask.*` key or sets `replace`. Each `rask.*` value set needs
          *     `can_apply` on that classification. A field the table does not have is refused with 404.
          */
-        post: operations["update_field_metadata_v1_table__id__update_field_metadata_post"];
+        post: operations["UpdateFieldMetadata"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4842,7 +4845,7 @@ export interface paths {
          *     Refused with 409 when another writer has taken the version. A branch the table does not have is answered 404 (code
          *     22); create one with `POST /v1/table/{id}/branches/create`.
          */
-        post: operations["create_table_version_v1_table__id__version_create_post"];
+        post: operations["CreateTableVersion"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4869,7 +4872,7 @@ export interface paths {
          *     holds is refused with 409, which names the holder; tag a version to keep it. Also refused with 409 while a tag or
          *     branch of the table is being written. Every range is checked before anything is deleted.
          */
-        post: operations["batch_delete_table_versions_v1_table__id__version_delete_post"];
+        post: operations["BatchDeleteTableVersions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4891,7 +4894,7 @@ export interface paths {
          *
          *     A version or a branch the table does not have is answered 404.
          */
-        post: operations["describe_table_version_v1_table__id__version_describe_post"];
+        post: operations["DescribeTableVersion"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4914,7 +4917,7 @@ export interface paths {
          *     A branch the table does not have is answered 404 (code 22), and a `page_token` that is not a version number is
          *     refused with 400.
          */
-        post: operations["list_table_versions_v1_table__id__version_list_post"];
+        post: operations["ListTableVersions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4936,7 +4939,7 @@ export interface paths {
          *
          *     An id that names no table, or a body naming another id than the path, is refused with 400.
          */
-        post: operations["alter_transaction_v1_transaction__id__alter_post"];
+        post: operations["AlterTransaction"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4960,7 +4963,7 @@ export interface paths {
          *     `Running` once it cannot and the table's bytes wait to be deleted; a drop that destroys the table is `Running` from
          *     the start. After an undrop, or once the bytes are deleted, the id names nothing.
          */
-        post: operations["describe_transaction_v1_transaction__id__describe_post"];
+        post: operations["DescribeTransaction"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9253,11 +9256,13 @@ export interface components {
         };
         /**
          * MeResponse
-         * @description Who the caller is, and what it may do across the estate.
+         * @description Who the caller is, what it may do across the estate, and the catalog that answers it.
          */
         MeResponse: {
             /** Can Create Project */
             can_create_project: boolean;
+            /** Catalog Version */
+            catalog_version: string | null;
             /** Email */
             email: string | null;
             /** Estate Admin */
@@ -9266,6 +9271,8 @@ export interface components {
             name: string | null;
             /** Projects */
             projects: components["schemas"]["MeProject"][];
+            /** Read Only */
+            read_only: boolean;
             /** Sub */
             sub: string;
             /** Unanswered */
@@ -11322,7 +11329,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    livez_livez_get: {
+    Livez: {
         parameters: {
             query?: never;
             header?: never;
@@ -11360,7 +11367,7 @@ export interface operations {
             };
         };
     };
-    check_access_management_v1_access_check_post: {
+    CheckAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11416,7 +11423,7 @@ export interface operations {
             };
         };
     };
-    expand_access_management_v1_access_expand_post: {
+    ExpandAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11472,7 +11479,7 @@ export interface operations {
             };
         };
     };
-    list_access_objects_management_v1_access_list_objects_post: {
+    ListAccessObjects: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11528,7 +11535,7 @@ export interface operations {
             };
         };
     };
-    list_access_users_management_v1_access_list_users_post: {
+    ListAccessUsers: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11584,7 +11591,7 @@ export interface operations {
             };
         };
     };
-    get_access_model_management_v1_access_model_get: {
+    GetAccessModel: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11636,7 +11643,7 @@ export interface operations {
             };
         };
     };
-    my_permissions_on_many_management_v1_access_my_permissions_post: {
+    ListMyPermissions: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11692,7 +11699,7 @@ export interface operations {
             };
         };
     };
-    read_principal_management_v1_access_principals__principal__get: {
+    ReadPrincipal: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11747,7 +11754,7 @@ export interface operations {
             };
         };
     };
-    delete_principal_management_v1_access_principals__principal__delete: {
+    DeletePrincipal: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11802,7 +11809,7 @@ export interface operations {
             };
         };
     };
-    simulate_access_management_v1_access_simulate_post: {
+    SimulateAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11858,7 +11865,7 @@ export interface operations {
             };
         };
     };
-    read_access_tuples_management_v1_access_tuples_get: {
+    ReadAccessTuples: {
         parameters: {
             query?: {
                 /** @description Only tuples on objects of this type, such as `table`. Needs `user`. */
@@ -11919,7 +11926,7 @@ export interface operations {
             };
         };
     };
-    write_access_tuple_management_v1_access_tuples_post: {
+    WriteAccessTuple: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -11975,7 +11982,7 @@ export interface operations {
             };
         };
     };
-    delete_access_tuple_management_v1_access_tuples_delete: {
+    DeleteAccessTuple: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12031,7 +12038,7 @@ export interface operations {
             };
         };
     };
-    grant_classification_access_management_v1_classification__id__access_grant_post: {
+    GrantClassificationAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12089,7 +12096,7 @@ export interface operations {
             };
         };
     };
-    my_classification_permissions_management_v1_classification__id__access_my_permissions_post: {
+    ListMyClassificationPermissions: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12143,7 +12150,7 @@ export interface operations {
             };
         };
     };
-    revoke_classification_access_management_v1_classification__id__access_revoke_post: {
+    RevokeClassificationAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12201,7 +12208,7 @@ export interface operations {
             };
         };
     };
-    list_clone_endings_management_v1_clone_endings_get: {
+    ListCloneEndings: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12253,7 +12260,7 @@ export interface operations {
             };
         };
     };
-    finish_clone_ending_management_v1_clone_endings__digest___filing__finish_post: {
+    FinishCloneEnding: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12308,7 +12315,7 @@ export interface operations {
             };
         };
     };
-    follow_commit_events_management_v1_commit_events_get: {
+    FollowCommitEvents: {
         parameters: {
             query?: {
                 /** @description The cursor of the last page the caller read. Omit it for the newest events; 0 reads from the oldest event still kept. */
@@ -12368,7 +12375,7 @@ export interface operations {
             };
         };
     };
-    decide_check_management_v1_decisions_check_post: {
+    CheckDecision: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12424,7 +12431,7 @@ export interface operations {
             };
         };
     };
-    decide_list_users_management_v1_decisions_list_users_post: {
+    ListDecisionUsers: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12480,7 +12487,7 @@ export interface operations {
             };
         };
     };
-    list_erasure_obligations_management_v1_erasures_get: {
+    ListErasureObligations: {
         parameters: {
             query?: {
                 limit?: number;
@@ -12535,7 +12542,7 @@ export interface operations {
             };
         };
     };
-    poll_control_events_management_v1_events_get: {
+    PollControlEvents: {
         parameters: {
             query?: {
                 /** @description The last cursor the caller was answered. 0 answers the newest events. */
@@ -12589,7 +12596,7 @@ export interface operations {
             };
         };
     };
-    list_refused_events_management_v1_events_owed_refused_get: {
+    ListRefusedEvents: {
         parameters: {
             query?: {
                 /** @description The `next` an earlier page answered, to read the page after it. */
@@ -12644,7 +12651,7 @@ export interface operations {
             };
         };
     };
-    end_refused_event_management_v1_events_owed__event_id__delete: {
+    EndRefusedEvent: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12698,7 +12705,7 @@ export interface operations {
             };
         };
     };
-    retry_refused_event_management_v1_events_owed__event_id__retry_post: {
+    RetryRefusedEvent: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12752,7 +12759,7 @@ export interface operations {
             };
         };
     };
-    grant_census_management_v1_grants_census_get: {
+    GetGrantCensus: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12804,7 +12811,7 @@ export interface operations {
             };
         };
     };
-    revoke_ghost_grants_management_v1_grants_ghosts_revoke_post: {
+    RevokeGhostGrants: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12860,7 +12867,7 @@ export interface operations {
             };
         };
     };
-    rebuild_links_management_v1_grants_links_rebuild_post: {
+    RebuildContainerLinks: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12916,7 +12923,7 @@ export interface operations {
             };
         };
     };
-    rebuild_warehouse_tenancy_management_v1_grants_tenancy_rebuild_post: {
+    RebuildWarehouseTenancy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -12972,7 +12979,7 @@ export interface operations {
             };
         };
     };
-    list_due_maintenance_management_v1_maintenance_due_get: {
+    ListDueMaintenance: {
         parameters: {
             query?: {
                 limit?: number;
@@ -13027,7 +13034,7 @@ export interface operations {
             };
         };
     };
-    get_me_management_v1_me_get: {
+    GetMe: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13079,7 +13086,7 @@ export interface operations {
             };
         };
     };
-    check_namespace_access_management_v1_namespace__id__access_check_post: {
+    CheckNamespaceAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13137,7 +13144,7 @@ export interface operations {
             };
         };
     };
-    namespace_declared_grants_management_v1_namespace__id__access_declared_get: {
+    ListNamespaceDeclaredGrants: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13191,7 +13198,7 @@ export interface operations {
             };
         };
     };
-    grant_namespace_access_management_v1_namespace__id__access_grant_post: {
+    GrantNamespaceAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13249,7 +13256,7 @@ export interface operations {
             };
         };
     };
-    graph_namespace_access_management_v1_namespace__id__access_graph_post: {
+    GraphNamespaceAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13303,7 +13310,7 @@ export interface operations {
             };
         };
     };
-    list_namespace_access_management_v1_namespace__id__access_list_post: {
+    ListNamespaceAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13357,7 +13364,7 @@ export interface operations {
             };
         };
     };
-    my_namespace_permissions_management_v1_namespace__id__access_my_permissions_post: {
+    ListMyNamespacePermissions: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13411,7 +13418,7 @@ export interface operations {
             };
         };
     };
-    revoke_namespace_access_management_v1_namespace__id__access_revoke_post: {
+    RevokeNamespaceAccess: {
         parameters: {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
@@ -13471,7 +13478,7 @@ export interface operations {
             };
         };
     };
-    list_namespace_grants_management_v1_namespace__id__grants_get: {
+    ListNamespaceGrants: {
         parameters: {
             query?: {
                 /** @description List this subject's grants: a principal key (`<idp-id>~<subject>`), `user:<id>`, or a role's assignees (`role:<id>#assignee`). */
@@ -13535,7 +13542,7 @@ export interface operations {
             };
         };
     };
-    describe_namespace_labels_management_v1_namespace__id__labels_describe_post: {
+    DescribeNamespaceLabels: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13589,7 +13596,7 @@ export interface operations {
             };
         };
     };
-    remove_namespace_label_management_v1_namespace__id__labels_remove_post: {
+    RemoveNamespaceLabel: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13647,7 +13654,7 @@ export interface operations {
             };
         };
     };
-    set_namespace_label_management_v1_namespace__id__labels_set_post: {
+    SetNamespaceLabel: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13705,7 +13712,7 @@ export interface operations {
             };
         };
     };
-    get_namespace_managed_access_management_v1_namespace__id__managed_access_describe_post: {
+    GetNamespaceManagedAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13759,7 +13766,7 @@ export interface operations {
             };
         };
     };
-    set_namespace_managed_access_management_v1_namespace__id__managed_access_set_post: {
+    SetNamespaceManagedAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13817,7 +13824,7 @@ export interface operations {
             };
         };
     };
-    delete_namespace_policy_management_v1_namespace__id__policy_delete_post: {
+    DeleteNamespacePolicy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13871,7 +13878,7 @@ export interface operations {
             };
         };
     };
-    describe_namespace_policy_management_v1_namespace__id__policy_describe_post: {
+    DescribeNamespacePolicy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13925,7 +13932,7 @@ export interface operations {
             };
         };
     };
-    set_namespace_policy_management_v1_namespace__id__policy_set_post: {
+    SetNamespacePolicy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -13983,7 +13990,7 @@ export interface operations {
             };
         };
     };
-    get_namespace_protection_management_v1_namespace__id__protection_get: {
+    GetNamespaceProtection: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14037,7 +14044,7 @@ export interface operations {
             };
         };
     };
-    set_namespace_protection_management_v1_namespace__id__protection_post: {
+    SetNamespaceProtection: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14095,7 +14102,7 @@ export interface operations {
             };
         };
     };
-    namespace_tasks_management_v1_namespace__id__tasks_get: {
+    ListNamespaceTasks: {
         parameters: {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
@@ -14151,7 +14158,7 @@ export interface operations {
             };
         };
     };
-    undrop_namespace_management_v1_namespace__id__undrop_post: {
+    UndropNamespace: {
         parameters: {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
@@ -14210,7 +14217,7 @@ export interface operations {
             };
         };
     };
-    name_principals_management_v1_principals_names_post: {
+    GetPrincipalNames: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14266,7 +14273,7 @@ export interface operations {
             };
         };
     };
-    search_principals_management_v1_principals_search_post: {
+    SearchPrincipals: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14322,7 +14329,7 @@ export interface operations {
             };
         };
     };
-    delete_project_policy_management_v1_project__id__policy_delete_post: {
+    DeleteProjectPolicy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14376,7 +14383,7 @@ export interface operations {
             };
         };
     };
-    describe_project_policy_management_v1_project__id__policy_describe_post: {
+    DescribeProjectPolicy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14430,7 +14437,7 @@ export interface operations {
             };
         };
     };
-    set_project_policy_management_v1_project__id__policy_set_post: {
+    SetProjectPolicy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14488,7 +14495,7 @@ export interface operations {
             };
         };
     };
-    list_projects_management_v1_projects_get: {
+    ListProjects: {
         parameters: {
             query?: {
                 page_token?: string | null;
@@ -14543,7 +14550,7 @@ export interface operations {
             };
         };
     };
-    create_project_management_v1_projects_post: {
+    CreateProject: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14599,7 +14606,7 @@ export interface operations {
             };
         };
     };
-    check_project_access_management_v1_projects__id__access_check_post: {
+    CheckProjectAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14657,7 +14664,7 @@ export interface operations {
             };
         };
     };
-    project_declared_grants_management_v1_projects__id__access_declared_get: {
+    ListProjectDeclaredGrants: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14711,7 +14718,7 @@ export interface operations {
             };
         };
     };
-    grant_project_access_management_v1_projects__id__access_grant_post: {
+    GrantProjectAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14769,7 +14776,7 @@ export interface operations {
             };
         };
     };
-    graph_project_access_management_v1_projects__id__access_graph_post: {
+    GraphProjectAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14823,7 +14830,7 @@ export interface operations {
             };
         };
     };
-    list_project_access_management_v1_projects__id__access_list_post: {
+    ListProjectAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14877,7 +14884,7 @@ export interface operations {
             };
         };
     };
-    my_project_permissions_management_v1_projects__id__access_my_permissions_post: {
+    ListMyProjectPermissions: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14931,7 +14938,7 @@ export interface operations {
             };
         };
     };
-    revoke_project_access_management_v1_projects__id__access_revoke_post: {
+    RevokeProjectAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -14989,7 +14996,7 @@ export interface operations {
             };
         };
     };
-    list_project_grants_management_v1_projects__id__grants_get: {
+    ListProjectGrants: {
         parameters: {
             query?: {
                 /** @description List this subject's grants: a principal key (`<idp-id>~<subject>`), `user:<id>`, or a role's assignees (`role:<id>#assignee`). */
@@ -15053,7 +15060,7 @@ export interface operations {
             };
         };
     };
-    list_label_definitions_management_v1_projects__id__labels_get: {
+    ListLabelDefinitions: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15107,7 +15114,7 @@ export interface operations {
             };
         };
     };
-    define_label_management_v1_projects__id__labels_define_post: {
+    DefineLabel: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15165,7 +15172,7 @@ export interface operations {
             };
         };
     };
-    list_labelled_objects_management_v1_projects__id__labels_objects_get: {
+    ListLabelledObjects: {
         parameters: {
             query?: {
                 /** @description Only the objects carrying this label. */
@@ -15224,7 +15231,7 @@ export interface operations {
             };
         };
     };
-    delete_label_definition_management_v1_projects__id__labels__name__delete_post: {
+    DeleteLabelDefinition: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15279,7 +15286,7 @@ export interface operations {
             };
         };
     };
-    list_project_policies_management_v1_projects__id__policies_get: {
+    ListProjectPolicies: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15333,7 +15340,7 @@ export interface operations {
             };
         };
     };
-    get_project_management_v1_projects__project_id__get: {
+    GetProject: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15387,7 +15394,7 @@ export interface operations {
             };
         };
     };
-    delete_project_management_v1_projects__project_id__delete: {
+    DeleteProject: {
         parameters: {
             query?: {
                 force?: boolean;
@@ -15445,7 +15452,7 @@ export interface operations {
             };
         };
     };
-    list_members_management_v1_projects__project_id__members_get: {
+    ListMembers: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15499,7 +15506,7 @@ export interface operations {
             };
         };
     };
-    grant_member_management_v1_projects__project_id__members_put: {
+    GrantMember: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15557,7 +15564,7 @@ export interface operations {
             };
         };
     };
-    revoke_member_management_v1_projects__project_id__members_delete: {
+    RevokeMember: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15615,7 +15622,7 @@ export interface operations {
             };
         };
     };
-    set_project_protection_management_v1_projects__project_id__protection_post: {
+    SetProjectProtection: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15673,7 +15680,7 @@ export interface operations {
             };
         };
     };
-    release_project_management_v1_projects__project_id__release_post: {
+    ReleaseProject: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15727,7 +15734,7 @@ export interface operations {
             };
         };
     };
-    list_roles_management_v1_projects__project_id__roles_get: {
+    ListRoles: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15781,7 +15788,7 @@ export interface operations {
             };
         };
     };
-    create_role_management_v1_projects__project_id__roles_post: {
+    CreateRole: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15848,7 +15855,7 @@ export interface operations {
             };
         };
     };
-    get_role_management_v1_projects__project_id__roles__role_id__get: {
+    GetRole: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15903,7 +15910,7 @@ export interface operations {
             };
         };
     };
-    delete_role_management_v1_projects__project_id__roles__role_id__delete: {
+    DeleteRole: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -15958,7 +15965,7 @@ export interface operations {
             };
         };
     };
-    assign_role_management_v1_projects__project_id__roles__role_id__assignees_put: {
+    AssignRole: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16017,7 +16024,7 @@ export interface operations {
             };
         };
     };
-    unassign_role_management_v1_projects__project_id__roles__role_id__assignees_delete: {
+    UnassignRole: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16076,7 +16083,7 @@ export interface operations {
             };
         };
     };
-    describe_role_management_v1_projects__project_id__roles__role_id__description_put: {
+    SetRoleDescription: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16135,7 +16142,7 @@ export interface operations {
             };
         };
     };
-    add_role_owner_management_v1_projects__project_id__roles__role_id__owners_put: {
+    AddRoleOwner: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16194,7 +16201,7 @@ export interface operations {
             };
         };
     };
-    remove_role_owner_management_v1_projects__project_id__roles__role_id__owners_delete: {
+    RemoveRoleOwner: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16253,7 +16260,7 @@ export interface operations {
             };
         };
     };
-    release_role_management_v1_projects__project_id__roles__role_id__release_post: {
+    ReleaseRole: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16308,7 +16315,7 @@ export interface operations {
             };
         };
     };
-    check_table_access_management_v1_table__id__access_check_post: {
+    CheckTableAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16366,7 +16373,7 @@ export interface operations {
             };
         };
     };
-    grant_table_access_management_v1_table__id__access_grant_post: {
+    GrantTableAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16424,7 +16431,7 @@ export interface operations {
             };
         };
     };
-    graph_table_access_management_v1_table__id__access_graph_post: {
+    GraphTableAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16478,7 +16485,7 @@ export interface operations {
             };
         };
     };
-    list_table_access_management_v1_table__id__access_list_post: {
+    ListTableAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16532,7 +16539,7 @@ export interface operations {
             };
         };
     };
-    my_table_permissions_management_v1_table__id__access_my_permissions_post: {
+    ListMyTablePermissions: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16586,7 +16593,7 @@ export interface operations {
             };
         };
     };
-    revoke_table_access_management_v1_table__id__access_revoke_post: {
+    RevokeTableAccess: {
         parameters: {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
@@ -16646,7 +16653,7 @@ export interface operations {
             };
         };
     };
-    read_table_blob_management_v1_table__id__blobs_get: {
+    ReadTableBlob: {
         parameters: {
             query: {
                 column: string;
@@ -16729,7 +16736,7 @@ export interface operations {
             };
         };
     };
-    list_deleted_table_branches_management_v1_table__id__branches_deleted_list_post: {
+    ListDeletedTableBranches: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16783,7 +16790,7 @@ export interface operations {
             };
         };
     };
-    restore_table_branch_management_v1_table__id__branches_restore_post: {
+    RestoreTableBranch: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16841,7 +16848,7 @@ export interface operations {
             };
         };
     };
-    table_changes_management_v1_table__id__changes_post: {
+    ReadTableChanges: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16899,7 +16906,7 @@ export interface operations {
             };
         };
     };
-    delete_table_contract_management_v1_table__id__contract_delete_post: {
+    DeleteTableContract: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -16953,7 +16960,7 @@ export interface operations {
             };
         };
     };
-    describe_table_contract_management_v1_table__id__contract_describe_post: {
+    DescribeTableContract: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17007,7 +17014,7 @@ export interface operations {
             };
         };
     };
-    set_table_contract_management_v1_table__id__contract_set_post: {
+    SetTableContract: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17067,7 +17074,7 @@ export interface operations {
             };
         };
     };
-    vend_credentials_management_v1_table__id__credentials_post: {
+    VendCredentials: {
         parameters: {
             query?: {
                 /** @description What the credential may do. `read` reads the table and needs `can_read_data`. `write` also puts data, transaction, deletion and index files and a staged manifest, which the `CreateTableVersion` operation then commits, and needs `can_write_data`. `maintain` reads every file of the table and deletes any of them, the branches' files included, but not the entries under `_refs/` that define its tags and branches. It puts nothing, and needs `can_vend_maintain`. */
@@ -17125,7 +17132,7 @@ export interface operations {
             };
         };
     };
-    table_downstream_management_v1_table__id__downstream_get: {
+    GetTableDownstream: {
         parameters: {
             query?: {
                 /** @description How many links to walk from the table, at most 20. */
@@ -17181,7 +17188,7 @@ export interface operations {
             };
         };
     };
-    erase_subject_management_v1_table__id__erasure_post: {
+    EraseSubject: {
         parameters: {
             query?: {
                 /** @description Ignored: an erasure always covers main and every branch. */
@@ -17241,7 +17248,7 @@ export interface operations {
             };
         };
     };
-    verify_erasure_management_v1_table__id__erasure__obligation_id__verify_post: {
+    VerifyErasure: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17300,7 +17307,7 @@ export interface operations {
             };
         };
     };
-    table_history_management_v1_table__id__history_get: {
+    GetTableHistory: {
         parameters: {
             query?: {
                 limit?: number;
@@ -17357,7 +17364,7 @@ export interface operations {
             };
         };
     };
-    describe_table_labels_management_v1_table__id__labels_describe_post: {
+    DescribeTableLabels: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17411,7 +17418,7 @@ export interface operations {
             };
         };
     };
-    remove_table_label_management_v1_table__id__labels_remove_post: {
+    RemoveTableLabel: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17469,7 +17476,7 @@ export interface operations {
             };
         };
     };
-    set_table_label_management_v1_table__id__labels_set_post: {
+    SetTableLabel: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17527,7 +17534,7 @@ export interface operations {
             };
         };
     };
-    disarm_commit_path_cleanup_management_v1_table__id__maintenance_disarm_post: {
+    DisarmCommitPathCleanup: {
         parameters: {
             query?: {
                 /** @description The branch to disarm; omit for main. */
@@ -17583,7 +17590,7 @@ export interface operations {
             };
         };
     };
-    preview_maintenance_management_v1_table__id__maintenance_preview_post: {
+    PreviewMaintenance: {
         parameters: {
             query?: {
                 /** @description The branch to preview; omit for main. */
@@ -17643,7 +17650,7 @@ export interface operations {
             };
         };
     };
-    run_maintenance_management_v1_table__id__maintenance_run_post: {
+    RunMaintenance: {
         parameters: {
             query?: {
                 /** @description The branch whose own versions are deleted; omit for main. */
@@ -17703,7 +17710,7 @@ export interface operations {
             };
         };
     };
-    delete_table_policy_management_v1_table__id__policy_delete_post: {
+    DeleteTablePolicy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17757,7 +17764,7 @@ export interface operations {
             };
         };
     };
-    describe_table_policy_management_v1_table__id__policy_describe_post: {
+    DescribeTablePolicy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17811,7 +17818,7 @@ export interface operations {
             };
         };
     };
-    set_table_policy_management_v1_table__id__policy_set_post: {
+    SetTablePolicy: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17869,7 +17876,7 @@ export interface operations {
             };
         };
     };
-    get_table_protection_management_v1_table__id__protection_get: {
+    GetTableProtection: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17923,7 +17930,7 @@ export interface operations {
             };
         };
     };
-    set_table_protection_management_v1_table__id__protection_post: {
+    SetTableProtection: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -17981,7 +17988,7 @@ export interface operations {
             };
         };
     };
-    version_provenance_management_v1_table__id__provenance_get: {
+    GetVersionProvenance: {
         parameters: {
             query: {
                 /** @description The version whose commit to answer. */
@@ -18039,7 +18046,7 @@ export interface operations {
             };
         };
     };
-    table_tasks_management_v1_table__id__tasks_get: {
+    GetTableTasks: {
         parameters: {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
@@ -18095,7 +18102,7 @@ export interface operations {
             };
         };
     };
-    undrop_table_management_v1_table__id__undrop_post: {
+    UndropTable: {
         parameters: {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
@@ -18154,7 +18161,7 @@ export interface operations {
             };
         };
     };
-    table_upstream_management_v1_table__id__upstream_get: {
+    GetTableUpstream: {
         parameters: {
             query?: {
                 /** @description How many links to walk from the table, at most 20. */
@@ -18210,7 +18217,7 @@ export interface operations {
             };
         };
     };
-    search_tables_management_v1_tables_get: {
+    SearchTables: {
         parameters: {
             query?: {
                 /** @description Text a table's name holds, whatever its case (`orders` finds `acme$sales$Orders`), or a table's uuid, which finds that table. At most 255 characters. */
@@ -18273,7 +18280,7 @@ export interface operations {
             };
         };
     };
-    end_trash_management_v1_trash__kind___uuid__delete: {
+    EndTrash: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18332,7 +18339,7 @@ export interface operations {
             };
         };
     };
-    vend_reclaim_credentials_management_v1_trash__kind___uuid__credentials_post: {
+    VendReclaimCredentials: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18387,7 +18394,7 @@ export interface operations {
             };
         };
     };
-    note_trash_refusal_management_v1_trash__kind___uuid__refusals_post: {
+    NoteTrashRefusal: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18446,7 +18453,7 @@ export interface operations {
             };
         };
     };
-    release_trash_management_v1_trash__kind___uuid__release_post: {
+    ReleaseTrash: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18501,7 +18508,7 @@ export interface operations {
             };
         };
     };
-    check_warehouse_access_management_v1_warehouse__id__access_check_post: {
+    CheckWarehouseAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18559,7 +18566,7 @@ export interface operations {
             };
         };
     };
-    warehouse_declared_grants_management_v1_warehouse__id__access_declared_get: {
+    ListWarehouseDeclaredGrants: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18613,7 +18620,7 @@ export interface operations {
             };
         };
     };
-    grant_warehouse_access_management_v1_warehouse__id__access_grant_post: {
+    GrantWarehouseAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18671,7 +18678,7 @@ export interface operations {
             };
         };
     };
-    graph_warehouse_access_management_v1_warehouse__id__access_graph_post: {
+    GraphWarehouseAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18725,7 +18732,7 @@ export interface operations {
             };
         };
     };
-    list_warehouse_access_management_v1_warehouse__id__access_list_post: {
+    ListWarehouseAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18779,7 +18786,7 @@ export interface operations {
             };
         };
     };
-    my_warehouse_permissions_management_v1_warehouse__id__access_my_permissions_post: {
+    ListMyWarehousePermissions: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18833,7 +18840,7 @@ export interface operations {
             };
         };
     };
-    revoke_warehouse_access_management_v1_warehouse__id__access_revoke_post: {
+    RevokeWarehouseAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18891,7 +18898,7 @@ export interface operations {
             };
         };
     };
-    get_warehouse_managed_access_management_v1_warehouse__id__managed_access_describe_post: {
+    GetWarehouseManagedAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -18945,7 +18952,7 @@ export interface operations {
             };
         };
     };
-    set_warehouse_managed_access_management_v1_warehouse__id__managed_access_set_post: {
+    SetWarehouseManagedAccess: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19003,7 +19010,7 @@ export interface operations {
             };
         };
     };
-    list_warehouses_management_v1_warehouses_get: {
+    ListWarehouses: {
         parameters: {
             query?: {
                 page_token?: string | null;
@@ -19058,7 +19065,7 @@ export interface operations {
             };
         };
     };
-    create_warehouse_management_v1_warehouses_post: {
+    CreateWarehouse: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19114,7 +19121,7 @@ export interface operations {
             };
         };
     };
-    get_warehouse_management_v1_warehouses__warehouse_id__get: {
+    GetWarehouse: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19168,7 +19175,7 @@ export interface operations {
             };
         };
     };
-    delete_warehouse_management_v1_warehouses__warehouse_id__delete: {
+    DeleteWarehouse: {
         parameters: {
             query?: {
                 cascade?: boolean;
@@ -19228,7 +19235,7 @@ export interface operations {
             };
         };
     };
-    activate_warehouse_management_v1_warehouses__warehouse_id__activate_post: {
+    ActivateWarehouse: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19282,7 +19289,7 @@ export interface operations {
             };
         };
     };
-    deactivate_warehouse_management_v1_warehouses__warehouse_id__deactivate_post: {
+    DeactivateWarehouse: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19336,7 +19343,7 @@ export interface operations {
             };
         };
     };
-    list_warehouse_grants_management_v1_warehouses__warehouse_id__grants_get: {
+    ListWarehouseGrants: {
         parameters: {
             query?: {
                 /** @description List this subject's grants: a principal key (`<idp-id>~<subject>`), `user:<id>`, or a role's assignees (`role:<id>#assignee`). */
@@ -19400,7 +19407,7 @@ export interface operations {
             };
         };
     };
-    set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post: {
+    SetWarehouseProtection: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19458,7 +19465,7 @@ export interface operations {
             };
         };
     };
-    release_warehouse_management_v1_warehouses__warehouse_id__release_post: {
+    ReleaseWarehouse: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19512,7 +19519,7 @@ export interface operations {
             };
         };
     };
-    warehouse_statistics_management_v1_warehouses__warehouse_id__statistics_get: {
+    GetWarehouseStatistics: {
         parameters: {
             query?: {
                 /** @description Count beneath this namespace of the warehouse, named in full (`acme$sales`). Omit to count the whole warehouse. */
@@ -19568,7 +19575,7 @@ export interface operations {
             };
         };
     };
-    list_warehouse_trash_management_v1_warehouses__warehouse_id__trash_get: {
+    ListWarehouseTrash: {
         parameters: {
             query?: {
                 /** @description List only what was dropped beneath this namespace name. */
@@ -19627,7 +19634,7 @@ export interface operations {
             };
         };
     };
-    validate_warehouse_credentials_management_v1_warehouses__warehouse_id__validate_post: {
+    ValidateWarehouseCredentials: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19681,7 +19688,7 @@ export interface operations {
             };
         };
     };
-    readyz_readyz_get: {
+    Readyz: {
         parameters: {
             query?: never;
             header?: never;
@@ -19719,7 +19726,7 @@ export interface operations {
             };
         };
     };
-    create_materialized_view_v1_materialized_view__id__create_post: {
+    CreateMaterializedView: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19831,7 +19838,7 @@ export interface operations {
             };
         };
     };
-    refresh_materialized_view_v1_materialized_view__id__refresh_post: {
+    RefreshMaterializedView: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -19934,7 +19941,7 @@ export interface operations {
             };
         };
     };
-    create_namespace_v1_namespace__id__create_post: {
+    CreateNamespace: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -20049,7 +20056,7 @@ export interface operations {
             };
         };
     };
-    describe_namespace_v1_namespace__id__describe_post: {
+    DescribeNamespace: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -20152,7 +20159,7 @@ export interface operations {
             };
         };
     };
-    drop_namespace_v1_namespace__id__drop_post: {
+    DropNamespace: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -20267,7 +20274,7 @@ export interface operations {
             };
         };
     };
-    namespace_exists_v1_namespace__id__exists_post: {
+    NamespaceExists: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -20368,7 +20375,7 @@ export interface operations {
             };
         };
     };
-    list_namespaces_v1_namespace__id__list_get: {
+    ListNamespaces: {
         parameters: {
             query?: {
                 page_token?: string | null;
@@ -20470,7 +20477,7 @@ export interface operations {
             };
         };
     };
-    list_tables_v1_namespace__id__table_list_get: {
+    ListTables: {
         parameters: {
             query?: {
                 page_token?: string | null;
@@ -20573,7 +20580,7 @@ export interface operations {
             };
         };
     };
-    list_all_tables_v1_table_get: {
+    ListAllTables: {
         parameters: {
             query?: {
                 page_token?: string | null;
@@ -20665,7 +20672,7 @@ export interface operations {
             };
         };
     };
-    batch_commit_tables_v1_table_batch_commit_post: {
+    BatchCommitTables: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -20775,7 +20782,7 @@ export interface operations {
             };
         };
     };
-    batch_create_table_versions_v1_table_version_batch_create_post: {
+    BatchCreateTableVersions: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -20885,7 +20892,7 @@ export interface operations {
             };
         };
     };
-    add_columns_v1_table__id__add_columns_post: {
+    AlterTableAddColumns: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -20990,7 +20997,7 @@ export interface operations {
             };
         };
     };
-    alter_columns_v1_table__id__alter_columns_post: {
+    AlterTableAlterColumns: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -21095,7 +21102,7 @@ export interface operations {
             };
         };
     };
-    analyze_table_query_plan_v1_table__id__analyze_plan_post: {
+    AnalyzeTableQueryPlan: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -21198,7 +21205,7 @@ export interface operations {
             };
         };
     };
-    backfill_column_v1_table__id__backfill_column_post: {
+    AlterTableBackfillColumns: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -21301,7 +21308,7 @@ export interface operations {
             };
         };
     };
-    create_table_branch_v1_table__id__branches_create_post: {
+    CreateTableBranch: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -21413,7 +21420,7 @@ export interface operations {
             };
         };
     };
-    delete_table_branch_v1_table__id__branches_delete_post: {
+    DeleteTableBranch: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -21516,7 +21523,7 @@ export interface operations {
             };
         };
     };
-    list_table_branches_v1_table__id__branches_list_post: {
+    ListTableBranches: {
         parameters: {
             query?: {
                 page_token?: string | null;
@@ -21618,7 +21625,7 @@ export interface operations {
             };
         };
     };
-    count_table_rows_v1_table__id__count_rows_post: {
+    CountTableRows: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -21721,7 +21728,7 @@ export interface operations {
             };
         };
     };
-    create_table_v1_table__id__create_post: {
+    CreateTable: {
         parameters: {
             query?: {
                 mode?: string | null;
@@ -21849,7 +21856,7 @@ export interface operations {
             };
         };
     };
-    create_index_v1_table__id__create_index_post: {
+    CreateTableIndex: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -21952,7 +21959,7 @@ export interface operations {
             };
         };
     };
-    create_scalar_index_v1_table__id__create_scalar_index_post: {
+    CreateTableScalarIndex: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -22055,7 +22062,7 @@ export interface operations {
             };
         };
     };
-    declare_table_v1_table__id__declare_post: {
+    DeclareTable: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -22170,7 +22177,7 @@ export interface operations {
             };
         };
     };
-    delete_from_table_v1_table__id__delete_post: {
+    DeleteFromTable: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -22277,7 +22284,7 @@ export interface operations {
             };
         };
     };
-    deregister_table_v1_table__id__deregister_post: {
+    DeregisterTable: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -22383,7 +22390,7 @@ export interface operations {
             };
         };
     };
-    describe_table_v1_table__id__describe_post: {
+    DescribeTable: {
         parameters: {
             query?: {
                 with_table_uri?: boolean | null;
@@ -22489,7 +22496,7 @@ export interface operations {
             };
         };
     };
-    drop_table_v1_table__id__drop_post: {
+    DropTable: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -22591,7 +22598,7 @@ export interface operations {
             };
         };
     };
-    drop_columns_v1_table__id__drop_columns_post: {
+    AlterTableDropColumns: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -22696,7 +22703,7 @@ export interface operations {
             };
         };
     };
-    table_exists_v1_table__id__exists_post: {
+    TableExists: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -22797,7 +22804,7 @@ export interface operations {
             };
         };
     };
-    explain_table_query_plan_v1_table__id__explain_plan_post: {
+    ExplainTableQueryPlan: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -22900,7 +22907,7 @@ export interface operations {
             };
         };
     };
-    list_table_indices_v1_table__id__index_list_post: {
+    ListTableIndices: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -23003,7 +23010,7 @@ export interface operations {
             };
         };
     };
-    drop_table_index_v1_table__id__index__index_name__drop_post: {
+    DropTableIndex: {
         parameters: {
             query?: {
                 /** @description Refused with 406: an index is dropped on the main branch only. */
@@ -23111,7 +23118,7 @@ export interface operations {
             };
         };
     };
-    describe_table_index_stats_v1_table__id__index__index_name__stats_post: {
+    DescribeTableIndexStats: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -23215,7 +23222,7 @@ export interface operations {
             };
         };
     };
-    insert_into_table_v1_table__id__insert_post: {
+    InsertIntoTable: {
         parameters: {
             query?: {
                 mode?: string | null;
@@ -23333,7 +23340,7 @@ export interface operations {
             };
         };
     };
-    merge_insert_into_table_v1_table__id__merge_insert_post: {
+    MergeInsertIntoTable: {
         parameters: {
             query: {
                 /** @description The column to match rows on, as a field path. Repeat the parameter to match on several columns: a row matches only when all of them are equal. */
@@ -23459,7 +23466,7 @@ export interface operations {
             };
         };
     };
-    query_table_v1_table__id__query_post: {
+    QueryTable: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -23562,7 +23569,7 @@ export interface operations {
             };
         };
     };
-    register_table_v1_table__id__register_post: {
+    RegisterTable: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -23677,7 +23684,7 @@ export interface operations {
             };
         };
     };
-    rename_table_v1_table__id__rename_post: {
+    RenameTable: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -23792,7 +23799,7 @@ export interface operations {
             };
         };
     };
-    restore_table_v1_table__id__restore_post: {
+    RestoreTable: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -23899,7 +23906,7 @@ export interface operations {
             };
         };
     };
-    update_table_schema_metadata_v1_table__id__schema_metadata_update_post: {
+    UpdateTableSchemaMetadata: {
         parameters: {
             query?: {
                 /** @description The branch to write; omit for main. */
@@ -24008,7 +24015,7 @@ export interface operations {
             };
         };
     };
-    get_table_stats_v1_table__id__stats_post: {
+    GetTableStats: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -24111,7 +24118,7 @@ export interface operations {
             };
         };
     };
-    create_table_tag_v1_table__id__tags_create_post: {
+    CreateTableTag: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -24223,7 +24230,7 @@ export interface operations {
             };
         };
     };
-    delete_table_tag_v1_table__id__tags_delete_post: {
+    DeleteTableTag: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -24326,7 +24333,7 @@ export interface operations {
             };
         };
     };
-    list_table_tags_v1_table__id__tags_list_post: {
+    ListTableTags: {
         parameters: {
             query?: {
                 page_token?: string | null;
@@ -24428,7 +24435,7 @@ export interface operations {
             };
         };
     };
-    update_table_tag_v1_table__id__tags_update_post: {
+    UpdateTableTag: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -24531,7 +24538,7 @@ export interface operations {
             };
         };
     };
-    get_table_tag_version_v1_table__id__tags_version_post: {
+    GetTableTagVersion: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -24634,7 +24641,7 @@ export interface operations {
             };
         };
     };
-    update_table_v1_table__id__update_post: {
+    UpdateTable: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -24741,7 +24748,7 @@ export interface operations {
             };
         };
     };
-    update_field_metadata_v1_table__id__update_field_metadata_post: {
+    UpdateFieldMetadata: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -24846,7 +24853,7 @@ export interface operations {
             };
         };
     };
-    create_table_version_v1_table__id__version_create_post: {
+    CreateTableVersion: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -24960,7 +24967,7 @@ export interface operations {
             };
         };
     };
-    batch_delete_table_versions_v1_table__id__version_delete_post: {
+    BatchDeleteTableVersions: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -25063,7 +25070,7 @@ export interface operations {
             };
         };
     };
-    describe_table_version_v1_table__id__version_describe_post: {
+    DescribeTableVersion: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -25166,7 +25173,7 @@ export interface operations {
             };
         };
     };
-    list_table_versions_v1_table__id__version_list_post: {
+    ListTableVersions: {
         parameters: {
             query?: {
                 page_token?: string | null;
@@ -25271,7 +25278,7 @@ export interface operations {
             };
         };
     };
-    alter_transaction_v1_transaction__id__alter_post: {
+    AlterTransaction: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
@@ -25383,7 +25390,7 @@ export interface operations {
             };
         };
     };
-    describe_transaction_v1_transaction__id__describe_post: {
+    DescribeTransaction: {
         parameters: {
             query?: {
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
