@@ -199,32 +199,17 @@ fi
 # BUILT AS TARBALLS, IN THE BACKGROUND. No build needs the cluster, so they run while kind and the fixtures come up, and
 # `--out` hands each one over as an OCI archive the node imports directly: no image passes through a docker daemon.
 IMAGE_DIR="$(mktemp -d)"
-IMAGE_CACHE="${E2E_IMAGE_CACHE:-$HOME/.cache/rask-e2e-images}"
-mkdir -p "$IMAGE_CACHE"
 build_image() {
-  local img="$1" stem="$2" dockerfile=".docker/$2.dockerfile" kept="" published=""
+  local img="$1" stem="$2" published=""
   if [ -n "$PUBLISHED_VERSION" ]; then
     published="$(published_reference "$img")" && [ -n "$published" ] || return 1
     echo ">> $img: the release's $published"
     bash scripts/dagger-image.sh --name "$stem" --tag "$img" --from "$published" --out "$IMAGE_DIR/$stem.tar" || return 1
     return 0
   fi
-  # A dockerfile that copies nothing from the build context is a function of its own text and the pinned sources it
-  # names, so its archive is kept across runs under the hash of that text and of the script that writes the archive
-  # (`E2E_IMAGE_CACHE`, which CI restores). Every other image is built from this checkout, every run.
-  if ! grep -vE -- '--from=' "$dockerfile" | grep -qE '^[[:space:]]*(COPY|ADD)[[:space:]]'; then
-    kept="$IMAGE_CACHE/$stem-$(cat "$dockerfile" scripts/dagger-image.sh | sha256sum | cut -c1-16).tar"
-    echo "$kept" >>"$IMAGE_DIR/kept"
-    if [ -f "$kept" ]; then
-      cp "$kept" "$IMAGE_DIR/$stem.tar"
-      echo ">> $img: kept build of $dockerfile reused ($kept)"
-      return
-    fi
-  fi
   # A failed build fails the function: it is called on the left of `||`, where errexit does not act, so without the
   # return the test below would answer for it and the lane would go on to load an archive that was never written.
   bash scripts/dagger-image.sh --name "$stem" --tag "$img" --out "$IMAGE_DIR/$stem.tar" || return 1
-  [ -z "$kept" ] || cp "$IMAGE_DIR/$stem.tar" "$kept"
 }
 # THE RASK OPERATOR (ADR 0235) is a release of its own (operator/charts/rask-operator), so the lakehouse's render names
 # no image of it: the lane adds its image here, built and loaded like the rest. It reconciles the tenants
@@ -263,11 +248,6 @@ export RASK_EXPECT_CONTEXT="kind-$CLUSTER"
 step "3/8 side-load the images"
 wait "$BUILD_PID" || { cat "$IMAGE_DIR/build.log"; echo "!! an image build failed (log above)" >&2; exit 1; }
 grep '^>> ' "$IMAGE_DIR/build.log" || true
-# A kept build whose dockerfile has since changed is never asked for again; drop it so the kept set stays this run's.
-for f in "$IMAGE_CACHE"/*.tar; do
-  [ -z "$PUBLISHED_VERSION" ] || break
-  if [ -f "$f" ] && ! grep -qxF "$f" "$IMAGE_DIR/kept" 2>/dev/null; then rm -f "$f"; fi
-done
 # EXPLICIT import + digest record: the same-":dev"-tag gotcha (a rebuilt tag does NOT update a running pod under
 # IfNotPresent) has bitten this repo repeatedly. Each archive is named by `dagger-image.sh --tag`, so kind imports it
 # under the name the render asks for; its config and manifest digests are recorded here and every running container

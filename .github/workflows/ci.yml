@@ -390,15 +390,6 @@ jobs:
       - name: Runner disk headroom
         run: df -h / | tail -1
 
-      # The images `scripts/e2e_stack.sh` keeps across runs: those whose dockerfile copies nothing from the checkout, each
-      # filed under the hash of its dockerfile and of the script that writes the archive, so a change to either rebuilds it.
-      - name: Restore the kept image builds
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/rask-e2e-images
-          key: e2e-images-${{ hashFiles('.docker/*.dockerfile', 'scripts/dagger-image.sh') }}
-          restore-keys: e2e-images-
-
       - name: Live e2e — governed kind stack, the ${{ matrix.sessions }} sessions
         run: E2E_SESSIONS=${{ matrix.sessions }} make e2e-ci
 

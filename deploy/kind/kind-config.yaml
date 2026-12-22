@@ -5,3 +5,13 @@ apiVersion: kind.x-k8s.io/v1alpha4
 name: rask
 nodes:
   - role: control-plane
+# etcd does not wait for the disk to confirm a write. Nothing in this cluster outlives the run, and the lane builds its
+# images beside it: their writes can hold etcd's fsync past its own request timeout, which fails the install in progress
+# with "etcdserver: request timed out".
+kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    etcd:
+      local:
+        extraArgs:
+          unsafe-no-fsync: "true"
