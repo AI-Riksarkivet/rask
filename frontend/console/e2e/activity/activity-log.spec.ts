@@ -66,7 +66,10 @@ test('the bell logs each write with its outcome, keeps it across a reload, and f
 	// Newest first.
 	await expect(entries.nth(0)).toContainText('Force-delete project acme');
 	await expect(entries.nth(0)).toContainText('Succeeded');
-	await expect(entries.nth(0).locator('time')).toHaveText(
+	const time = entries.nth(0).locator('time');
+	await expect(time).toHaveText(/^\d{2}:\d{2}$/);
+	await expect(time).toHaveAttribute(
+		'title',
 		/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC([+-]\d{2}:\d{2})?$/,
 	);
 	await expect(entries.nth(1)).toContainText('Force-delete project acme');

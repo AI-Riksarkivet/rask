@@ -46,9 +46,9 @@ const RetriedSchema = mirrors<Wire['RetriedEvent']>()(v.object({ event_id: v.str
 
 /** Asks the catalog to send the event again, which it does after it answers. An event refused again is back on the
  *  list. */
-export const retryRefusedEvent = command(
+export const sendRefusedEventAgain = command(
 	({ eventId, name }: { eventId: string; name: string }) =>
-		`Retry refused event ${name} (${eventId})`,
+		`Send the refused event again: ${name} (${eventId})`,
 	'unchecked',
 	async ({ eventId }: { eventId: string; name: string }) => {
 		const result = parsed(

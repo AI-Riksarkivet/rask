@@ -161,7 +161,7 @@ Bun.serve({
 			const list = eventsOf(body.bearer ?? '');
 			list.push({
 				event_id: `evt-${list.length + 1}`,
-				occurred_at: '2026-07-23T10:30:00Z',
+				occurred_at: body.occurred_at ?? '2023-05-10T10:30:00Z',
 				action: body.action ?? 'grant_added',
 				object_type: body.object_type ?? 'grant',
 				object_id: body.object_id ?? 'table:db1$t',
@@ -187,6 +187,10 @@ Bun.serve({
 			seededHere.has(`${req.method} ${url.pathname}${url.search}`) ||
 			seededHere.has(`${req.method} ${url.pathname}`);
 		// No commits.
+		const commitsOf = /^\/management\/v1\/projects\/([^/]+)\/commits$/.exec(url.pathname)?.[1];
+		if (!isSeeded && commitsOf !== undefined && req.method === 'GET') {
+			return json({ project: commitsOf, commits: [], complete: true, page_token: null });
+		}
 		if (!isSeeded && url.pathname === '/management/v1/commit-events' && req.method === 'GET') {
 			return json({ events: [], cursor: 0, reset: false });
 		}

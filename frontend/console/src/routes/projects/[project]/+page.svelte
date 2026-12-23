@@ -1,8 +1,8 @@
 <script lang="ts">
 	// A project's start page: what is in it, who runs it and what changed.
 	import { page } from '$app/state';
-	import Link from '#lib/Link.svelte';
-	import ProjectCommits from '#lib/ProjectCommits.svelte';
+	import LatestChanges from '#lib/changes/LatestChanges.svelte';
+	import Link, { TEXT_LINK } from '#lib/Link.svelte';
 	import ProjectDangerZone from '#lib/ProjectDangerZone.svelte';
 	import ProjectMaintenance from '#lib/ProjectMaintenance.svelte';
 	import ProjectSearch from '#lib/ProjectSearch.svelte';
@@ -65,10 +65,12 @@
 			<ProjectLabels {project} />
 
 			<section class="mb-7">
-				<h2 class="mb-2 text-base">Latest commits</h2>
-				<ProjectCommits {project} warehouses={warehouseIds} limit={8} />
-				<p class="text-muted-foreground my-1 text-sm">
-					<Link href={projectHref(project, 'activity')}>All of this project’s activity →</Link>
+				<h2 class="mb-2 text-base">Latest</h2>
+				<LatestChanges {project} warehouses={warehouseIds} />
+				<p class="text-muted-foreground mt-2 text-sm">
+					<Link class={TEXT_LINK} href={projectHref(project, 'activity')}
+						>All of this project’s activity</Link
+					>
 				</p>
 			</section>
 

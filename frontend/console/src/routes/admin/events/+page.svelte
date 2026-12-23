@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Radio } from '@lucide/svelte';
-	import ControlEventsFeed from '#lib/admin/ControlEventsFeed.svelte';
+	import EstateEvents from '#lib/changes/EstateEvents.svelte';
 	import PageHead from '#lib/PageHead.svelte';
 	import RefusedEvents from '#lib/admin/RefusedEvents.svelte';
 </script>
@@ -12,5 +12,5 @@
 		What changed across the estate, and what the bus did not take.
 	</PageHead>
 	<RefusedEvents />
-	<ControlEventsFeed />
+	<EstateEvents />
 </div>

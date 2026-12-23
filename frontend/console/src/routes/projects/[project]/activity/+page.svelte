@@ -1,50 +1,22 @@
 <script lang="ts">
-	// The latest commits to a project's tables and, for an estate admin, the governance changes of the project and its
-	// warehouses.
+	// What happened in a project: the writes to its tables and, for an estate admin, its governance changes.
 	import { Activity } from '@lucide/svelte';
 	import { page } from '$app/state';
-	import { Spinner } from '@ui-kit/core/spinner';
+	import ProjectActivity from '#lib/changes/ProjectActivity.svelte';
 	import PageHead from '#lib/PageHead.svelte';
-	import ProjectActivity from '#lib/ProjectActivity.svelte';
-	import ProjectCommits from '#lib/ProjectCommits.svelte';
 	import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';
-	import { isEstateAdmin } from '#lib/estate-admin.ts';
-	import { fetchProject, projectEvents } from '#lib/remote/warehouses.api.ts';
+	import ProjectGate from '#lib/pages/ProjectGate.svelte';
 
 	const project = $derived(page.params.project ?? '');
-	const read = $derived(fetchProject(project));
-	const answer = $derived(read.current);
-	const warehouses = $derived(answer?.ok ? answer.data.warehouses.map((w) => w.id) : null);
-	// The catalog answers the governance events only to an estate admin.
-	const events = $derived(
-		warehouses !== null && isEstateAdmin(page.data.me)
-			? projectEvents({ project, warehouses })
-			: null,
-	);
 </script>
 
 <svelte:head><title>{PROJECT_PAGE_NAMES.activity} · {project} · rask</title></svelte:head>
 
 <div class="flex w-full flex-col gap-6 px-6 py-6">
-	<PageHead icon={Activity} name={PROJECT_PAGE_NAMES.activity} />
-	{#if answer === undefined}
-		<Spinner label="Loading the project…" showLabel />
-	{:else if !answer.ok}
-		<p class="text-muted-foreground text-sm" data-testid="project-not-visible" role="status">
-			{#if [403, 404].includes(answer.status)}
-				No project <strong>{project}</strong> that you can see: it does not exist, or you hold no grant
-				on it.
-			{:else}
-				The project could not be read ({answer.status === 0
-					? 'unreachable'
-					: `HTTP ${answer.status}`}).
-			{/if}
-		</p>
-	{:else}
-		<section class="flex flex-col gap-2">
-			<h2 class="text-base">Commits</h2>
-			<ProjectCommits {project} warehouses={warehouses ?? []} />
-		</section>
-		<ProjectActivity read={events} />
-	{/if}
+	<ProjectGate {project}>
+		{#snippet header()}<PageHead icon={Activity} name={PROJECT_PAGE_NAMES.activity} />{/snippet}
+		{#snippet children(detail)}
+			<ProjectActivity {project} warehouses={detail.warehouses.map((w) => w.id)} />
+		{/snippet}
+	</ProjectGate>
 </div>

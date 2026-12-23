@@ -1,17 +1,23 @@
 <script lang="ts">
-	// The events the message bus refused, with a retry for each. The catalog sends a retried event after it answers, so
-	// one that is refused again comes back at a later read.
+	// The events the message bus refused, each of which can be sent again. The catalog sends it after it answers, so one
+	// that is refused once more comes back at a later read.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import * as Table from '@ui-kit/core/table';
-	import { formatRelative, formatZoned } from '@ui-kit/core/utils';
 	import { RefreshCw } from '@lucide/svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { failedInWords } from '#lib/failed-in-words.ts';
+	import { changeOf, changeOfRefused, type Change } from '#lib/changes/change.ts';
+	import { settled } from '#lib/changes/list.ts';
+	import { changeNames } from '#lib/changes/names.svelte.ts';
+	import { sentenceOf, textOf } from '#lib/changes/words.ts';
+	import { controlFeed } from '#lib/live/feeds.api.ts';
+	import Moment from '#lib/Moment.svelte';
+	import ReadFailed from '#lib/ReadFailed.svelte';
+	import Sentence from '#lib/Sentence.svelte';
+	import type { Piece } from '#lib/sentence.ts';
 	import {
 		fetchRefusedEvents,
-		retryRefusedEvent,
+		sendRefusedEventAgain,
 		type RefusedEvent,
 	} from './refused-events.api.ts';
 
@@ -35,51 +41,73 @@
 	const last = $derived(answers.at(-1));
 	const next = $derived(last?.ok ? (last.data.next ?? null) : null);
 
-	const retrying = new SvelteSet<string>();
+	// A refused event names its object by id, whose name the changes that did arrive may tell.
+	const feed = controlFeed();
+	const changes = $derived.by(() => {
+		const told = (feed.current?.entries ?? []).flatMap((entry) =>
+			entry.kind === 'event' ? [changeOf(entry.event)] : [],
+		);
+		const refused = events.map(changeOfRefused).filter((c): c is Change => c !== null);
+		return new Map(settled([...told, ...refused]).map((c) => [c.key, c]));
+	});
+	const names = changeNames(() => []);
+	function sentence(event: RefusedEvent): Piece[] {
+		const change = changes.get(event.event_id);
+		return change === undefined
+			? ['An event that the catalog cannot read']
+			: sentenceOf([change], names);
+	}
+
+	const sending = new SvelteSet<string>();
 	let outcome = $state.raw<{ ok: boolean; text: string } | null>(null);
 
-	const nameOf = (event: RefusedEvent): string =>
-		[event.type?.replaceAll('_', ' ') ?? 'an unreadable event', event.subject]
-			.filter(Boolean)
-			.join(' ');
-
-	async function retry(event: RefusedEvent): Promise<void> {
-		if (retrying.has(event.event_id)) return;
-		retrying.add(event.event_id);
+	async function sendAgain(event: RefusedEvent): Promise<void> {
+		if (sending.has(event.event_id)) return;
+		sending.add(event.event_id);
 		outcome = null;
-		const name = nameOf(event);
+		const name = textOf(sentence(event));
 		try {
-			const result = await retryRefusedEvent({ eventId: event.event_id, name });
+			const result = await sendRefusedEventAgain({ eventId: event.event_id, name });
 			outcome = result.ok
 				? {
 						ok: true,
-						text: `Asked for again: ${name}. If the bus refuses it once more, it is back on this list at the next reload.`,
+						text: `Asked for again: “${name}”. If the bus refuses it once more, it is back in this list at the next reading.`,
 					}
 				: {
 						ok: false,
 						text:
 							result.status === 0
-								? `The catalog did not answer, so it is not known whether ${name} will be sent again.`
+								? `The catalog did not answer, so it is not known whether “${name}” will be sent again.`
 								: result.detail,
 					};
 		} finally {
-			retrying.delete(event.event_id);
+			sending.delete(event.event_id);
 		}
 	}
 
-	function reload(): void {
+	function readAgain(): void {
 		outcome = null;
 		for (const read of reads) void read.refresh();
 	}
 </script>
 
-<section id="refused" aria-labelledby="refused-heading" class="flex scroll-mt-4 flex-col gap-2">
-	<div class="flex items-center gap-2">
-		<h2 id="refused-heading" class="text-base">Refused by the bus</h2>
-		<Button variant="ghost" size="sm" onclick={reload} disabled={reading}>
-			<RefreshCw aria-hidden="true" /> Reload
-		</Button>
-	</div>
+<section
+	id="refused"
+	aria-label="Refused by the bus"
+	class="flex scroll-mt-4 flex-col gap-2 empty:hidden"
+>
+	{#if events.length > 0}
+		<div class="flex items-center gap-2">
+			<h2 class="text-base">Refused by the bus</h2>
+			<Button variant="ghost" size="sm" onclick={readAgain} disabled={reading}>
+				<RefreshCw aria-hidden="true" /> Read again
+			</Button>
+		</div>
+		<p class="text-muted-foreground m-0 max-w-[78ch] text-sm">
+			Whoever follows these events has not heard of them. An event is sent again as it was, so put
+			right what the reason names first.
+		</p>
+	{/if}
 	{#if outcome}
 		<Alert.Root
 			variant={outcome.ok ? 'success' : 'destructive'}
@@ -90,65 +118,40 @@
 		</Alert.Root>
 	{/if}
 	{#if failed && !failed.ok}
-		<Alert.Root variant="warning" size="sm">
-			<Alert.Title>The refused events could not be read: {failedInWords(failed)}.</Alert.Title>
-		</Alert.Root>
+		<ReadFailed what="The refused events" failure={failed} onretry={readAgain} />
 	{/if}
 	{#if events.length > 0}
-		<p class="text-muted-foreground max-w-[78ch] text-sm">
-			Whoever follows these events has not heard of them. A retry sends one again as it was, so put
-			right what the reason names first.
-		</p>
-		<Table.Root aria-labelledby="refused-heading">
-			<Table.Header>
-				<Table.Row>
-					<Table.Head>Event</Table.Head>
-					<Table.Head>Reason</Table.Head>
-					<Table.Head><span class="sr-only">Retry</span></Table.Head>
-				</Table.Row>
-			</Table.Header>
-			<Table.Body>
-				{#each events as event (event.event_id)}
-					<Table.Row>
-						<Table.Cell class="align-top whitespace-normal">
-							{event.type?.replaceAll('_', ' ') ?? 'an unreadable event'}
-							<div class="text-muted-foreground text-sm">
-								{#if event.subject}
-									<span class="block font-mono [overflow-wrap:anywhere]">{event.subject}</span>
-								{/if}
-								refused {formatRelative(event.refused_at)},
-								<time datetime={event.refused_at}>{formatZoned(event.refused_at)}</time>
-							</div>
-						</Table.Cell>
-						<Table.Cell class="align-top whitespace-normal [overflow-wrap:anywhere]"
-							>{event.refusal}</Table.Cell
-						>
-						<Table.Cell class="text-right align-top">
-							{@const act = retrying.has(event.event_id) ? 'Asking…' : 'Retry'}
-							<Button
-								variant="secondary"
-								size="sm"
-								aria-label="{act} {nameOf(event)}"
-								disabled={retrying.has(event.event_id)}
-								onclick={() => retry(event)}>{act}</Button
-							>
-						</Table.Cell>
-					</Table.Row>
-				{/each}
-			</Table.Body>
-		</Table.Root>
+		<ul class="border-border m-0 list-none border-t p-0" aria-label="Refused events">
+			{#each events as event (event.event_id)}
+				{@const pieces = sentence(event)}
+				{@const busy = sending.has(event.event_id)}
+				<li class="border-border/50 flex items-start gap-4 border-b px-1 py-2 text-sm">
+					<div class="text-muted-foreground min-w-0 flex-1 [overflow-wrap:anywhere]">
+						<p class="m-0 [&_strong]:font-medium"><Sentence {pieces} /></p>
+						<p class="m-0">Refused <Moment at={event.refused_at} />: {event.refusal}</p>
+					</div>
+					<Button
+						variant="secondary"
+						size="sm"
+						aria-label="{busy ? 'Sending' : 'Send again'}: {textOf(pieces)}"
+						disabled={busy}
+						onclick={() => sendAgain(event)}>{busy ? 'Sending…' : 'Send again'}</Button
+					>
+				</li>
+			{/each}
+		</ul>
 		{#if next !== null}
 			<Button
 				variant="secondary"
 				size="sm"
 				class="self-start"
 				disabled={reading}
-				onclick={() => (further = [...further, next])}>Load more</Button
+				onclick={() => (further = [...further, next])}>Show more</Button
 			>
 		{/if}
 	{:else if reading}
 		<Spinner label="Reading the refused events…" showLabel />
 	{:else if !failed}
-		<p class="text-muted-foreground text-sm">The bus has refused no event.</p>
+		<p class="text-muted-foreground m-0 text-sm">The bus has refused no event.</p>
 	{/if}
 </section>

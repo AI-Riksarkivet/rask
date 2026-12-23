@@ -52,14 +52,14 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 |---|---|
 | `/` | Home for every reader (`+page.svelte`, ADR 0236): the wordmark, what needs the reader's attention (maintenance due or failed, trash about to expire, refused events, which link to the Events page's list; `#lib/home/NeedsAttention.svelte`, each count marked `N+` when its first page was full), the tables the estate's newest commits changed that the reader may see, and the projects the reader can reach, named once every listing answered (pending while they are out, a failed one with its reason and a retry, "No project yet" with the principal key to copy). It opens no project on its own: one project is reached from Home's list or the switcher |
 | `/projects` | the project picker (the gallery: the reachable projects, create gated on `can_create_project`, delete), opened by every reader from the switcher's "All projects"; it has no sidebar row |
-| `/projects/[project]` | the project's Overview: its search, admins, hierarchy, labels, latest commits, policies and lifecycle |
+| `/projects/[project]` | the project's Overview: its search, admins, hierarchy, labels, latest changes, policies and lifecycle |
 | `/projects/[project]/{warehouses,namespaces,tables}` | the project's own lists, each with its writes (`WarehouseAdmin`, `NamespaceRegistry`, `TableRegistry`). The route group `(lists)` holds what the three share, so it stays in place from one to the next: the heading, the title and the tab strip. A route id carries the group (`/projects/[project]/(lists)/tables`), an address does not |
 | `/projects/[project]/{members,roles}` | the project's members (`#lib/people/ProjectMembers.svelte`: add, change rung, remove through the members door) and roles (`ProjectRoles.svelte`: create, describe and delete; `RolePeople.svelte`: who owns a role and who is in it, each since when), each write gated on the batch self-view, which answers nothing about a role: a security admin of the project (`can_read_assignments`) has every control, and whoever the role's own read names as an owner fills it and nothing else |
-| `/projects/[project]/{access,activity}` | who can reach the project (`#lib/access/ObjectAccess.svelte`), and its commits with, for an estate admin, its governance changes |
+| `/projects/[project]/{access,activity}` | who can reach the project (`#lib/access/ObjectAccess.svelte`), and what happened in it (`#lib/changes/ProjectActivity.svelte`): one list of its writes and, for an estate admin, its governance changes |
 | `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`). A table's page reads first (tabs `overview`, `preview`, `versions`, `lineage`, `connect`, `access`); every write it offers is behind its one Settings menu (`#lib/data/table-detail/TableSettings.svelte`), each item a side panel (columns, properties, adding rows, updating or deleting them, indexes, old versions, and last "Rename, protect or drop") |
 | `/estate/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | the same pages for what lies in the estate's own warehouse, which no project owns; no client guard (the catalog authorizes each read: a reader granted an object there opens it, one it refuses gets "No <kind> <name> that you can see"); only the sidebar's row for the warehouse is an estate admin's |
 | `/settings/access` | Users & roles, estate-admin only (`settings/+layout.ts`; `/settings` itself is no page, and its crumb is the Estate group's plain text), two tabs. The first is what one person or account holds, by a grant of their own or through a role (`#lib/access/PersonAccess.svelte` over `fetchHeld`; `?person=<key>`, without it the reader), and one button, confirmed by typing the name, that takes all of their own away through `DELETE /management/v1/access/principals/{principal}` (`offboardPrincipal`). `?tab=explorer` is the explorer (`#lib/access/Explorer.svelte`): three questions (can they, and why; who can; what can they do it to), each kept whole in the address (`question.ts`) and answered from the tuple store in sentences with the path drawn (`answer.api.ts`), above the graph of the grants around one node (`GrantGraph.svelte`, `?from=`, the reader without it), which each node opened adds to by its own first hop (`fetchHop`). The store is never read whole |
-| `/admin`, `/admin/events` | the estate's Events, estate-admin only (`admin/+layout.ts`): the events the bus refused, each with its reason, age and a Retry (`#lib/admin/RefusedEvents.svelte`; ending one is not offered), above the live governance changes |
+| `/admin`, `/admin/events` | the estate's Events, estate-admin only (`admin/+layout.ts`): the events the bus refused, each as a sentence with its reason, when it was refused and "Send again" (`#lib/admin/RefusedEvents.svelte`; ending one is not offered), above the live governance changes (`#lib/changes/EstateEvents.svelte`) |
 | `/workbench` | the dock (events, tables) |
 | `/auth/{login,callback}` | the sign-in round trip, client pages. The root layout draws them without the shell, since every load passes them before anyone is signed in |
 
@@ -477,9 +477,17 @@ question was asked. Read what the write is about before the first `await`: brows
 before the answer comes, so move the reader on only from the page they asked on (`onThisPage`, `#lib/this-page.ts`).
 
 **A moment in a sentence, in a table's versions and in a trash list is `#lib/Moment.svelte`**: `22 Dec, 03:14` in the
-reader's time zone, with the year where it is not this one, and the whole moment in its title. The bell, the events and the
-lists of tables, warehouses and commits print it whole, `YYYY-MM-DD HH:mm:ss UTC+01:00` (`@ui-kit/core/utils`'
-`formatZoned`).
+reader's time zone, with the year where it is not this one, and the whole moment in its title. Under a heading that says
+the day (the bell, Events, Activity) it is `<Moment at clock />`: `14:03`. The lists of tables, warehouses and commits print
+it whole, `YYYY-MM-DD HH:mm:ss UTC+01:00` (`@ui-kit/core/utils`' `formatZoned`).
+
+**What happened is one list, `#lib/changes/`**, on Events, a project's Activity and the Overview's newest eight lines.
+`change.ts` turns a governance event (`changeOf`) or a project's commit (`changeOfCommit`) into a `Change`. Its `WORDINGS`
+is typed by the generated `ControlAction`, so a new action of the catalog fails `bun run check` until it has its words.
+`settled` (`list.ts`) leaves out what only follows from another change in the list (a grant with a `reason`, the commit of a
+create), and `linesOf` joins one person's repeats. `ChangeList.svelte` draws the chart, the filters (`?kind=`, `?q=`, `?at=`)
+and the days. A project's writes come from `GET /management/v1/projects/{project}/commits`, page by page
+(`project-changes.svelte.ts`).
 
 **Liveness rides cursors, not timers.** `#lib/live/tick.svelte.ts` wraps the shared `commitFeed`/`controlFeed` streams
 of `feeds.api.ts` as `commitTick`/`controlTick`, read through `liveRead` (`#lib/api/live.svelte.ts`), which opens on mount and
@@ -487,7 +495,7 @@ treats a cursor's arrival as no change. Data mutations move the commit cursor: `
 (`#lib/api/commit-feed.ts`'s `commitPulse`: the head is a read with no `since` and `limit=1`, each poll reads what lies
 after the cursor, a visible commit or a `reset` is one pulse, a head of 0 is asked again and never followed, since
 `since=0` reads from the stream's oldest message, and the value is a count of changes of its own, since a reset can hand
-back the cursor it held). A project's latest commits (`ProjectCommits.svelte`) and the workbench's Events panel read the newest 500 messages (`RECENT_WINDOW`, the
+back the cursor it held). Home's recent tables and the workbench's Events panel read the newest 500 messages (`RECENT_WINDOW`, the
 door's ceiling) and, when none is one the reader may see, say so. Governance mutations (grants, warehouses, tenants) move the control cursor. `controlFeed` is the page's ONE poller of `/management/v1/events`: it
 keeps the recent window the events page renders as well as the generation the cursor reads. It parses the page envelope
 strictly and each event alone (`readEvent`), so one malformed event is listed as unreadable and the cursor moves on;
@@ -603,7 +611,8 @@ connects) until it reports clean.
 
 ## Staying on-stack
 
-Animation → **GSAP** via `{@attach}`. Charts → **LayerChart** (no page draws one yet, so it is not installed). Graphs →
+Animation → **GSAP** via `{@attach}`. Bar charts → `#lib/chart/BarChart.svelte`
+(one series, on d3-scale). Graphs →
 **Svelte Flow** via `#lib/flow` (`GraphCanvas`, its one mount, which also keeps a node reached with the keyboard in sight).
 **dagre** places the access graphs and a table's lineage through `arrange` (`#lib/flow/arrange.ts`), and the project
 hierarchy computes its own rows. Components → `@ui-kit/core`. Validation → **valibot**. Sign-in → **oidc-client-ts**. A

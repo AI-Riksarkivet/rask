@@ -16,8 +16,8 @@ import { EventsEnvelopeSchema, readEvent, type FeedEntry } from '#lib/admin/cont
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** How many of the newest control events are kept. */
-const WINDOW = 200;
+/** How many of the newest control events are kept: the 512 of a first answer, and what arrives after it. */
+const WINDOW = 1_000;
 
 export interface ControlFeed {
 	/** Moves on every change. */

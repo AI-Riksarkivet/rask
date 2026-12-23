@@ -193,6 +193,10 @@ Bun.serve({
 		const contract = contractDoor(req, url);
 		if (contract) return contract;
 
+		const commitsOf = /^\/management\/v1\/projects\/([^/]+)\/commits$/.exec(url.pathname)?.[1];
+		if (commitsOf !== undefined && req.method === 'GET') {
+			return json({ project: commitsOf, commits: [], complete: true, page_token: null });
+		}
 		// No commits. A test that shows some answers this path with `page.route`.
 		if (url.pathname === '/management/v1/commit-events' && req.method === 'GET') {
 			return json({ events: [], cursor: 0, reset: false });
@@ -328,7 +332,7 @@ Bun.serve({
 			const list = eventsOf(body.bearer ?? TOKEN.admin);
 			list.push({
 				event_id: `evt-${list.length + 1}`,
-				occurred_at: '2026-07-23T10:30:00Z',
+				occurred_at: body.occurred_at ?? '2023-05-10T10:30:00Z',
 				action: body.action ?? 'grant_added',
 				object_type: body.object_type ?? 'grant',
 				object_id: body.object_id ?? 'table:db1$t',

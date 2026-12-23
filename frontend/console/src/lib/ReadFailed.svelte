@@ -12,13 +12,16 @@
 		/** What could not be read, to open a sentence: "The table". */
 		what: string;
 		failure: { status: number; detail?: string };
-		onretry: () => void;
+		/** Left out for a feed, which asks again by itself unless it was refused. */
+		onretry?: () => void;
 	} = $props();
 </script>
 
 <Alert.Root variant="destructive" size="sm" data-testid="read-failed">
 	<Alert.Title>{what} could not be read: {failedInWords(failure)}.</Alert.Title>
-	<Alert.Description>
-		<Button variant="secondary" size="sm" onclick={onretry}>Try again</Button>
-	</Alert.Description>
+	{#if onretry}
+		<Alert.Description>
+			<Button variant="secondary" size="sm" onclick={onretry}>Try again</Button>
+		</Alert.Description>
+	{/if}
 </Alert.Root>

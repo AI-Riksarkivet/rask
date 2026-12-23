@@ -49,7 +49,8 @@
 	import { Bell, CircleCheck, CircleHelp, CircleX } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as Popover from '@ui-kit/core/popover';
-	import { cn, formatZoned } from '@ui-kit/core/utils';
+	import { cn } from '@ui-kit/core/utils';
+	import Moment from '#lib/Moment.svelte';
 	import NothingHere from '#lib/NothingHere.svelte';
 
 	// The bell and its panel: the writes the reader made in this console and how each ended.
@@ -158,12 +159,9 @@
 												{/each}
 											</p>
 										{/if}
-										<time
-											class="text-muted-foreground block text-xs tabular-nums"
-											datetime={new Date(entry.at).toISOString()}
-										>
-											{formatZoned(entry.at)}
-										</time>
+										<p class="text-muted-foreground text-xs">
+											<Moment at={new Date(entry.at).toISOString()} clock />
+										</p>
 										<p
 											class={[
 												'text-xs',
