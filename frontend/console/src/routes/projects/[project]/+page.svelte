@@ -78,7 +78,11 @@
 				</p>
 			</section>
 
-			<ProjectMaintenance {project} read={fetchProjectPolicies(project)} />
+			<ProjectMaintenance
+				{project}
+				read={fetchProjectPolicies(project)}
+				declared={declaredInGit(detail)}
+			/>
 
 			<ProjectDangerZone
 				{project}

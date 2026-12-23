@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { match, resolve } from '$app/paths';
 	// The issuer sends the browser back here. The page completes the sign-in and opens the page first asked for.
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Spinner } from '@ui-kit/core/spinner';
@@ -11,12 +11,9 @@
 
 	onMount(async () => {
 		try {
-			// `completeLogin` returns only a path on this origin. `goto` rejects one that no route matches, which would
-			// make a completed sign-in look failed.
 			const returnTo = await completeLogin();
-			const known = (await match(new URL(returnTo, location.origin))) !== null;
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- a return path read from the OIDC state, already a resolved pathname
-			await goto(known ? returnTo : resolve('/'), { replace: true, refreshAll: true });
+			await goto(returnTo, { replace: true, refreshAll: true });
 		} catch (err) {
 			failure = err instanceof Error ? err.message : String(err);
 		}

@@ -363,6 +363,8 @@ test('a project admin reviews, grants and revokes access on the project’s Acce
 	]);
 
 	await access.getByRole('button', { name: 'Revoke', exact: true }).click();
+	const question = page.getByRole('alertdialog', { name: 'Revoke describer on project acme?' });
+	await question.getByRole('button', { name: 'Revoke' }).click();
 	await expect(access.getByTestId('grant-result')).toHaveText('describer revoked from dex~bob.');
 	expect(await postsTo(page, token, '/management/v1/projects/acme/access/revoke')).toEqual([
 		{ user: 'dex~bob', relation: 'describer' },

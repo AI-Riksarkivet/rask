@@ -1,4 +1,4 @@
-import { DELIMITER } from '#lib/api/identifiers.ts';
+import { DELIMITER, namespacesAbove, warehouseOf } from '#lib/api/identifiers.ts';
 import { catalogPath } from '#lib/catalog-trail.ts';
 import type { GrantKind } from '#lib/data/namespace.ts';
 import { formatZoned } from '@ui-kit/core/utils';
@@ -10,12 +10,11 @@ export type Level = { kind: GrantKind; id: string };
  *  warehouse's record names it. */
 export function levelsOf(kind: GrantKind, id: string): Level[] {
 	if (kind === 'project' || kind === 'warehouse') return [{ kind, id }];
-	const segments = id.split(DELIMITER);
-	const levels: Level[] = [{ kind, id }];
-	for (let n = segments.length - 1; n >= 2; n--) {
-		levels.push({ kind: 'namespace', id: segments.slice(0, n).join(DELIMITER) });
-	}
-	if (segments.length > 1) levels.push({ kind: 'warehouse', id: segments[0] ?? id });
+	const levels: Level[] = [
+		{ kind, id },
+		...namespacesAbove(id).map((above): Level => ({ kind: 'namespace', id: above })),
+	];
+	if (id.includes(DELIMITER)) levels.push({ kind: 'warehouse', id: warehouseOf(id) });
 	return levels;
 }
 

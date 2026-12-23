@@ -94,7 +94,9 @@ door's URL. A catalog object's breadcrumb is its path too: the root layout passe
 page under the project (a project's Access and Activity are project › Access, project › Activity; what lies in the
 estate's own warehouse opens with a plain "Estate"), and every other route's crumbs are its URL's. An error page has its own: `+error.svelte` sets
 `<title>` and one `h1` from the error's `title` (`App.Error`; `requireEstateAdmin` gives "You don’t have access to
-<area>") or the status in words, with the code small beneath. The breadcrumb is the only trail: a detail page draws
+<area>") or the status in words, with the code small beneath. An address no other route matches is
+`routes/[...missing]`, a 404 that names the address and links home; without that route the sign-in's `goto` back to such
+an address would reject, and a completed sign-in look failed. The breadcrumb is the only trail: a detail page draws
 no second one. A 403 on one object's read is the catalog keeping existence to itself, so its page says "No <kind>
 <name> that you can see: it does not exist, or you hold no grant on it", never that the reader lacks access, and
 describes nothing of it (no count, no tabs); a 404 reads the same, so the wording never tells a missing object from a
@@ -138,7 +140,7 @@ the project's roles and members as the catalog names them (`#lib/remote/people.a
 (`principals/search`) where the page says the reader may grant, and whatever is typed offered as itself ("Use …"), so a
 pasted key always works; with no list asked for (no project and no directory) it is a plain field for the key; a
 refused members or roles read says why in one line. The grant form (`#lib/access/grant-form`)
-uses the same picker and renders only what the object's `my-permissions` allows: the rungs the reader may grant (every rung when they may revoke), Grant and Revoke only where allowed, and, where nothing is, one line saying they cannot change access there. A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
+uses the same picker and renders only what the object's `my-permissions` allows: the rungs the reader may grant (every rung when they may revoke), Grant and Revoke only where allowed, and, where nothing is, one line saying they cannot change access there. A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the reader may undrop and the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
 (`#lib/data/TableContract.svelte`, ADR 0212), read from `POST /management/v1/table/{id}/contract/describe`
 (`fetchTableContract`, `#lib/data/contract.ts`): the ODCS document's id, version and status, who set it and when, and its
 columns (a nested one by its dotted path, its physical type, required, primary key), or one line saying the table holds
@@ -246,7 +248,8 @@ nested below the first level is found by no listing.
 
 **The Namespaces page reads and writes through the catalog's own doors** (`NamespaceRegistry.svelte`,
 `warehouse-lists.ts`). It lists each of the project's warehouses (`GET /v1/namespace/<warehouse>/list`), one request per
-warehouse, and takes the counts and the nested namespaces from the warehouses' tables; a
+warehouse, and takes the nested namespaces and the counts from the warehouses' tables, a table counted for every
+namespace above it (`namespacesAbove`, `#lib/api/identifiers.ts`); a
 warehouse whose listing failed (a deactivated one answers 403) is named with why, never folded into "no namespaces".
 Its create makes a namespace directly under a warehouse with the spec's CreateNamespace on `<warehouse>$<name>`
 (`createWarehouseNamespace` in `warehouses.api.ts`). There is no warehouse-binding door.
@@ -409,11 +412,26 @@ ellipsis, the whole key in its title.
 
 **A write control renders only where the reader may make it** (FE-025). A page asks the batch self-view
 (`POST /management/v1/access/my-permissions`, at most 1000 pairs and 100 names a call, `#lib/access/my-permissions.ts`'s
-`planCalls`) for the (relation, object) pairs its visible rows offer, from an effect (`judge`), and renders a control only
-on `gateOf(...).state === 'allowed'` (`#lib/remote/my-permissions.svelte.ts`, held for the page's life, each pair asked
-once). An unanswered verdict renders no control, and `#lib/people/WriteGateNote.svelte` says why. The Members and Roles
-pages, the namespace list's drop and its New namespace (the warehouses' `can_create_namespace`, in the rows' batch), and the table's danger zone are judged this way; a member, role or grant git declares
+`planCalls`) for the (relation, object) pairs it offers, through `#lib/remote/my-permissions.svelte.ts` (verdicts held for
+the page's life, each pair asked once): one object's with `const gates = gatesFor(() => ({ kind, id }), [...relations])`
+while the component is set up, then `{#if gates.may(relation)}`; a list's visible rows with `judge([...])` from an effect
+and `gateOf(object, relation)` per row. An unanswered verdict renders no control, and
+`<WriteGateNote gates={gates.all} />` (`#lib/people/WriteGateNote.svelte`) says why. A dropped object is asked
+about by its `uuid`, because another object may have its name by now. A write whose read the catalog refuses to the same
+people (a project's maintenance policy) needs no question of its own. A member, role or grant git declares
 (`managed_by: git`, or listed by an object's `access/declared`) is marked with `DeclaredInGit` and offers no write.
+A verdict tells the reader's rights and not the object's state: in a deactivated warehouse the catalog refuses every read
+and write but a revoke, so a page reads that from the warehouse's record (`status`), offers no write there, and says so
+in place of "No table … that you can see" (`#lib/pages/DeactivatedWarehouse.svelte`).
+`e2e/admin/write-gates.spec.ts` holds the pages to this: a new write control joins its `PLACES` under the one relation
+that decides it.
+
+**A write that takes access or a service away asks first, and says what stops working and what stays**, with
+`#lib/ConfirmWrite.svelte` (a warehouse's deactivation, a member, a grant, a role, a maintenance policy): set its
+`about` to what the question is about. A write that takes data away waits for a name, typed: a table's drop or
+deregister, a branch's or a tag's delete, and emptying a warehouse's bucket with its delete (the bucket's name). A
+namespace's drop refuses while the namespace holds something, until its Cascade box is ticked, and a project's delete
+takes no data.
 
 **A moment prints as
 `YYYY-MM-DD HH:mm:ss UTC+01:00`** (`@ui-kit/core/utils`' `formatZoned`) on every list of them, the bell and the events feed

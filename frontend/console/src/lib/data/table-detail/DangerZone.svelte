@@ -8,35 +8,39 @@
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
 	import { Switch } from '@ui-kit/core/switch';
-	import { leafSegment, namespacePrefix, warehouseOf } from '#lib/api/identifiers.ts';
+	import {
+		leafSegment,
+		namespacePrefix,
+		parentNamespaceOrNull,
+		warehouseOf,
+	} from '#lib/api/identifiers.ts';
 	import { projectHref, tableHref, warehouseHref, type Scope } from '#lib/scope.ts';
 	import { Trash2 } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import { deregisterTable, dropTable, renameTable } from '../remote/catalog.api';
 	import { dropRecoveryText } from '../drop-recovery';
 	import { DropRecoveryRead } from '../drop-recovery-read.svelte.ts';
-	import { parentNamespace } from '#lib/api/identifiers.ts';
-	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import { fetchTableProtection, setTableProtection } from '../remote/table-health.api';
 
 	let { table, scope }: { table: string; scope: Scope } = $props();
 
+	const gates = gatesFor(
+		() => ({ kind: 'table', id: table }),
+		['can_drop', 'can_deregister', 'can_set_protection'],
+	);
+	const above = gatesFor(() => {
+		const namespace = parentNamespaceOrNull(table);
+		return namespace === null ? null : { kind: 'namespace', id: namespace };
+	}, ['can_create_table']);
 	// A rename needs `can_drop` on the table and `can_create_table` on its namespace.
-	const namespace = $derived(parentNamespace(table));
-	$effect(() => {
-		judge([
-			{ kind: 'table', id: table, relations: ['can_drop', 'can_deregister', 'can_set_protection'] },
-			{ kind: 'namespace', id: namespace, relations: ['can_create_table'] },
-		]);
-	});
-	const renameGate = $derived.by(() => {
-		const own = gateOf('table', table, ['can_drop']);
-		return own.state === 'allowed' ? gateOf('namespace', namespace, ['can_create_table']) : own;
-	});
-	const deregisterGate = $derived(gateOf('table', table, ['can_deregister']));
-	const dropGate = $derived(gateOf('table', table, ['can_drop']));
-	const protectGate = $derived(gateOf('table', table, ['can_set_protection']));
+	const renameGate = $derived(
+		gates.may('can_drop') ? above.of('can_create_table') : gates.of('can_drop'),
+	);
+	const deregisterGate = $derived(gates.of('can_deregister'));
+	const dropGate = $derived(gates.of('can_drop'));
+	const protectGate = $derived(gates.of('can_set_protection'));
 	// The catalog lets only someone who may set the protection read it.
 	const protectionRead = $derived(
 		protectGate.state === 'allowed' ? fetchTableProtection(table) : null,

@@ -25,6 +25,7 @@
 	import { fetchTables } from './remote/catalog.api';
 	import NamespaceCreateForm, { type Banner } from './NamespaceCreateForm.svelte';
 	import NamespaceDropDialog from './NamespaceDropDialog.svelte';
+	import type { ProjectSummary } from '#lib/catalog.ts';
 	import { joinTables, listNamespaces, type WarehouseNamespaces } from './warehouse-lists.ts';
 	import { namespaceHref, warehouseHref } from '#lib/scope.ts';
 	import { VisibleProjects } from './project-index.svelte.ts';
@@ -35,7 +36,7 @@
 	import LabelIndexNotice from './LabelIndexNotice.svelte';
 	import { labelChips, type Attachments, type Labels } from './labels.ts';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
-	import { parentNamespace, warehouseOf } from '#lib/api/identifiers.ts';
+	import { namespacesAbove, warehouseOf } from '#lib/api/identifiers.ts';
 	import { Button } from '@ui-kit/core/button';
 	import { catalogPath, pathInWarehouse } from '#lib/catalog-trail.ts';
 	import { CopyButton } from '@ui-kit/core/copy-button';
@@ -56,12 +57,16 @@
 		onlabelchange,
 	}: {
 		project: string;
-		/** The project's warehouses, by id. */
-		warehouses: readonly string[];
+		/** The project's. */
+		warehouses: ProjectSummary['warehouses'];
 		/** The label the rows are filtered to; `''` for any. */
 		label: string;
 		onlabelchange: (label: string) => void;
 	} = $props();
+
+	const warehouseIds = $derived(warehouses.map((w) => w.id));
+	/** A deactivated warehouse refuses every create and drop in it. */
+	const active = $derived(warehouses.filter((w) => w.status === 'active').map((w) => w.id));
 
 	const visible = new VisibleProjects();
 
@@ -69,14 +74,14 @@
 	const offline = $derived(tables === null && settled && lastStatus !== 401);
 
 	async function load(): Promise<void> {
-		const asked = warehouses;
+		const asked = warehouseIds;
 		const [answers, listed] = await Promise.all([
 			Promise.all(asked.map((warehouse) => fetchTables({ warehouse }))),
 			listNamespaces(asked),
 			visible.load(),
 		]);
 		// The project got or lost a warehouse meanwhile, and another reading is under way.
-		if (asked.join() !== warehouses.join()) return;
+		if (asked.join() !== warehouseIds.join()) return;
 		const res = joinTables(answers);
 		if (res === undefined) return;
 		settled = true;
@@ -95,7 +100,7 @@
 	liveRead(
 		commitTick,
 		() => load(),
-		() => warehouses.join(),
+		() => warehouseIds.join(),
 	);
 
 	type Row = {
@@ -110,10 +115,8 @@
 		const m = new Map<string, number>();
 		// Listed namespaces go in first, so that an empty one has a row.
 		for (const ns of listing?.namespaces ?? []) m.set(ns, 0);
-		for (const t of tables ?? []) {
-			const ns = parentNamespace(t);
-			m.set(ns, (m.get(ns) ?? 0) + 1);
-		}
+		for (const t of tables ?? [])
+			for (const ns of namespacesAbove(t)) m.set(ns, (m.get(ns) ?? 0) + 1);
 		return [...m.entries()]
 			.map(([ns, count]): Row => ({
 				ns,
@@ -129,9 +132,6 @@
 	let dropTarget = $state<string | null>(null);
 	/** Counts the openings; the dialog's key. */
 	let dropOpening = $state(0);
-	const targetCount = $derived(
-		dropTarget === null ? 0 : (rows.find((r) => r.ns === dropTarget)?.count ?? 0),
-	);
 
 	function openDrop(ns: string): void {
 		dropTarget = ns;
@@ -236,21 +236,25 @@
 	// Creating a namespace is a permission on its warehouse, dropping one is a permission on the namespace.
 	const DROP = 'can_delete';
 	const CREATE = 'can_create_namespace';
-	const shown = $derived(table.getRowModel().rows.map((r) => r.original.ns));
+	const shown = $derived(
+		table
+			.getRowModel()
+			.rows.filter((r) => active.includes(r.original.warehouse))
+			.map((r) => r.original.ns),
+	);
 	$effect(() => {
 		// Asked once the rows are known, so that a page is one question.
 		if (tables === null) return;
 		judge([
-			...warehouses.map((id) => ({ kind: 'warehouse' as const, id, relations: [CREATE] })),
+			...active.map((id) => ({ kind: 'warehouse' as const, id, relations: [CREATE] })),
 			...shown.map((id) => ({ kind: 'namespace' as const, id, relations: [DROP] })),
 		]);
 	});
-	const createGates = $derived(warehouses.map((id) => gateOf('warehouse', id, [CREATE])));
-	const creatable = $derived(warehouses.filter((_, i) => createGates[i]?.state === 'allowed'));
-	const writeGates = $derived([
-		...createGates,
-		...shown.map((id) => gateOf('namespace', id, [DROP])),
-	]);
+	const createGates = $derived(active.map((id) => gateOf({ kind: 'warehouse', id }, CREATE)));
+	const creatable = $derived(active.filter((_, i) => createGates[i]?.state === 'allowed'));
+	const dropGates = $derived(
+		new Map(shown.map((id) => [id, gateOf({ kind: 'namespace', id }, DROP)])),
+	);
 </script>
 
 {#snippet nsCell(row: Row)}
@@ -271,7 +275,7 @@
 	</Link>
 {/snippet}
 {#snippet actionsCell(row: Row)}
-	{#if gateOf('namespace', row.ns, [DROP]).state === 'allowed'}<Button
+	{#if dropGates.get(row.ns)?.state === 'allowed'}<Button
 			variant="ghost"
 			size="xs"
 			class="text-muted-foreground hover:text-destructive"
@@ -346,7 +350,7 @@
 			<DataTableTextFilter bind:value={globalFilter} placeholder="Search namespaces…" />
 			<LabelFilter value={labelFilter} names={labels.names} onchange={onlabelchange} />
 		</div>
-		<WriteGateNote gates={writeGates} />
+		<WriteGateNote gates={[...createGates, ...dropGates.values()]} />
 		{#if labels.state.kind === 'ready'}
 			<LabelIndexNotice failures={labels.state.failures} filtering={labelFilter !== ''} />
 		{/if}
@@ -395,7 +399,6 @@
 			bind:open={dropOpen}
 			{project}
 			ns={dropTarget}
-			count={targetCount}
 			bind:busy
 			onresult={(next) => (banner = next)}
 			onchanged={load}

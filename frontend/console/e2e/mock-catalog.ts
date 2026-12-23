@@ -6,6 +6,7 @@
 
 import { contractDoor } from './mock-contracts';
 import { labelDoor } from './mock-labels';
+import { SELF_VIEW_PATH, selfViewDoor } from './mock-permissions';
 import { TABLES_PATH, tablesDoor } from './mock-tables';
 import { MOCK_CATALOG_PORT } from './ports';
 import {
@@ -29,6 +30,7 @@ type ControlEvent = {
 	action: string;
 	object_type: string;
 	object_id: string;
+	object_name: string | null;
 	actor: string | null;
 	extra: Record<string, unknown>;
 };
@@ -151,6 +153,7 @@ Bun.serve({
 				action: body.action ?? 'grant_added',
 				object_type: body.object_type ?? 'grant',
 				object_id: body.object_id ?? 'table:db1$t',
+				object_name: body.object_name ?? null,
 				actor: body.actor ?? 'user:alice',
 				extra: body.extra ?? {},
 			});
@@ -177,6 +180,9 @@ Bun.serve({
 		}
 		if (!isSeeded && url.pathname.startsWith('/management/v1/access/')) {
 			const state = accessStateOf(bearer);
+			if (url.pathname === SELF_VIEW_PATH && req.method === 'POST') {
+				return selfViewDoor(await req.json(), bearer);
+			}
 			if (url.pathname === '/management/v1/access/model') {
 				return json({ dsl: DSL, authorization_model_id: '01MODEL', conditions: MODEL_CONDITIONS });
 			}
@@ -237,7 +243,7 @@ Bun.serve({
 			if (url.pathname === '/management/v1/access/list-users' && req.method === 'POST') {
 				state.listUsersBodies.push((await req.json()) as Body);
 				return json({
-					users: ['alice', 'bob'],
+					users: ['user:alice', 'user:bob'],
 					object: TABLE,
 					name: NAMES[TABLE],
 					relation: 'reader',

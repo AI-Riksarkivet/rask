@@ -1,21 +1,27 @@
 <script lang="ts" module>
-	export type SettingsSection =
-		| 'columns'
-		| 'properties'
-		| 'insert'
-		| 'rows'
-		| 'indexes'
-		| 'maintenance'
-		| 'danger';
+	/** In the menu's order. */
+	const ORDER = [
+		'columns',
+		'properties',
+		'insert',
+		'rows',
+		'indexes',
+		'maintenance',
+		'danger',
+	] as const;
+	export type SettingsSection = (typeof ORDER)[number];
 </script>
 
 <script lang="ts">
-	// The Settings menu of a table's page. Each item opens a side panel, and closing it drops what was typed there.
+	// The Settings menu of a table's page, with the writes the catalog allows this reader. Each item opens a side panel,
+	// and closing it drops what was typed there.
 	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
 	import * as Sheet from '@ui-kit/core/sheet';
 	import { Button } from '@ui-kit/core/button';
 	import { Settings } from '@lucide/svelte';
 	import type { EffectivePolicy, Policy } from '#lib/policies.ts';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import type { Scope } from '#lib/scope.ts';
 	import TableProperties from '../TableProperties.svelte';
 	import DangerZone from './DangerZone.svelte';
@@ -60,7 +66,7 @@
 		},
 		properties: {
 			title: 'Properties',
-			description: 'The table’s own properties and each column’s, as key and value.',
+			description: 'What the table and its columns carry beside their data, as key and value.',
 		},
 		insert: { title: 'Add rows', description: 'Append rows to the table, as JSON.' },
 		rows: {
@@ -78,30 +84,50 @@
 		},
 	};
 
+	/** The rights a section's writes ask. One of them opens it, and it shows the writes that are allowed. */
+	const NEEDS: Record<SettingsSection, readonly string[]> = {
+		columns: ['can_write_data'],
+		properties: ['can_write_data', 'can_classify'],
+		insert: ['can_write_data'],
+		rows: ['can_write_data'],
+		indexes: ['can_write_data'],
+		maintenance: ['can_drop'],
+		danger: ['can_drop', 'can_deregister', 'can_set_protection'],
+	};
+	const gates = gatesFor(
+		() => ({ kind: 'table', id: table }),
+		[...new Set(Object.values(NEEDS).flat())],
+	);
+	const offered = $derived(ORDER.filter((key) => NEEDS[key].some(gates.may)));
+
 	let section = $state<SettingsSection | null>(null);
 	const open = $derived(section !== null);
 	const shown = $derived(section === null ? null : SECTIONS[section]);
 </script>
 
-<DropdownMenu.Root>
-	<DropdownMenu.Trigger>
-		{#snippet child({ props })}
-			<Button {...props} variant="outline" size="sm" data-testid="table-settings">
-				<Settings aria-hidden="true" /> Settings
-			</Button>
-		{/snippet}
-	</DropdownMenu.Trigger>
-	<DropdownMenu.Content align="end" class="min-w-56">
-		<DropdownMenu.Label>Table settings</DropdownMenu.Label>
-		{#each ['columns', 'properties', 'insert', 'rows', 'indexes', 'maintenance'] as const as key (key)}
-			<DropdownMenu.Item onSelect={() => (section = key)}>{SECTIONS[key].title}…</DropdownMenu.Item>
-		{/each}
-		<DropdownMenu.Separator />
-		<DropdownMenu.Item onSelect={() => (section = 'danger')} class="text-destructive-ink"
-			>{SECTIONS.danger.title}…</DropdownMenu.Item
-		>
-	</DropdownMenu.Content>
-</DropdownMenu.Root>
+<WriteGateNote gates={gates.all} />
+{#if offered.length > 0}
+	<DropdownMenu.Root>
+		<DropdownMenu.Trigger>
+			{#snippet child({ props })}
+				<Button {...props} variant="outline" size="sm" data-testid="table-settings">
+					<Settings aria-hidden="true" /> Settings
+				</Button>
+			{/snippet}
+		</DropdownMenu.Trigger>
+		<DropdownMenu.Content align="end" class="min-w-56">
+			<DropdownMenu.Label>Table settings</DropdownMenu.Label>
+			{#each offered as key (key)}
+				{#if key === 'danger' && offered.length > 1}<DropdownMenu.Separator />{/if}
+				<DropdownMenu.Item
+					onSelect={() => (section = key)}
+					class={key === 'danger' ? 'text-destructive-ink' : undefined}
+					>{SECTIONS[key].title}…</DropdownMenu.Item
+				>
+			{/each}
+		</DropdownMenu.Content>
+	</DropdownMenu.Root>
+{/if}
 
 <Sheet.Root
 	{open}
@@ -122,7 +148,14 @@
 					<SchemaEditor {table} {fields} {onchanged} />
 				{:else if section === 'properties'}
 					{#if propertiesReady}
-						<TableProperties {table} {fields} {tableMeta} onchange={onchanged} />
+						<TableProperties
+							{table}
+							{fields}
+							{tableMeta}
+							mayWrite={gates.may('can_write_data')}
+							mayClassify={gates.may('can_classify')}
+							onchange={onchanged}
+						/>
 					{:else}
 						<p class="text-muted-foreground text-[0.8125rem]" data-testid="properties-unread">
 							This table could not be read again, so its properties are not offered: an editor

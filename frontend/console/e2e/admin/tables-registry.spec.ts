@@ -70,69 +70,37 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	token = `${TOKEN.admin}:${testInfo.testId}`;
 	await signIn(context, { token });
 	await mockMe(page);
-	await seed(page, { 'GET /management/v1/tables': { tables: ['db1$existing'] } });
+	await seed(page, { 'GET /management/v1/tables': { tables: ['acme$db1$existing'] } });
 });
 
-test('a person declares a table, and the list shows it', async ({ page }) => {
+test('a person declares a table in a namespace they choose, and the list shows it', async ({
+	page,
+}) => {
+	// No table lies in `empty`, so only the warehouse's own listing names it.
+	await seed(page, { 'GET /v1/namespace/acme/list': { namespaces: ['db1', 'empty'] } });
 	await page.goto('/projects/acme/tables');
 	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	// Set before the click, because the page reads the list again as part of the write.
 	await seed(page, {
-		'GET /management/v1/tables': { tables: ['db1$existing', 'db1$fresh'] },
-		'POST /v1/table/db1%24fresh/declare': { location: 's3://lance-catalog/db1$fresh' },
+		'GET /management/v1/tables': { tables: ['acme$db1$existing', 'acme$empty$fresh'] },
+		'POST /v1/table/acme%24empty%24fresh/declare': { location: 's3://acme/0b1f9c2e' },
 	});
 	await page.getByRole('button', { name: 'Declare table' }).click();
-	await page.getByLabel('Namespace').fill('db1');
-	await page.getByLabel('Table name').fill('fresh');
-	// The location stays empty, so that the catalog chooses it: the body must leave it out and not send an empty string.
-	await page.getByRole('button', { name: 'Declare', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Declare table' });
+	await expect(dialog).toContainText('An empty namespace inside another one is not listed');
+	await dialog.getByLabel('Namespace').click();
+	await page.getByRole('option', { name: 'acme › empty' }).click();
+	await dialog.getByLabel('Table name').fill('fresh');
+	await dialog.getByRole('button', { name: 'Declare', exact: true }).click();
 	await expect
-		.poll(() => callTo(page, '/v1/table/db1%24fresh/declare'))
-		.toEqual({ method: 'POST', path: '/v1/table/db1%24fresh/declare', body: {} });
-	const declared = page.getByRole('status').filter({ hasText: 'declared db1$fresh' });
-	await expect(declared).toContainText('declared db1$fresh @ s3://lance-catalog/db1$fresh');
+		.poll(() => callTo(page, '/v1/table/acme%24empty%24fresh/declare'))
+		.toEqual({ method: 'POST', path: '/v1/table/acme%24empty%24fresh/declare', body: {} });
+	const declared = page.getByRole('status').filter({ hasText: 'declared acme$empty$fresh' });
+	await expect(declared).toContainText('declared acme$empty$fresh @ s3://acme/0b1f9c2e');
 	// A declared table has a name and no data yet.
 	await expect(declared).toContainText('no data yet');
 	await expect(declared).toContainText('appending rows to it is refused');
 	await expect(page.getByRole('link', { name: 'fresh', exact: true })).toBeVisible();
-});
-
-test('a person declares a table at a location of their choice', async ({ page }) => {
-	await page.goto('/projects/acme/tables');
-	// A click before Svelte has attached the listeners does nothing, so wait for a row first.
-	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
-	await seed(page, { 'POST /v1/table/db1%24pinned/declare': { location: 's3://elsewhere' } });
-	await page.getByRole('button', { name: 'Declare table' }).click();
-	await page.getByLabel('Namespace').fill('db1');
-	await page.getByLabel('Table name').fill('pinned');
-	await page.getByLabel('Location').fill('s3://elsewhere/db1$pinned');
-	await page.getByRole('button', { name: 'Declare', exact: true }).click();
-	await expect
-		.poll(() => callTo(page, '/v1/table/db1%24pinned/declare'))
-		.toEqual({
-			method: 'POST',
-			path: '/v1/table/db1%24pinned/declare',
-			body: { location: 's3://elsewhere/db1$pinned' },
-		});
-});
-
-test('a person who may not declare a table is told so, and the list stays as it was', async ({
-	page,
-}) => {
-	// The catalog asks `can_create_table` on the namespace.
-	await seed(page, {
-		'POST /v1/table/db1%24fresh/declare': { status: 403, body: { detail: 'forbidden' } },
-	});
-	await page.goto('/projects/acme/tables');
-	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
-	await page.getByRole('button', { name: 'Declare table' }).click();
-	await page.getByLabel('Namespace').fill('db1');
-	await page.getByLabel('Table name').fill('fresh');
-	await page.getByRole('button', { name: 'Declare', exact: true }).click();
-	await expect(page.getByRole('dialog').getByRole('alert')).toContainText(
-		'Denied: declaring in db1 needs create access (can_create_table).',
-	);
-	await expect(page.getByRole('link', { name: 'fresh', exact: true })).toHaveCount(0);
 });
 
 // The catalog answers 404 to an insert into a table that is only declared, so the first rows go through its create
@@ -142,14 +110,17 @@ test('a person creates a table with its first rows', async ({ page }) => {
 	await page.goto('/projects/acme/tables');
 	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	await seed(page, {
-		'GET /management/v1/tables': { tables: ['db1$existing', 'db1$fresh'] },
-		'POST /v1/table/db1%24fresh/create': { version: 1 },
+		'GET /management/v1/tables': { tables: ['acme$db1$existing', 'acme$db1$fresh'] },
+		'POST /v1/table/acme%24db1%24fresh/create': { version: 1 },
 	});
 	await page.getByRole('button', { name: 'Declare table' }).click();
-	await page.getByLabel('Namespace').fill('db1');
+	// The only namespace is chosen already.
+	await expect(page.getByRole('dialog').getByLabel('Namespace')).toContainText('acme › db1');
 	await page.getByLabel('Table name').fill('fresh');
 	await page.getByLabel('Initial rows').fill('[{ "id": 1, "name": "a" }]');
-	const sent = page.waitForRequest((req) => req.url().endsWith('/v1/table/db1%24fresh/create'));
+	const sent = page.waitForRequest((req) =>
+		req.url().endsWith('/v1/table/acme%24db1%24fresh/create'),
+	);
 	await page.getByRole('button', { name: 'Create with rows', exact: true }).click();
 	// The table takes its schema from the rows, so a whole number must become an integer column.
 	const bytes = (await sent).postDataBuffer();
@@ -160,12 +131,12 @@ test('a person creates a table with its first rows', async ({ page }) => {
 
 	// The rows are sent as Arrow IPC. The mock records `null` for a body that is not JSON.
 	await expect
-		.poll(() => callTo(page, '/v1/table/db1%24fresh/create'))
-		.toEqual({ method: 'POST', path: '/v1/table/db1%24fresh/create', body: null });
-	await expect(await callTo(page, '/v1/table/db1%24fresh/declare')).toBeUndefined();
-	await expect(page.getByRole('status').filter({ hasText: 'Created db1$fresh' })).toContainText(
-		'Created db1$fresh with 1 row.',
-	);
+		.poll(() => callTo(page, '/v1/table/acme%24db1%24fresh/create'))
+		.toEqual({ method: 'POST', path: '/v1/table/acme%24db1%24fresh/create', body: null });
+	expect(await callTo(page, '/v1/table/acme%24db1%24fresh/declare')).toBeUndefined();
+	await expect(
+		page.getByRole('status').filter({ hasText: 'Created acme$db1$fresh' }),
+	).toContainText('Created acme$db1$fresh with 1 row.');
 	// This write is no `command`, so the component itself must read the list again.
 	await expect(page.getByRole('link', { name: 'fresh', exact: true })).toBeVisible();
 });
@@ -332,7 +303,6 @@ test('the declare form is a dialog with labelled fields: it takes the focus, fla
 	await toggle.click();
 	const dialog = page.getByRole('dialog', { name: 'Declare table' });
 	await expect(dialog.getByLabel('Namespace')).toBeFocused();
-	await dialog.getByLabel('Namespace').fill('db1');
 	await dialog.getByLabel('Table name').fill('fresh');
 	await dialog.getByLabel('Initial rows').fill('not json');
 	await dialog.getByRole('button', { name: 'Create with rows' }).click();

@@ -7,6 +7,8 @@
 
 	export type GrantFormProps = {
 		kind: GrantKind;
+		/** The object as a reader names it. */
+		name: string;
 		/** The project whose members and roles the subject picker offers; with `null` a key is typed. */
 		project: string | null;
 		subject?: string;
@@ -33,12 +35,15 @@
 	import { Select } from '@ui-kit/core/select';
 	import { TriangleAlert } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
+	import { Subject } from '../identity/index.ts';
+	import { principalKey } from '../principal.ts';
 
 	const ADVICE = 'text-muted-foreground m-0 basis-full text-[0.8125rem]';
-	import { principalKey } from '../principal.ts';
 
 	let {
 		kind,
+		name,
 		project,
 		subject = $bindable(''),
 		permissions = null,
@@ -147,6 +152,15 @@
 	let result = $state<{ tone: 'ok' | 'fail'; text: string } | null>(null);
 	const selected = $derived(entries.find((e) => e.value === relation));
 
+	type Choice = { user: string; entry: Entry };
+	/** What the form names, once it names both. */
+	const chosen = $derived.by((): Choice | null => {
+		const user = subject.trim();
+		return user && selected ? { user, entry: selected } : null;
+	});
+	/** The revoke that is asked about. */
+	let revoking = $state.raw<Choice | null>(null);
+
 	const mayGrant = $derived(selected ? grantable(selected) : entries.some(grantable));
 	const declaredPick = $derived(
 		!!selected &&
@@ -188,10 +202,8 @@
 		return `Failed (HTTP ${res.status}).`;
 	}
 
-	async function run(granting: boolean): Promise<void> {
-		const user = subject.trim();
-		const entry = selected;
-		if (busy || !user || !entry) return;
+	async function run(granting: boolean, { user, entry }: Choice): Promise<void> {
+		if (busy) return;
 		busy = true;
 		result = null;
 		const did = granting ? 'granted to' : 'revoked from';
@@ -247,7 +259,13 @@
 			options={entries.map((e) => ({ value: e.value, label: e.label }))}
 		/>
 		{#if mayGrant}
-			<Button size="sm" disabled={busy || !subject.trim() || !selected} onclick={() => run(true)}>
+			<Button
+				size="sm"
+				disabled={busy || chosen === null}
+				onclick={() => {
+					if (chosen) void run(true, chosen);
+				}}
+			>
 				{busy ? '…' : 'Grant'}
 			</Button>
 		{/if}
@@ -259,8 +277,8 @@
 			<Button
 				variant="outline"
 				size="sm"
-				disabled={busy || !subject.trim() || !selected}
-				onclick={() => run(false)}
+				disabled={busy || chosen === null}
+				onclick={() => (revoking = chosen)}
 			>
 				Revoke
 			</Button>
@@ -291,3 +309,16 @@
 		</Alert.Root>
 	{/if}
 </div>
+
+<ConfirmWrite
+	bind:about={revoking}
+	title={({ entry }) => `Revoke ${entry.name} on ${kind} ${name}?`}
+	actionLabel={() => 'Revoke'}
+	{busy}
+	onconfirm={(choice) => run(false, choice)}
+>
+	{#snippet children({ user })}
+		<Subject value={user} /> loses what this grant gives. What another grant, a role or a level above
+		gives them stays.
+	{/snippet}
+</ConfirmWrite>

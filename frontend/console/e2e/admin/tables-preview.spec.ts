@@ -94,6 +94,38 @@ test('blob cells render the honest size chip, never raw bytes (goal cond 5)', as
 	await expect(section.getByText('<blob 512 B>')).toBeVisible();
 });
 
+test('a picture is offered from a binary column and from a Lance blob column, not from a plain struct', async ({
+	page,
+}) => {
+	const struct = (name: string, metadata?: Record<string, string>) => ({
+		name,
+		nullable: true,
+		type: {
+			type: 'struct',
+			fields: [{ name: 'data', nullable: true, type: { type: 'large_binary' } }],
+		},
+		metadata,
+	});
+	await seed(page, {
+		[`POST /v1/table/${TABLE}/describe`]: {
+			version: 1,
+			schema: {
+				fields: [
+					{ name: 'thumbnail', type: { type: 'binary' }, nullable: true },
+					struct('film', {
+						'ARROW:extension:name': 'lance.blob.v2',
+						'ARROW:extension:metadata': '',
+					}),
+					struct('caption'),
+				],
+			},
+		},
+	});
+	await page.goto('/projects/acme/tables/db1%24t');
+	await page.getByLabel('Blob column').click();
+	await expect(page.getByRole('option')).toHaveText(['thumbnail', 'film']);
+});
+
 test('a changed row limit reloads with the new budget', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'preview' }).click();

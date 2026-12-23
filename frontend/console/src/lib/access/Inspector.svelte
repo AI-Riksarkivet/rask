@@ -15,6 +15,7 @@
 	import { BOOKKEEPING_RELATIONS, type Tuple } from '../access';
 	import { fetchObjectTuples } from '../remote/access.api';
 	import { idType } from './graph';
+	import { isGrantee } from './principal.ts';
 	import GrantDialog from './InspectorGrantDialog.svelte';
 	import RevokeDialog from './InspectorRevokeDialog.svelte';
 	import Verdict from './InspectorVerdict.svelte';
@@ -147,7 +148,7 @@
 									</p>
 								{/if}
 							</div>
-							{#if !BOOKKEEPING_RELATIONS.has(t.relation)}
+							{#if isGrantee(t.user) && !BOOKKEEPING_RELATIONS.has(t.relation)}
 								<Button
 									size="sm"
 									variant="ghost"

@@ -5,6 +5,7 @@ import { mirrors } from '#lib/api/mirrors.ts';
 import type { ApiResult } from '#lib/api/client.ts';
 import { catalogJSON, catalogListing, parsed } from '#lib/doors.ts';
 import { ControlEventSchema, type ControlEvent } from '#lib/admin/control.ts';
+import { warehouseOf } from '#lib/api/identifiers.ts';
 import type { ProjectSummary } from '../catalog';
 
 // The reads and writes of projects.
@@ -57,22 +58,25 @@ const EventsPageSchema = mirrors<Wire['EventsResponse'], 'events'>()(
 	v.object({ events: v.array(ControlEventSchema) }),
 );
 
-/** The 10 newest governance changes of a project and its warehouses; those of its namespaces and tables are left out.
- *  Only an estate admin may read them. */
+/** The 10 newest governance changes of a project, its roles, its labels, its warehouses and what lies in them. Only an
+ *  estate admin may read them. */
 export const projectEvents = query(
 	v.object({ project: v.string(), warehouses: v.array(v.string()) }),
 	async ({ project, warehouses }): Promise<ApiResult<ControlEvent[]>> => {
-		const mine = new Set<string>([
-			`project:${project}`,
-			...warehouses.map((w) => `warehouse:${w}`),
-		]);
+		// An event names a table, a namespace, a role or a label by its uuid. The first two carry the name they had, and the
+		// others their project.
+		const mine = ({ object_id, object_name, extra }: ControlEvent): boolean =>
+			object_id === `project:${project}` ||
+			extra.project === project ||
+			warehouses.some((w) => object_id === `warehouse:${w}`) ||
+			(typeof object_name === 'string' && warehouses.includes(warehouseOf(object_name)));
 		const res = await catalogJSON('/management/v1/events?since=0');
 		if (!res.ok) return res;
 		const parsedPage = v.safeParse(EventsPageSchema, res.data);
 		if (!parsedPage.success)
 			return { ok: false, status: 502, detail: 'catalog contract drift: events page' };
 		const events = parsedPage.output.events
-			.filter((e) => mine.has(e.object_id))
+			.filter(mine)
 			.sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))
 			.slice(0, 10);
 		return { ok: true, data: events };

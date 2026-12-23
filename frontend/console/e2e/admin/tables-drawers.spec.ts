@@ -32,10 +32,10 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 		data: {
 			bearer: token,
 			routes: {
-				'GET /management/v1/tables': { tables: ['db1$t', 'bronze$events', 'acme-wh$gold$catalog'] },
+				'GET /management/v1/tables': { tables: ['db1$t', 'bronze$events', 'acme$gold$catalog'] },
 				[describeKey('bronze$events')]: DESCRIBE,
 				[describeKey('db1$t')]: DESCRIBE,
-				[describeKey('acme-wh$gold$catalog')]: DESCRIBE,
+				[describeKey('acme$gold$catalog')]: DESCRIBE,
 			},
 		},
 	});
@@ -86,20 +86,20 @@ test('an in-cell table link navigates in the app, with no page load and no drawe
 test('a namespace row opens the record drawer with the member count', async ({ page }) => {
 	await page.goto('/projects/acme/namespaces');
 	// The number of tables; the cell with the name is a link.
-	await page.locator('tbody tr', { hasText: 'db1' }).getByText('1', { exact: true }).click();
+	await page.locator('tbody tr', { hasText: 'gold' }).getByText('1', { exact: true }).click();
 	const drawer = page.getByRole('dialog');
-	await expect(drawer).toContainText('db1');
+	await expect(drawer).toContainText('gold');
 	await expect(drawer).toContainText('tables');
 	await expect(drawer.getByRole('link', { name: 'Open detail' })).toHaveAttribute(
 		'href',
-		'/projects/acme/namespaces/db1',
+		'/projects/acme/namespaces/acme%24gold',
 	);
 });
 
 test('the table detail opens on its overview, and the Access tab hosts the FGA view', async ({
 	page,
 }) => {
-	await page.goto('/projects/acme/tables/acme-wh%24gold%24catalog');
+	await page.goto('/projects/acme/tables/acme%24gold%24catalog');
 	await expect(page.getByRole('tab', { name: 'overview' })).toHaveAttribute(
 		'aria-selected',
 		'true',

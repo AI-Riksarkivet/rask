@@ -1,8 +1,7 @@
 <script lang="ts">
 	/**
-	 * A table's or namespace's labels, with the controls to attach and remove one. Both need `can_label`, which a
-	 * modifier holds. What can be attached is read from the object, because someone who may label it need not be a
-	 * member of its project.
+	 * A table's or namespace's labels, with the controls to attach and remove one for a reader who may. What can be
+	 * attached is read from the object, because someone who may label it need not be a member of its project.
 	 */
 	import { X } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
@@ -12,6 +11,8 @@
 	import { Input } from '@ui-kit/core/input';
 	import { Select } from '@ui-kit/core/select';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import { definitionsFor, type LabelDefinition, type LabelScope } from './labels.ts';
 	import LabelChip from './LabelChip.svelte';
 	import { fetchObjectLabels, removeObjectLabel, setObjectLabel } from './remote/labels.api.ts';
@@ -31,6 +32,9 @@
 	const carried = $derived(labelsRead.current);
 	/** The catalog answers 400 for an object in no project, which can carry no label. */
 	const shown = $derived(carried !== undefined && (carried.ok || carried.status !== 400));
+
+	const gates = gatesFor(() => (shown ? { kind, id } : null), ['can_label']);
+	const mayLabel = $derived(gates.may('can_label'));
 
 	const offered = $derived<LabelDefinition[]>(
 		carried?.ok ? definitionsFor(carried.data.available ?? [], kind) : [],
@@ -134,27 +138,32 @@
 								value={carried.data.labels[name] ?? null}
 								attachment={carried.data.attachments[name]}
 							/>
-							<Button
-								variant="ghost"
-								size="icon-xs"
-								class="text-muted-foreground hover:text-foreground size-5"
-								aria-label="Remove label {name}"
-								disabled={busy}
-								onclick={() => void remove(name)}
-							>
-								<X size={12} />
-							</Button>
+							{#if mayLabel}
+								<Button
+									variant="ghost"
+									size="icon-xs"
+									class="text-muted-foreground hover:text-foreground size-5"
+									aria-label="Remove label {name}"
+									disabled={busy}
+									onclick={() => void remove(name)}
+								>
+									<X size={12} />
+								</Button>
+							{/if}
 						</li>
 					{/each}
 				</ul>
 			{/if}
 		{/if}
 
-		{#if carried?.ok && offered.length === 0}
+		<WriteGateNote gates={gates.all} />
+		{#if !mayLabel || !carried?.ok}
+			<!-- No control: the reader may not label it, or its labels are not known. -->
+		{:else if offered.length === 0}
 			<p class="text-muted-foreground mt-2 text-sm">
 				Its project defines no label for a {kind}.
 			</p>
-		{:else if offered.length > 0}
+		{:else}
 			<form
 				class="mt-2 flex flex-wrap items-center gap-2"
 				aria-label="Add a label"

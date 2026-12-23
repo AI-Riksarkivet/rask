@@ -5,12 +5,19 @@
 	// A policy that could not be read ("unavailable") is not shown as "none", which would invite someone to overwrite it.
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
-	import { GatedAction } from '@ui-kit/core/gated-action';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import { policyDraftOf, policyRequestFrom, type PolicyDraft } from '#lib/policies.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
+
+	import {
+		policyDraftOf,
+		policyRequestFrom,
+		type Policy,
+		type PolicyDraft,
+	} from '#lib/policies.ts';
 	import {
 		deleteNamespacePolicy,
 		fetchNamespacePolicy,
@@ -21,12 +28,12 @@
 	let {
 		ns,
 		read,
-		perms,
+		changeable,
 	}: {
 		ns: string;
 		read: ReturnType<typeof fetchNamespacePolicy>;
-		/** The caller's permissions on the namespace; `null` until they are answered. */
-		perms: Record<string, boolean> | null;
+		/** Whether the reader may change the policy. */
+		changeable: boolean;
 	} = $props();
 
 	const answer = $derived(read.current);
@@ -43,12 +50,6 @@
 			? 'Sign in to view the maintenance policy.'
 			: 'Denied: viewing this policy needs reader access on the namespace.',
 	);
-
-	// The permission the catalog asks to set or delete a policy.
-	const mayEdit = $derived(perms?.can_delete === true);
-	const permsSettled = $derived(perms !== null);
-	const allowed = $derived(!permsSettled || mayEdit);
-	const REASON_EDIT = $derived(`Changing this policy needs modifier access (can_delete) on ${ns}.`);
 
 	let editing = $state(false);
 	let busy = $state(false);
@@ -101,6 +102,9 @@
 		}
 	}
 
+	/** The policy whose removal is asked about. */
+	let removing = $state.raw<Policy | null>(null);
+
 	async function remove(): Promise<void> {
 		if (busy) return;
 		busy = true;
@@ -152,16 +156,12 @@
 			{#if !policy.compact_enabled}<Badge variant="warning" class="font-mono normal-case"
 					>maintenance off</Badge
 				>{/if}
-			<!-- `GatedAction` disables without the native attribute, which would take the control out of the tab order and
-			     lose its tooltip. So `disabled` is set only on a control that is allowed. -->
-			<GatedAction {allowed} action="Edit policy" reason={REASON_EDIT}>
+			{#if changeable}
 				<Button variant="ghost" size="sm" onclick={startEdit}>Edit</Button>
-			</GatedAction>
-			<GatedAction {allowed} action="Remove policy" reason={REASON_EDIT}>
-				<Button variant="destructive" size="sm" disabled={allowed && busy} onclick={remove}>
+				<Button variant="destructive" size="sm" disabled={busy} onclick={() => (removing = policy)}>
 					<Trash2 size={12} /> Remove
 				</Button>
-			</GatedAction>
+			{/if}
 		</div>
 	{:else}
 		<Empty.Root size="sm" align="start" layout="horizontal" class="py-1">
@@ -169,19 +169,28 @@
 				>No policy here. The nearest namespace above it that has one applies, then the project’s,
 				then the estate’s defaults.</Empty.Description
 			>
-			<Empty.Content>
-				<GatedAction {allowed} action="Set policy" reason={REASON_EDIT}>
+			{#if changeable}
+				<Empty.Content>
 					<Button variant="ghost" size="sm" onclick={startEdit}>Set policy</Button>
-				</GatedAction>
-			</Empty.Content>
+				</Empty.Content>
+			{/if}
 		</Empty.Root>
 	{/if}
-	{#if permsSettled && !mayEdit}
-		<p class="text-muted-foreground">{REASON_EDIT}</p>
-	{/if}
+
 	{#if shownError}
 		<Alert.Root live="assertive" variant="destructive" size="sm"
 			><Alert.Title>{shownError}</Alert.Title></Alert.Root
 		>
 	{/if}
 </section>
+
+<ConfirmWrite
+	bind:about={removing}
+	title={() => `Remove the maintenance policy of namespace ${catalogPath(ns)}?`}
+	actionLabel={() => 'Remove'}
+	{busy}
+	onconfirm={remove}
+>
+	The nearest namespace above it that has a policy then governs its tables, else the project’s, else
+	the estate’s defaults. They can delete old versions that this policy keeps.
+</ConfirmWrite>

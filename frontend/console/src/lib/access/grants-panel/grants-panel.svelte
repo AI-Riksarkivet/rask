@@ -6,7 +6,7 @@
 	import { page } from '$app/state';
 	import { objectHref, projectHref, scopeOf } from '#lib/scope.ts';
 	import { Subject } from '../identity/index.ts';
-	import { principalKey } from '../principal.ts';
+	import { isGrantee, principalKey } from '../principal.ts';
 	import { GrantForm } from '../grant-form/index.ts';
 	import {
 		fetchAccess,
@@ -69,11 +69,7 @@
 
 	/** The edges a graph answers for the object's own container. */
 	const CONTAINER: readonly string[] = ['parent', 'project'];
-	/** Whether an edge's source holds a grant: a person or machine, or a userset (`role:<id>#assignee`). The
-	 *  graph also answers structural tuples (`child`, `admin_revision`), whose source is an object. */
-	function isGrantee(source: string): boolean {
-		return source.startsWith('user:') || source.includes('#');
-	}
+
 	// The grants git declares. A level whose declaration the reader may not read marks nothing.
 	const declaredReads = $derived(
 		levels.flatMap((level) =>
@@ -347,6 +343,7 @@
 		{@render heading('Grant or revoke')}
 		<GrantForm
 			{kind}
+			name={levelName({ kind, id })}
 			{project}
 			bind:subject
 			{permissions}

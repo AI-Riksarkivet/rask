@@ -15,12 +15,13 @@
 	import { DropRecoveryRead } from './drop-recovery-read.svelte.ts';
 	import type { Banner } from './NamespaceCreateForm.svelte';
 	import { dropNamespace } from './remote/namespace.api';
+	import { fetchWarehouseCounts } from './remote/warehouses.api';
+	import { plural } from '#lib/plural.ts';
 
 	let {
 		open = $bindable(),
 		project,
 		ns,
-		count,
 		busy = $bindable(),
 		onresult,
 		onchanged,
@@ -29,8 +30,6 @@
 		open: boolean;
 		project: string;
 		ns: string;
-		/** How many tables it holds. */
-		count: number;
 		/** Shared with the create, so that the page sends one write at a time. */
 		busy: boolean;
 		onresult: (banner: Banner | null) => void;
@@ -42,6 +41,8 @@
 	let cascade = $state(false);
 	/** The dropped objects a refusal named, whose recovery the drop would have ended. */
 	let restorable = $state.raw<string[]>([]);
+	const inside = $derived(fetchWarehouseCounts({ warehouse: warehouseOf(ns), namespace: ns }));
+	const counts = $derived(inside.current?.ok ? inside.current.data : null);
 	// Whether a cascade can be undone depends on the warehouse.
 	const recovery = new DropRecoveryRead();
 	untrack(() => void recovery.load(ns));
@@ -130,7 +131,7 @@
 		{/if}
 		<label class="text-foreground flex items-center gap-2 text-sm">
 			<Checkbox bind:checked={cascade} disabled={busy} />
-			Cascade — also drop the {count} table{count === 1 ? '' : 's'} inside
+			Cascade — also drop {#if counts}the {plural(counts.tables, 'table')} and {plural(counts.namespaces, 'namespace')} inside{:else}everything inside{/if}
 		</label>
 		<div class="flex justify-end gap-2">
 			<AlertDialog.Cancel disabled={busy}>Cancel</AlertDialog.Cancel>

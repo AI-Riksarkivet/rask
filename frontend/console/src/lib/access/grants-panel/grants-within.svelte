@@ -16,6 +16,7 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import * as Table from '@ui-kit/core/table';
 	import { formatZoned } from '@ui-kit/core/utils';
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import { endsInWords, refusalReason } from '../levels.ts';
 	import { principalKey } from '../principal.ts';
 	import Since from '../Since.svelte';
@@ -57,6 +58,9 @@
 	/** The row whose revoke is out; one at a time. */
 	let revoking = $state<string | null>(null);
 	let problem = $state<string | null>(null);
+
+	/** The grant whose revoke is asked about. */
+	let leaving = $state.raw<ScopedGrant | null>(null);
 
 	/** The door asks for the right to revoke, and answers the same for an object that is gone. */
 	const notRevoked = (status: number, detail: string): string =>
@@ -147,7 +151,7 @@
 								aria-label="Revoke {g.relation} on dropped {g.kind} {catalogPath(
 									g.name,
 								)} from {principalKey(g.user)}"
-								onclick={() => revoke(g)}
+								onclick={() => (leaving = g)}
 							>
 								{revoking === rowKey(g) ? 'Revoking…' : 'Revoke'}
 							</Button>
@@ -183,3 +187,16 @@
 		</Button>
 	</div>
 {/if}
+
+<ConfirmWrite
+	bind:about={leaving}
+	title={(g) => `Revoke ${g.relation} on dropped ${g.kind} ${catalogPath(g.name)}?`}
+	actionLabel={() => 'Revoke'}
+	busy={revoking !== null}
+	onconfirm={revoke}
+>
+	{#snippet children(g)}
+		{@render who(principalKey(g.user))} loses this grant for good: restoring the {g.kind} does not bring
+		it back.
+	{/snippet}
+</ConfirmWrite>

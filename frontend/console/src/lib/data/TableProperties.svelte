@@ -17,15 +17,24 @@
 		table,
 		fields,
 		tableMeta,
+		mayWrite,
+		mayClassify,
 		onchange,
 	}: {
 		table: string;
 		fields: Column[];
 		tableMeta: Record<string, string>;
+		/** Whether the reader may change the table's properties, and a column's outside `CLASSIFYING`. */
+		mayWrite: boolean;
+		/** Whether the reader may change a column's properties under `CLASSIFYING`. */
+		mayClassify: boolean;
 		onchange: () => void;
 	} = $props();
 
 	const DESCRIPTION = 'description';
+	/** How the column keys that classify data begin. Such a key decides whether the catalog vends the table's bytes, so a
+	 *  writer may not change it. */
+	const CLASSIFYING = 'rask.';
 	const SUBHEAD = 'text-muted-foreground mt-4 mb-1 text-xs tracking-wider uppercase first:mt-0';
 	const FIELD = 'h-7 min-w-25 flex-[1_1_140px] font-mono text-[0.8125rem]';
 
@@ -50,14 +59,20 @@
 	const selectedField = $derived(fields.find((f) => f.name === selectedCol) ?? null);
 	const colEntries = $derived(Object.entries(selectedField?.metadata ?? {}));
 
-	function fail(status: number, detail: string): void {
-		if (status === 401) error = 'Sign in to edit properties.';
-		else if (status === 403)
-			error = 'Denied: editing properties needs writer access (can_write_data).';
-		else error = detail;
-	}
+	const mayChange = (key: string): boolean =>
+		key.startsWith(CLASSIFYING) ? mayClassify : mayWrite;
 
-	async function run(fn: () => Promise<CatalogResult<unknown>>, ok?: () => void): Promise<void> {
+	const WRITER = 'writer access (can_write_data)';
+	const needs = (key: string): string =>
+		key.startsWith(CLASSIFYING)
+			? 'classifier access (can_classify), and to set a value the right to apply it (can_apply)'
+			: WRITER;
+
+	async function run(
+		fn: () => Promise<CatalogResult<unknown>>,
+		access: string,
+		ok?: () => void,
+	): Promise<void> {
 		if (busy) return;
 		busy = true;
 		error = null;
@@ -67,7 +82,9 @@
 			if (res.ok) {
 				ok?.();
 				onchange();
-			} else fail(res.status, res.detail);
+			} else if (res.status === 401) error = 'Sign in to edit properties.';
+			else if (res.status === 403) error = `Denied: this change needs ${access}.`;
+			else error = res.detail;
 		} finally {
 			busy = false;
 		}
@@ -86,8 +103,9 @@
 		const desc = description.trim();
 		if (desc) map[DESCRIPTION] = description;
 		else if (seeded.description) map[DESCRIPTION] = null;
-		run(
+		void run(
 			() => setTableProperties({ table, metadata: map }),
+			WRITER,
 			() => (savedMsg = 'Saved.'),
 		);
 	}
@@ -96,8 +114,9 @@
 		const path = selectedCol;
 		const key = colKey.trim();
 		if (!path || !key) return;
-		run(
+		void run(
 			() => setFieldMetadata({ table, path, metadata: { [key]: colValue } }),
+			needs(key),
 			() => {
 				colKey = '';
 				colValue = '';
@@ -106,66 +125,76 @@
 	}
 
 	function deleteColKey(key: string): void {
-		if (!selectedCol) return;
-		run(() => setFieldMetadata({ table, path: selectedCol, metadata: { [key]: null } }));
+		const path = selectedCol;
+		if (!path) return;
+		void run(() => setFieldMetadata({ table, path, metadata: { [key]: null } }), needs(key));
 	}
 </script>
 
 <section>
-	<h3 class={SUBHEAD}>Description</h3>
-	<Field.Root
-		label="Table description"
-		description="What this table is. Stored as the reserved description property and shown under the table's name."
-	>
-		{#snippet children(control)}
-			<Textarea
-				{...control}
-				class="resize-y text-[0.8125rem] leading-normal"
-				bind:value={description}
-				rows={3}
-				placeholder="What this table holds, where it comes from, what to watch out for…"
-			/>
-		{/snippet}
-	</Field.Root>
-
-	<h3 class={SUBHEAD}>Table properties</h3>
-	<p class="text-muted-foreground mb-2 text-sm">
-		Key and value pairs on the table. Saving merges these keys; removing a row deletes its key.
-	</p>
-	<div class="flex flex-col gap-1.5">
-		{#if rows.length > 0}
-			<div class="text-muted-foreground flex gap-1.5 pr-7 text-xs" aria-hidden="true">
-				<span class="flex-[1_1_140px]">Key</span><span class="flex-[1_1_140px]">Value</span>
-			</div>
-		{/if}
-		{#each rows as row, i (i)}
-			<div class="flex items-center gap-1.5">
-				<Input class={FIELD} bind:value={row.key} aria-label="Property key {i + 1}" />
-				<Input class={FIELD} bind:value={row.value} aria-label="Property value {i + 1}" />
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					aria-label="Remove property {i + 1}"
-					onclick={() => (rows = rows.filter((_, j) => j !== i))}>×</Button
-				>
-			</div>
-		{/each}
-	</div>
-	<div class="mt-2 flex flex-wrap items-center gap-2">
-		<Button variant="ghost" size="sm" onclick={() => (rows = [...rows, { key: '', value: '' }])}
-			>+ add row</Button
+	{#if mayWrite}
+		<h3 class={SUBHEAD}>Description</h3>
+		<Field.Root
+			label="Table description"
+			description="What this table is. Stored as the reserved description property and shown under the table's name."
 		>
-		<Button size="sm" disabled={busy} onclick={saveTableProps}>Save properties</Button>
-		{#if savedMsg}
-			<Alert.Root variant="success" size="sm" class="w-auto text-[0.8125rem]"
-				><Alert.Title>{savedMsg}</Alert.Title></Alert.Root
+			{#snippet children(control)}
+				<Textarea
+					{...control}
+					class="resize-y text-[0.8125rem] leading-normal"
+					bind:value={description}
+					rows={3}
+					placeholder="What this table holds, where it comes from, what to watch out for…"
+				/>
+			{/snippet}
+		</Field.Root>
+
+		<h3 class={SUBHEAD}>Table properties</h3>
+		<p class="text-muted-foreground mb-2 text-sm">
+			Key and value pairs on the table. Saving merges these keys; removing a row deletes its key.
+		</p>
+		<div class="flex flex-col gap-1.5">
+			{#if rows.length > 0}
+				<div class="text-muted-foreground flex gap-1.5 pr-7 text-xs" aria-hidden="true">
+					<span class="flex-[1_1_140px]">Key</span><span class="flex-[1_1_140px]">Value</span>
+				</div>
+			{/if}
+			{#each rows as row, i (i)}
+				<div class="flex items-center gap-1.5">
+					<Input class={FIELD} bind:value={row.key} aria-label="Property key {i + 1}" />
+					<Input class={FIELD} bind:value={row.value} aria-label="Property value {i + 1}" />
+					<Button
+						variant="ghost"
+						size="icon-xs"
+						aria-label="Remove property {i + 1}"
+						onclick={() => (rows = rows.filter((_, j) => j !== i))}>×</Button
+					>
+				</div>
+			{/each}
+		</div>
+		<div class="mt-2 flex flex-wrap items-center gap-2">
+			<Button variant="ghost" size="sm" onclick={() => (rows = [...rows, { key: '', value: '' }])}
+				>+ add row</Button
 			>
-		{/if}
-	</div>
+			<Button size="sm" disabled={busy} onclick={saveTableProps}>Save properties</Button>
+			{#if savedMsg}
+				<Alert.Root variant="success" size="sm" class="w-auto text-[0.8125rem]"
+					><Alert.Title>{savedMsg}</Alert.Title></Alert.Root
+				>
+			{/if}
+		</div>
+	{/if}
 
 	<h3 class={SUBHEAD}>Column properties</h3>
 	<p class="text-muted-foreground mb-2 text-sm">
 		Key and value pairs on one column, merged by key. Deleting one removes just that key.
+		{#if !mayWrite}
+			You may change the keys that begin with <code class="font-mono">{CLASSIFYING}</code>, which
+			classify the column.
+		{:else if !mayClassify}
+			A key that begins with <code class="font-mono">{CLASSIFYING}</code> classifies the column, and changing
+			it takes classifier access.
+		{/if}
 	</p>
 	<Select
 		bind:value={selectedCol}
@@ -180,14 +209,14 @@
 					<li>
 						<Badge variant="outline" class="gap-1 pr-1 font-mono normal-case tracking-normal"
 							>{k}={v}
-							<Button
-								variant="ghost"
-								size="icon-xs"
-								class="size-4"
-								aria-label="Delete column property {k}"
-								disabled={busy}
-								onclick={() => deleteColKey(k)}>×</Button
-							></Badge
+							{#if mayChange(k)}<Button
+									variant="ghost"
+									size="icon-xs"
+									class="size-4"
+									aria-label="Delete column property {k}"
+									disabled={busy}
+									onclick={() => deleteColKey(k)}>×</Button
+								>{/if}</Badge
 						>
 					</li>
 				{/each}
@@ -206,7 +235,11 @@
 					<Input {...control} class="h-7 font-mono text-[0.8125rem]" bind:value={colValue} />
 				{/snippet}
 			</Field.Root>
-			<Button size="sm" disabled={busy || !colKey.trim()} onclick={setColKey}>Set</Button>
+			<Button
+				size="sm"
+				disabled={busy || colKey.trim() === '' || !mayChange(colKey.trim())}
+				onclick={setColKey}>Set</Button
+			>
 		</div>
 	{/if}
 

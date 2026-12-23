@@ -111,13 +111,24 @@ test('a person lets another tag a table’s versions without reading its data', 
 	expect(granted).toEqual(['describer', 'tagger']);
 });
 
-test('revoke hits the revoke endpoint', async ({ page }) => {
+test('a revoke asks first and says what the person loses, then hits the revoke endpoint', async ({
+	page,
+}) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
 	await page.getByLabel('Access level to grant').click();
 	await page.getByRole('option', { name: 'writer', exact: true }).click();
 	await page.getByRole('button', { name: 'Revoke', exact: true }).click();
+	const question = page.getByRole('alertdialog', { name: 'Revoke writer on table db1 › t?' });
+	await expect(question).toContainText(
+		'bob loses what this grant gives. What another grant, a role or a level above gives them stays.',
+	);
+	await question.getByRole('button', { name: 'Cancel' }).click();
+	await expect(question).toHaveCount(0);
+	expect(await callTo(page, `/management/v1/table/${TABLE}/access/revoke`)).toBeUndefined();
+	await page.getByRole('button', { name: 'Revoke', exact: true }).click();
+	await question.getByRole('button', { name: 'Revoke' }).click();
 	await expect(page.getByTestId('grant-result')).toContainText('revoked from');
 	expect(await callTo(page, `/management/v1/table/${TABLE}/access/revoke`)).toMatchObject({
 		method: 'POST',

@@ -6,6 +6,8 @@
 	import * as Table from '@ui-kit/core/table';
 	import { formatZoned } from '@ui-kit/core/utils';
 	import { History, Tag, X } from '@lucide/svelte';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import { fetchTableHistory } from './catalog';
 	import { rawFields, type LogRow } from './history';
 	import { restoreTableVersion } from './remote/catalog.api';
@@ -36,6 +38,8 @@
 		/** After a tag; the caller must read the table again. */
 		onchange: () => void;
 	} = $props();
+
+	const gates = gatesFor(() => ({ kind: 'table', id: table }), ['can_create_tag', 'can_restore']);
 
 	let tagOpen = $state(false);
 	let restoreOpen = $state(false);
@@ -129,21 +133,26 @@
 			</Table.Body>
 		</Table.Root>
 	{/if}
+	<WriteGateNote gates={gates.all} />
 	<div class="flex flex-wrap gap-2">
-		<Button variant="outline" size="sm" onclick={() => (tagOpen = true)}>
-			<Tag aria-hidden="true" /> Tag v{row.version}
-		</Button>
-		<Button
-			variant="outline"
-			size="sm"
-			onclick={() => {
-				restoreError = null;
-				onnote(null);
-				restoreOpen = true;
-			}}
-		>
-			<History aria-hidden="true" /> Restore v{row.version}
-		</Button>
+		{#if gates.may('can_create_tag')}
+			<Button variant="outline" size="sm" onclick={() => (tagOpen = true)}>
+				<Tag aria-hidden="true" /> Tag v{row.version}
+			</Button>
+		{/if}
+		{#if gates.may('can_restore')}
+			<Button
+				variant="outline"
+				size="sm"
+				onclick={() => {
+					restoreError = null;
+					onnote(null);
+					restoreOpen = true;
+				}}
+			>
+				<History aria-hidden="true" /> Restore v{row.version}
+			</Button>
+		{/if}
 	</div>
 </div>
 

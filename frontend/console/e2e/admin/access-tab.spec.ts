@@ -346,9 +346,15 @@ test('a warehouse lists the grants on what is in it, and a grant on a dropped ta
 	await expect(rowOf('dex~wendy')).toHaveCount(0);
 	await expect(within).toContainText('restoring it brings back all but the ones you revoke here');
 	await expect(rowOf('dex~frank')).toContainText('could be restored until 2020-02-03 04:05:06 UTC');
+	const confirm = (name: string) =>
+		page.getByRole('alertdialog', { name }).getByRole('button', { name: 'Revoke' }).click();
 	await rowOf('dex~frank')
 		.getByRole('button', { name: /^Revoke/ })
 		.click();
+	await expect(page.getByRole('alertdialog')).toContainText(
+		'loses this grant for good: restoring the table does not bring it back.',
+	);
+	await confirm('Revoke writer on dropped table acme-wh › gold › older?');
 	await expect(within.getByRole('alert')).toContainText(
 		'was not revoked: you may not revoke access on it, or it is no longer there.',
 	);
@@ -358,6 +364,7 @@ test('a warehouse lists the grants on what is in it, and a grant on a dropped ta
 			name: 'Revoke writer on dropped table acme-wh › gold › old from dex~erin',
 		})
 		.click();
+	await confirm('Revoke writer on dropped table acme-wh › gold › old?');
 	await expect(rowOf('dex~erin')).toHaveCount(0);
 	expect((await calls(page, `${revoke}?uuid=${uuid}`))[0]?.body).toEqual({
 		user: 'dex~erin',

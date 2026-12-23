@@ -9,7 +9,6 @@
 	import * as Table from '@ui-kit/core/table';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import type { Warehouse } from '#lib/data/catalog.ts';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
 	import {
 		fetchServedWarehouses,
@@ -23,6 +22,7 @@
 	import { childId, leafSegment } from '#lib/api/identifiers.ts';
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { namespaceHref, projectHref, type Scope } from '#lib/scope.ts';
+	import DeactivatedWarehouse from './DeactivatedWarehouse.svelte';
 	import ScopeCheck from './ScopeCheck.svelte';
 	import ExistingAncestors from './ExistingAncestors.svelte';
 	import { markMissing } from './missing-object.svelte.ts';
@@ -80,9 +80,7 @@
 		});
 	});
 
-	function statusOf(w: Warehouse): string {
-		return w.status ?? 'active';
-	}
+	const deactivated = $derived(wh?.status === 'deactivated');
 	$effect(() => markMissing(scope, 'warehouse', id, denied || missing));
 </script>
 
@@ -149,7 +147,7 @@
 		<WarehouseIcon size={15} />
 		<h1 class="text-foreground font-mono text-xl">{id}</h1>
 		{#if wh}
-			<Badge variant={statusOf(wh) === 'active' ? 'success' : 'warning'}>{statusOf(wh)}</Badge>
+			<Badge variant={deactivated ? 'warning' : 'success'}>{wh.status}</Badge>
 			{#if declaredInGit(wh)}<DeclaredInGit />{/if}
 		{/if}
 	</header>
@@ -194,9 +192,13 @@
 			</div>
 		</section>
 
-		{@render namespaceList()}
+		{#if deactivated}
+			<DeactivatedWarehouse warehouse={id} />
+		{:else}
+			{@render namespaceList()}
+		{/if}
 
-		<WarehouseTrash warehouse={id} onrestored={load} />
+		<WarehouseTrash warehouse={id} {deactivated} onrestored={load} />
 
 		<section class="mb-7">
 			<h2 class="mb-2 text-sm">Access</h2>

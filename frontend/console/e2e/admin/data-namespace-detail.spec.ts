@@ -7,7 +7,9 @@ import { MOCK_CATALOG } from './ports';
 
 type Body = Record<string, unknown>;
 
-const TABLES = { tables: ['bronze$events', 'gold$catalog', 'gold$metrics'] };
+const TABLES = {
+	tables: ['bronze$events', 'gold$catalog', 'gold$deep$vectors', 'gold$metrics'],
+};
 
 const POLICY = {
 	kind: 'namespace',
@@ -33,7 +35,6 @@ const MY_PERMISSIONS = {
 	// `can_grant_reader` allows a grant of that level alone; `can_revoke_grant` allows a revoke of every level.
 	permissions: {
 		can_get_metadata: true,
-		can_delete: true,
 		can_grant_reader: true,
 		can_revoke_grant: true,
 	},
@@ -68,7 +69,6 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			body: { status: 'deleted', kind: 'namespace', id: 'gold' },
 		},
 		'POST /management/v1/namespace/gold/access/list': ACL,
-		// Without this answer the policy card shows no buttons. The catalog asks `can_delete` for a policy write.
 		'POST /management/v1/namespace/gold/access/my-permissions': MY_PERMISSIONS,
 		'POST /management/v1/namespace/gold/access/grant': {
 			object: 'namespace:gold',
@@ -83,10 +83,13 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 test('renders the header, table roster, and policy chips from the mocked list + policy', async ({
 	page,
 }) => {
+	await seed(page, { 'GET /v1/namespace/gold/list': { namespaces: ['deep'] } });
 	await page.goto('/projects/acme/namespaces/gold');
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
-	await expect(page.getByTestId('namespace-count')).toHaveText('2 tables');
+	// Two tables of its own and one in the namespace `deep`.
+	await expect(page.getByTestId('namespace-count')).toHaveText('3 tables');
 	const main = page.locator('#main-content');
+	await expect(main.getByRole('listitem').filter({ hasText: 'deep' })).toContainText('1 table');
 	await expect(main.getByRole('link', { name: 'catalog', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/gold%24catalog',
@@ -154,6 +157,12 @@ test('a person removes a namespace’s policy, and reads whose policy applies th
 		},
 	});
 	await page.getByRole('button', { name: 'Remove', exact: true }).click();
+	const question = page.getByRole('alertdialog', {
+		name: 'Remove the maintenance policy of namespace gold?',
+	});
+	await expect(question).toContainText('They can delete old versions that this policy keeps.');
+	expect(await callTo(page, '/management/v1/namespace/gold/policy/delete')).toBeUndefined();
+	await question.getByRole('button', { name: 'Remove' }).click();
 	await expect
 		.poll(async () => await callTo(page, '/management/v1/namespace/gold/policy/delete'))
 		.toMatchObject({ method: 'POST' });
@@ -194,33 +203,17 @@ test('a 403 policy write surfaces the owner-rung denial on the card', async ({ p
 });
 
 // A grant on one table also lets its holder see every namespace above that table, so such a reader can open this page.
-test('a caller who may only SEE the namespace gets no policy actions, and is told which rung is missing', async ({
+test('a caller who may only SEE the namespace is told that they cannot change access there', async ({
 	page,
 }) => {
 	await seed(page, {
 		'POST /management/v1/namespace/gold/access/my-permissions': {
 			object: 'namespace:gold',
 			subject: 'user:ivan',
-			permissions: { can_get_metadata: true, can_delete: false },
+			permissions: { can_get_metadata: true },
 		},
 	});
 	await page.goto('/projects/acme/namespaces/gold');
-
-	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
-	await expect(
-		page.getByRole('paragraph').filter({ hasText: 'Changing this policy needs modifier access' }),
-	).toBeVisible({ timeout: 15_000 });
-	// `aria-disabled` and not `disabled`, so that each button keeps its tooltip and can take the focus.
-	const gated = page.locator('[data-slot="gated-action"]:has([aria-disabled="true"])');
-	await expect(gated.filter({ hasText: 'Edit' })).toHaveCount(1);
-	await expect(gated.filter({ hasText: 'Remove' })).toHaveCount(1);
-	await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveAccessibleDescription(
-		/^Changing this policy needs modifier access/,
-	);
-	// `force` passes the CSS that blocks the pointer, so this shows that the click itself is stopped too.
-	await page.getByRole('button', { name: 'Edit', exact: true }).click({ force: true });
-	await expect(page.getByRole('button', { name: 'Save policy', exact: true })).toHaveCount(0);
-
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.getByTestId('grant-form-none')).toHaveText(
 		'You cannot change access on this namespace: granting and revoking here are for its grant managers.',

@@ -30,15 +30,23 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatBytes, formatZoned } from '@ui-kit/core/utils';
 	import type { ApiResult } from '#lib/api/client.ts';
+	import type { ProjectSummary } from '#lib/catalog.ts';
 	import { fetchTables, type FoundTable, type FoundTables } from './remote/catalog.api';
 	import TableDeclareForm from './TableDeclareForm.svelte';
 	import { projectOf } from './project-of.ts';
-	import { joinTables } from './warehouse-lists.ts';
+	import { joinTables, listNamespaces } from './warehouse-lists.ts';
 	import { SettledText } from '#lib/settled-text.svelte.ts';
 	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import { ProjectIndexRead } from './project-index.svelte.ts';
 	import RowDrawer from './RowDrawer.svelte';
-	import { leafSegment, parentNamespace, warehouseOf } from '#lib/api/identifiers.ts';
+	import {
+		leafSegment,
+		namespacesAbove,
+		parentNamespace,
+		warehouseOf,
+	} from '#lib/api/identifiers.ts';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
 	import { LabelIndexRead } from './label-index.svelte.ts';
 	import LabelChips from './LabelChips.svelte';
 	import LabelFilter from './LabelFilter.svelte';
@@ -59,8 +67,8 @@
 		frame = 'page',
 	}: {
 		project: string | null;
-		/** The project's warehouses, by id. */
-		warehouses?: readonly string[];
+		/** The project's. */
+		warehouses?: ProjectSummary['warehouses'];
 		/** The label the rows are filtered to; `''` for any. */
 		label: string;
 		onlabelchange: (label: string) => void;
@@ -75,10 +83,11 @@
 	/** The text a project's rows are filtered to; without a project the catalog searches. */
 	let globalFilter = $state('');
 
+	const warehouseIds = $derived(warehouses.map((w) => w.id));
 	const lists = $derived(
 		scope === null
 			? [{ q: search.settled || undefined, label: labelFilter || undefined, enough: FIRST }]
-			: warehouses.map((warehouse) => ({ warehouse })),
+			: warehouseIds.map((warehouse) => ({ warehouse })),
 	);
 	const listsKey = $derived(JSON.stringify(lists));
 
@@ -106,8 +115,30 @@
 			return `No table you can see has “${search.settled}” in its name${labelFilter ? ` and carries the label ${labelFilter}` : ''}.`;
 		return labelFilter
 			? `No table you can see carries the label ${labelFilter}.`
-			: 'No tables visible to you. The list holds only the tables you have access to: ask a project admin for access, or declare one.';
+			: `No tables visible to you. The list holds only the tables you have access to: ask a project admin for access${declarable.length > 0 ? ', or declare one' : ''}.`;
 	});
+
+	// A table is added to a namespace, so the namespaces are asked: those directly under the project's warehouses, and
+	// those that hold a table listed here. A deactivated warehouse takes no table.
+	const CREATE = 'can_create_table';
+	/** Null until the warehouses are read. */
+	let listed = $state.raw<readonly string[] | null>(null);
+	const deactivated = $derived(
+		scope === null
+			? projects.index?.deactivated
+			: new Set(warehouses.filter((w) => w.status === 'deactivated').map((w) => w.id)),
+	);
+	/** Empty until every read has answered, so that they are one question. */
+	const namespaces = $derived.by(() => {
+		if (tables === null || listed === null || deactivated === undefined) return [];
+		const found = new Set([...listed, ...tables.flatMap((t) => namespacesAbove(t.name))]);
+		return [...found].filter((ns) => !deactivated.has(warehouseOf(ns))).sort();
+	});
+	$effect(() => {
+		judge(namespaces.map((id) => ({ kind: 'namespace' as const, id, relations: [CREATE] })));
+	});
+	const createGates = $derived(namespaces.map((id) => gateOf({ kind: 'namespace', id }, CREATE)));
+	const declarable = $derived(namespaces.filter((_, i) => createGates[i]?.state === 'allowed'));
 
 	let declaring = $state(false);
 
@@ -148,6 +179,12 @@
 		answeredKey = key;
 	}
 
+	async function loadNamespaces(): Promise<void> {
+		const asked = warehouseIds;
+		const answer = await listNamespaces(asked);
+		if (asked.join() === warehouseIds.join()) listed = answer.namespaces;
+	}
+
 	async function loadLabels(): Promise<void> {
 		await (scope === null ? projects.load() : projects.visible.load());
 		void labels.load(projects.visible.state);
@@ -160,6 +197,11 @@
 		() => listsKey,
 	);
 	liveRead(commitTick, () => loadLabels());
+	liveRead(
+		commitTick,
+		() => loadNamespaces(),
+		() => warehouseIds.join(),
+	);
 
 	type Row = {
 		id: string;
@@ -409,7 +451,7 @@
 				? 'The tables you may see in this project.'
 				: 'The tables you may see, each with its project.'}</span
 		>
-		{#if !unauthorized}
+		{#if declarable.length > 0}
 			<Button variant="outline" size="sm" class="ml-auto" onclick={() => (declaring = true)}>
 				<Plus size={12} /> Declare table
 			</Button>
@@ -418,9 +460,12 @@
 
 	<TableDeclareForm
 		open={declaring && !unauthorized}
+		namespaces={declarable}
+		partial
 		onclose={() => (declaring = false)}
 		onchanged={loadTables}
 	/>
+	<WriteGateNote gates={createGates} />
 
 	{#if unauthorized}
 		<Alert.Root variant="warning" size="sm" class="text-sm">

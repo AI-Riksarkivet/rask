@@ -65,6 +65,21 @@ export const fetchWarehouse = query(v.string(), async (id): Promise<ApiResult<Wa
 	parsed(await catalogJSON(`/management/v1/warehouses/${enc(id)}`), WarehouseSchema),
 );
 
+/** How many tables and namespaces lie in a warehouse, or beneath one of its namespaces. Those the reader may not see
+ *  count too. */
+export const fetchWarehouseCounts = query(
+	v.object({ warehouse: v.string(), namespace: v.optional(v.string()) }),
+	async ({ warehouse, namespace }): Promise<ApiResult<{ tables: number; namespaces: number }>> =>
+		parsed(
+			await catalogJSON(
+				`/management/v1/warehouses/${enc(warehouse)}/statistics${namespace === undefined ? '' : `?namespace=${enc(namespace)}`}`,
+			),
+			mirrors<Wire['WarehouseStatistics']>()(
+				v.object({ tables: v.number(), namespaces: v.number() }),
+			),
+		),
+);
+
 /** The names of an id's children; `childId` makes the ids. */
 const ChildNamesSchema = mirrors<Wire['ListNamespacesResponse']>()(
 	v.object({ namespaces: v.array(v.string()) }),

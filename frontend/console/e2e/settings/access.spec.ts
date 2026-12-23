@@ -92,6 +92,10 @@ test('the graph opens on the reader with their first hop, and each node opens it
 	await expect(inspector.getByRole('button', { name: 'Grant' })).toHaveCount(0);
 	await nodes.filter({ hasText: 'db1$t' }).first().click();
 	await expect(nodes.filter({ hasText: 'bob' }).first()).toBeVisible();
+	// The table's namespace is a tuple on it too, and no grant: deleting it would cut the table off from every grant above.
+	await expect(inspector.getByRole('listitem').filter({ hasText: 'parent' })).toBeVisible();
+	await expect(inspector.getByRole('button', { name: /^Revoke user:/ })).toHaveCount(3);
+	await expect(inspector.getByRole('button', { name: /^Revoke / })).toHaveCount(3);
 	// Every read names a node; none asks for the whole store.
 	expect(reads.length).toBeGreaterThan(0);
 	for (const q of reads) expect(q.has('object') || q.has('user')).toBe(true);
@@ -155,7 +159,7 @@ test('"who can" lists everyone who holds an access level, through a role include
 test('a list the store cut short says there may be more, never that there is', async ({ page }) => {
 	await seedFor(page, token, {
 		'POST /management/v1/access/list-users': {
-			users: ['alice'],
+			users: ['user:alice'],
 			object: TABLE,
 			name: 'db1$t',
 			relation: 'reader',
@@ -291,8 +295,11 @@ for (const refused of [false, true]) {
 
 			await page.getByRole('button', { name: /^Revoke user:alice owner/ }).click();
 
-			// The dialog first counts who holds the relation.
-			await expect(page.getByText(/principals? currently hold/)).toBeVisible();
+			// The question names the person and the object, says what stays, and counts who holds the relation.
+			const question = page.getByRole('alertdialog', { name: 'Revoke owner on table db1 › t?' });
+			await expect(question).toContainText('alice loses what this grant gives.');
+			await expect(question).toContainText('a role or a level above gives them stays');
+			await expect(question.getByText(/principals? currently hold/)).toBeVisible();
 			const measured = await accessState(page);
 			expect(measured.listUsersBodies.at(-1)).toMatchObject({
 				object: TABLE,

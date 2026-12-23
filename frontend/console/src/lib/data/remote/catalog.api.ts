@@ -217,11 +217,10 @@ export const fetchVersionProvenance = query(
  * the trash 404, or 403 where the caller sees nothing above it. */
 export const undropTable = command(
 	({ table }) => `Undrop table ${table}`,
-	// Give the `uuid` where several dropped tables held the name: without it the catalog answers 409.
-	v.object({ table: v.string(), uuid: v.optional(v.string()) }),
+	// `uuid`, because several dropped tables may have had the name.
+	v.object({ table: v.string(), uuid: v.string() }),
 	async ({ table, uuid }): Promise<ApiResult<unknown>> => {
-		const query = uuid === undefined ? '' : `?uuid=${enc(uuid)}`;
-		const res = await catalogJSON(`/management/v1/table/${enc(table)}/undrop${query}`, {
+		const res = await catalogJSON(`/management/v1/table/${enc(table)}/undrop?uuid=${enc(uuid)}`, {
 			method: 'POST',
 		});
 		if (res.ok) {
@@ -547,17 +546,14 @@ export const renameTable = command(
 	},
 );
 
-/** Reserves the id for a table with no data and no schema; `createTableWithRows` writes its first rows. Without
- *  a `location` the catalog picks one. Needs `can_create_table` on the namespace. */
+/** Reserves the id for a table with no data and no schema; `createTableWithRows` writes its first rows. The catalog
+ *  chooses the location. Needs `can_create_table` on the namespace. */
 export const declareTable = command(
 	({ namespace, name }) => `Declare table ${namespace}$${name}`,
-	v.object({ namespace: v.string(), name: v.string(), location: v.optional(v.string()) }),
-	async ({ namespace, name, location }): Promise<ApiResult<DeclareTableResult>> => {
+	v.object({ namespace: v.string(), name: v.string() }),
+	async ({ namespace, name }): Promise<ApiResult<DeclareTableResult>> => {
 		const result = parsed(
-			await post(
-				`/v1/table/${enc(childId(namespace, name))}/declare`,
-				location ? { location } : {},
-			),
+			await post(`/v1/table/${enc(childId(namespace, name))}/declare`, {}),
 			DeclareTableResponseSchema,
 		);
 		if (result.ok) tablesChanged(childId(namespace, name));

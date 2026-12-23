@@ -4,17 +4,27 @@
  */
 import type { ApiResult } from '#lib/api/client.ts';
 import { warehouseOf } from '#lib/api/identifiers.ts';
+import type { Warehouse } from './catalog.ts';
 
 export type VisibleProjectsState =
 	| { kind: 'loading' }
 	| { kind: 'ready'; ids: ReadonlySet<string> }
 	| { kind: 'failed'; reason: string };
 
-/** Each registered warehouse's project, by warehouse id. */
-export type ProjectIndex = { warehouses: ReadonlyMap<string, string> };
+export type ProjectIndex = {
+	/** Each registered warehouse's project, by warehouse id. */
+	warehouses: ReadonlyMap<string, string>;
+	/** The deactivated ones, whose contents the catalog refuses to read or change. */
+	deactivated: ReadonlySet<string>;
+};
 
-export function projectIndex(warehouses: readonly { id: string; project: string }[]): ProjectIndex {
-	return { warehouses: new Map(warehouses.map((w) => [w.id, w.project])) };
+export function projectIndex(
+	warehouses: readonly Pick<Warehouse, 'id' | 'project' | 'status'>[],
+): ProjectIndex {
+	return {
+		warehouses: new Map(warehouses.map((w) => [w.id, w.project])),
+		deactivated: new Set(warehouses.filter((w) => w.status === 'deactivated').map((w) => w.id)),
+	};
 }
 
 /** The project of any warehouse, namespace or table id; null for the estate's own warehouse and for one the

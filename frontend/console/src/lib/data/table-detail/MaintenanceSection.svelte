@@ -17,6 +17,7 @@
 		type Policy,
 		type PolicyDraft,
 	} from '#lib/policies.ts';
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import { deleteTablePolicy, setTablePolicy } from '../remote/catalog.api';
 	import GarbageCollection from './GarbageCollection.svelte';
 
@@ -74,6 +75,9 @@
 			busy = false;
 		}
 	}
+
+	/** The policy whose removal is asked about. */
+	let removing = $state.raw<Policy | null>(null);
 
 	async function removePolicy(): Promise<void> {
 		if (busy) return;
@@ -173,7 +177,7 @@
 				>{/if}
 			{#if !policy.compact_enabled}<Badge variant="warning">Maintenance off</Badge>{/if}
 			<Button variant="outline" size="sm" onclick={startPolicyEdit}>Edit</Button>
-			<Button variant="destructive" size="sm" disabled={busy} onclick={removePolicy}>
+			<Button variant="destructive" size="sm" disabled={busy} onclick={() => (removing = policy)}>
 				<Trash2 aria-hidden="true" /> Remove
 			</Button>
 		</div>
@@ -194,3 +198,14 @@
 
 	<GarbageCollection {table} {onchanged} />
 </section>
+
+<ConfirmWrite
+	bind:about={removing}
+	title={() => 'Remove this table’s maintenance policy?'}
+	actionLabel={() => 'Remove'}
+	{busy}
+	onconfirm={removePolicy}
+>
+	The nearest namespace that has a policy then governs the table, else the project’s, else the
+	estate’s defaults. They can delete old versions that this policy keeps.
+</ConfirmWrite>

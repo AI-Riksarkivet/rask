@@ -1,7 +1,8 @@
 <script lang="ts">
+	// A project's warehouses, with the controls to provision, activate, deactivate and delete one, for a reader the
+	// catalog allows them. A warehouse that git declares has its controls disabled, because the catalog refuses them.
 	import Link from '#lib/Link.svelte';
-	// A project's warehouses, with the controls to provision, activate, deactivate and delete one, which its admin may
-	// use. A warehouse that git declares has its controls disabled, because the catalog refuses them.
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import {
 		createSvelteTable,
 		DataTable,
@@ -21,7 +22,14 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { Warehouse } from './catalog';
-	import { fetchWarehouses, setWarehouseActive } from './remote/warehouses.api';
+	import {
+		fetchWarehouseCounts,
+		fetchWarehouses,
+		setWarehouseActive,
+	} from './remote/warehouses.api';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { plural } from '#lib/plural.ts';
 	import DeclaredInGit, { declaredInGit, DECLARED_IN_GIT_REASON } from './DeclaredInGit.svelte';
 	import { warehouseHref } from '#lib/scope.ts';
 	import RowDrawer from './RowDrawer.svelte';
@@ -32,6 +40,16 @@
 	import { controlTick, liveRead } from '#lib/live/tick.svelte.ts';
 
 	type Row = Warehouse;
+
+	let { project }: { project: string } = $props();
+
+	const gates = gatesFor(
+		() => ({ kind: 'project', id: project }),
+		['can_create_warehouse', 'can_administer'],
+	);
+	/** Whether the reader may provision, activate and deactivate a warehouse. */
+	const mayChange = $derived(gates.may('can_create_warehouse'));
+	const mayDelete = $derived(gates.may('can_administer'));
 
 	let warehouses = $state<Warehouse[] | null>(null);
 	let lastStatus = $state(0);
@@ -73,17 +91,25 @@
 		await load();
 	}
 
-	async function toggleActive(w: Warehouse): Promise<void> {
+	async function setActive(id: string, active: boolean): Promise<void> {
 		if (busy) return;
 		busy = true;
 		banner = null;
 		try {
-			const res = await setWarehouseActive({ id: w.id, active: w.status !== 'active' });
+			const res = await setWarehouseActive({ id, active });
 			if (res.ok) await load();
 			else fail(res.status, res.detail);
 		} finally {
 			busy = false;
 		}
+	}
+
+	/** The warehouse whose deactivation is asked about. */
+	let deactivating = $state.raw<Warehouse | null>(null);
+
+	function toggleActive(w: Warehouse): void {
+		if (w.status === 'active') deactivating = w;
+		else void setActive(w.id, true);
 	}
 
 	let sorting = $state<SortingState>([]);
@@ -136,7 +162,6 @@
 		},
 	];
 
-	let { project }: { project: string } = $props();
 	const shown = $derived((warehouses ?? []).filter((w) => w.project === project));
 
 	const whTable = createSvelteTable({
@@ -184,28 +209,32 @@
 {/snippet}
 {#snippet actionsCell(w: Row)}
 	{@const git = declaredInGit(w)}
-	<Button
-		variant="ghost"
-		size="xs"
-		disabled={busy || git}
-		title={git ? DECLARED_IN_GIT_REASON : undefined}
-		aria-describedby={git ? `git-${w.id}` : undefined}
-		onclick={() => toggleActive(w)}
-	>
-		{w.status === 'active' ? 'deactivate' : 'activate'}
-	</Button>
-	<Button
-		variant="ghost"
-		size="xs"
-		class="text-destructive"
-		disabled={busy || git}
-		title={git ? DECLARED_IN_GIT_REASON : undefined}
-		aria-describedby={git ? `git-${w.id}` : undefined}
-		aria-label={`Delete warehouse ${w.id}`}
-		onclick={() => openDelete(w)}
-	>
-		delete
-	</Button>
+	{#if mayChange}
+		<Button
+			variant="ghost"
+			size="xs"
+			disabled={busy || git}
+			title={git ? DECLARED_IN_GIT_REASON : undefined}
+			aria-describedby={git ? `git-${w.id}` : undefined}
+			onclick={() => toggleActive(w)}
+		>
+			{w.status === 'active' ? 'deactivate' : 'activate'}
+		</Button>
+	{/if}
+	{#if mayDelete}
+		<Button
+			variant="ghost"
+			size="xs"
+			class="text-destructive"
+			disabled={busy || git}
+			title={git ? DECLARED_IN_GIT_REASON : undefined}
+			aria-describedby={git ? `git-${w.id}` : undefined}
+			aria-label={`Delete warehouse ${w.id}`}
+			onclick={() => openDelete(w)}
+		>
+			delete
+		</Button>
+	{/if}
 {/snippet}
 
 <div class="min-w-0">
@@ -247,19 +276,36 @@
 		<DataTable
 			table={whTable}
 			loading={warehouses === null}
-			emptyMessage="No warehouses visible to you in this project. The list holds only the warehouses you have access to: ask a project admin for access, or provision one below."
+			emptyMessage={`No warehouses visible to you in this project. The list holds only the warehouses you have access to: ask a project admin for access${mayChange ? ', or provision one below' : ''}.`}
 			onrowclick={openDrawer}
 		/>
 
-		<WarehouseProvision
-			{project}
-			bind:busy
-			onstart={() => (banner = null)}
-			onprovisioned={provisioned}
-			onfailed={fail}
-		/>
+		<WriteGateNote gates={gates.all} />
+		{#if mayChange}
+			<WarehouseProvision
+				{project}
+				bind:busy
+				onstart={() => (banner = null)}
+				onprovisioned={provisioned}
+				onfailed={fail}
+			/>
+		{/if}
 	{/if}
 </div>
+
+<ConfirmWrite
+	bind:about={deactivating}
+	title={({ id }) => `Deactivate warehouse ${id}?`}
+	actionLabel={() => 'Deactivate'}
+	{busy}
+	onconfirm={({ id }) => setActive(id, false)}
+>
+	{#snippet children({ id })}
+		{@const counts = fetchWarehouseCounts({ warehouse: id })}
+		Until someone activates it again, the catalog refuses every read and write of what is in it{#if counts.current?.ok}:
+			{plural(counts.current.data.tables, 'table')} in {plural(counts.current.data.namespaces, 'namespace')}{/if}. A storage credential it has given out works until it expires. Its data and its grants stay.
+	{/snippet}
+</ConfirmWrite>
 
 <RowDrawer
 	bind:open={drawerOpen}

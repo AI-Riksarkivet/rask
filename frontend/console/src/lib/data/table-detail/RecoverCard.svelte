@@ -1,18 +1,31 @@
 <script lang="ts">
-	// Shown where the catalog does not know a table: it offers to undrop it when the trash still holds it.
+	// Shown where the catalog does not know a table: it offers to undrop it when the trash still holds it and the reader
+	// may undrop it.
 	//
 	// Only a 404 or an empty list from the trash means that there is nothing to recover. While the read is out, or after
 	// it failed, the card must not say that the data is gone.
+	import type { Snippet } from 'svelte';
 	import { Undo2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatZoned } from '@ui-kit/core/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import { fetchTableTasks, undropTable, type TrashEntry } from '../remote/catalog.api';
+	import { newestDrop } from '../trash';
 
-	let { table, onrecovered }: { table: string; onrecovered: () => Promise<void> } = $props();
+	let {
+		table,
+		onrecovered,
+		absent,
+	}: {
+		table: string;
+		onrecovered: () => Promise<void>;
+		/** Shown when the trash holds no table of this name that the reader may see. */
+		absent: Snippet;
+	} = $props();
 
 	let recovering = $state(false);
 	let recoverError = $state<string | null>(null);
@@ -32,19 +45,25 @@
 			if (tasks.error !== undefined) return { state: 'failed', detail: String(tasks.error) };
 			const res = visit.current;
 			if (res === undefined) return { state: 'loading' };
-			if (res.ok) return { state: 'done', entry: res.data[0] ?? null };
+			if (res.ok) return { state: 'done', entry: newestDrop(res.data) ?? null };
 			if (res.status === 404) return { state: 'done', entry: null };
 			return { state: 'failed', detail: res.detail };
 		},
 	);
-	const recoverable = $derived(probe.state === 'done' && !recovered ? probe.entry : null);
+	const dropped = $derived(probe.state === 'done' && !recovered ? probe.entry : null);
 
-	async function recover(): Promise<void> {
+	const gates = gatesFor(
+		() => (dropped && !dropped.expired ? { kind: 'table', id: table, uuid: dropped.uuid } : null),
+		['can_drop'],
+	);
+	const undrop = $derived(gates.of('can_drop').state);
+
+	async function recover(uuid: string): Promise<void> {
 		if (recovering) return;
 		recovering = true;
 		recoverError = null;
 		try {
-			const res = await undropTable({ table });
+			const res = await undropTable({ table, uuid });
 			if (res.ok) {
 				recovered = true;
 				await onrecovered();
@@ -70,24 +89,31 @@
 		<!-- The status is not shown, because it is 0 when the catalog cannot be reached. -->
 		<Alert.Description>{probe.detail}</Alert.Description>
 	</Alert.Root>
-{:else if recoverable}
+{:else if dropped}
 	<Alert.Root variant="warning" role="region" aria-labelledby="recover-heading" class="my-6">
 		<Alert.Title>
 			<h2 id="recover-heading" class="m-0 text-[0.9375rem]">
-				This table was dropped — and is still recoverable
+				{dropped.expired
+					? 'This table was dropped, and can no longer be recovered'
+					: 'This table was dropped — and is still recoverable'}
 			</h2>
 		</Alert.Title>
 		<Alert.Description class="gap-2 text-sm">
-			<p class="text-foreground m-0">
-				Its bytes were never deleted. Recovering re-registers them at
-				<code class="font-mono">{recoverable.location}</code>.
-			</p>
+			{#if !dropped.expired}
+				<p class="text-foreground m-0">
+					Its bytes were never deleted. Recovering re-registers them at
+					<code class="font-mono">{dropped.location}</code>.
+				</p>
+			{/if}
 			<p class="m-0">
-				Dropped by <Subject value={recoverable.dropped_by} />
-				on {formatZoned(recoverable.dropped_at)} · recoverable until
-				<strong class="text-foreground font-normal">{formatZoned(recoverable.expires_at)}</strong>,
-				after which the maintenance sweep reports it for reclamation.
+				Dropped by <Subject value={dropped.dropped_by} />
+				on {formatZoned(dropped.dropped_at)} · {dropped.expired ? 'was' : ''} recoverable until
+				<strong class="text-foreground font-normal">{formatZoned(dropped.expires_at)}</strong>.
+				After that its data is deleted.
 			</p>
+			{#if undrop === 'refused'}
+				<p class="m-0">Recovering it takes the right to drop it, which you do not hold.</p>
+			{/if}
 			{#if recoverError}
 				<Alert.Root
 					live="assertive"
@@ -99,16 +125,15 @@
 					<Alert.Title>{recoverError}</Alert.Title>
 				</Alert.Root>
 			{/if}
-			<Button size="sm" disabled={recovering} onclick={recover}>
-				<Undo2 size={14} />
-				{recovering ? 'Recovering…' : 'Undrop this table'}
-			</Button>
+			{#if undrop === 'allowed'}
+				<Button size="sm" disabled={recovering} onclick={() => recover(dropped.uuid)}>
+					<Undo2 size={14} />
+					{recovering ? 'Recovering…' : 'Undrop this table'}
+				</Button>
+			{/if}
 		</Alert.Description>
 	</Alert.Root>
+	<WriteGateNote gates={gates.all} />
 {:else}
-	<Empty.Root align="start" class="px-0 md:px-0">
-		<Empty.Description
-			>The catalog registers no table by this name, so there is no detail to show.</Empty.Description
-		>
-	</Empty.Root>
+	{@render absent()}
 {/if}

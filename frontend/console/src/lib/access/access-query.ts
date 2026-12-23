@@ -3,7 +3,6 @@
 
 import { namedObject } from '../access';
 import { checkAccess, expand, listObjects, listUsers } from '../remote/access.api';
-import { storeSubject } from './principal.ts';
 import { type BuiltGraph, buildNeighbourhood, type QueryKind, walkDerivation } from './graph';
 
 /** Said where the store cut a list short, which does not tell whether anything is missing. */
@@ -78,9 +77,6 @@ async function askWhat(input: QueryInput): Promise<QueryOutcome> {
 
 type ShownWith = (names: ReadonlyMap<string, string>) => (id: string) => string;
 
-/** A listed person as the graph names them: the catalog lists bare principal keys, and `*` for everyone. */
-const storedUser = (key: string): string => (key === '*' ? 'user:*' : storeSubject(key));
-
 async function askWho(input: QueryInput, shownWith: ShownWith): Promise<QueryOutcome> {
 	const res = await listUsers({ object: input.object.trim(), relation: input.relation.trim() });
 	if (!res.ok) return res;
@@ -92,7 +88,7 @@ async function askWho(input: QueryInput, shownWith: ShownWith): Promise<QueryOut
 		answer: buildNeighbourhood(
 			parsed.object,
 			parsed.users.map((u) => ({
-				user: storedUser(u),
+				user: u,
 				relation: parsed.relation,
 				object: parsed.object,
 			})),

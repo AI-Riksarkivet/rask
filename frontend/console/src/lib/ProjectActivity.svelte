@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The newest control events on a project and its warehouses. The catalog answers them to an estate admin
+	// The newest control events on a project and what lies in it. The catalog answers them to an estate admin
 	// alone, so the page passes `read` as null for anyone else, who is told why. One answer holds the newest 512 of the
 	// whole estate, so a busy estate can push this project's changes out of it, and the page says so.
 	import { resolve } from '$app/paths';
@@ -37,7 +37,7 @@
 	{:else if events.length === 0}
 		<Empty.Root size="sm" align="start" class="py-1">
 			<Empty.Title>
-				None of the estate’s newest 512 changes is on this project or its warehouses. Older ones are
+				None of the estate’s newest 512 changes is on this project or anything in it. Older ones are
 				not read here.
 			</Empty.Title>
 		</Empty.Root>
@@ -48,7 +48,7 @@
 			{/each}
 		</ul>
 		<p class="text-muted-foreground text-[0.8125rem]">
-			At most the 10 newest changes on this project and its warehouses, from the estate’s newest
+			At most the 10 newest changes on this project and what lies in it, from the estate’s newest
 			512. Older ones are not read here.
 		</p>
 		<p class="text-[0.8125rem]">

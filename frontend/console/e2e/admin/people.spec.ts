@@ -169,9 +169,18 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 
 	// The new level is granted before the old one is revoked.
 	await gina.getByRole('button', { name: `Make ${GINA} admin` }).click();
+	const question = page.getByRole('alertdialog');
+	await expect(question).toContainText('Change from member to admin of project acme?');
+	await expect(question).toContainText(
+		'can then manage its people, roles and warehouses, and read, change and drop every table in it.',
+	);
+	await question.getByRole('button', { name: 'Make admin' }).click();
 	await expect(page.getByTestId('members-message')).toHaveText('Changed to admin.');
 
 	await gina.getByRole('button', { name: `Remove ${GINA} as member` }).click();
+	await expect(question).toContainText('Remove the member access to project acme?');
+	await expect(question).toContainText('no longer sees the project and its roles as a member.');
+	await question.getByRole('button', { name: 'Remove' }).click();
 	await expect(page.getByTestId('members-message')).toHaveText('Removed the member access.');
 
 	const puts = (await callsTo(page, '/management/v1/projects/acme/members')).filter(
@@ -232,6 +241,10 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 	await stewards.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(stewards).toContainText('Added to role stewards.');
 	await stewards.getByRole('button', { name: `Remove ${GINA} from role stewards` }).click();
+	const question = page.getByRole('alertdialog');
+	await expect(question).toContainText('Remove from role stewards?');
+	await expect(question).toContainText('loses every grant made to the role.');
+	await question.getByRole('button', { name: 'Remove' }).click();
 	await expect(stewards).toContainText('Removed from role stewards.');
 
 	await expect(stewards.getByTestId('role-owner')).toContainText('Olle Ås');
@@ -239,6 +252,10 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 	await stewards.getByRole('button', { name: 'Add owner' }).click();
 	await expect(stewards).toContainText('Added an owner of role stewards.');
 	await stewards.getByRole('button', { name: `Remove ${OLLE} as owner of role stewards` }).click();
+	await expect(question).toContainText(
+		'can no longer add and remove the people in this role as its owner.',
+	);
+	await question.getByRole('button', { name: 'Remove' }).click();
 	await expect(stewards.getByRole('alert')).toHaveText(
 		'Removing an owner of role stewards was refused: the catalog keeps this owner',
 	);
@@ -330,6 +347,7 @@ test('a reader the self-view refuses sees the people and no write control, and f
 	await page.reload();
 	await stewards.getByRole('button', { name: 'stewards', exact: true }).click();
 	await stewards.getByRole('button', { name: `Remove ${GINA} from role stewards` }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
 	await expect(stewards).toContainText('Removed from role stewards.');
 	// The catalog hides the role from whoever may not give the access that it gives.
 	await seed(page, {

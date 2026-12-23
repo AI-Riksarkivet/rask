@@ -1,11 +1,12 @@
 <script lang="ts">
-	import Link from '#lib/Link.svelte';
 	// A project's own maintenance policy, to set, edit or remove, and the table and namespace policies inside
 	// the project that override it. The caller keys this section by project, or a draft opened on one project
 	// would be saved on another.
 	//
-	// A failed read never shows as "no policy": saving then would overwrite a stored policy nobody saw.
+	// A failed read never shows as "no policy": saving then would overwrite a stored policy nobody saw. The catalog
+	// lists the policies only to whoever may set the project's, so the controls ask nothing more.
 	import { Trash2 } from '@lucide/svelte';
+	import Link from '#lib/Link.svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Empty from '@ui-kit/core/empty';
@@ -14,6 +15,8 @@
 	import { Chip } from '@ui-kit/core/chip';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { namespaceHref, tableHref } from '#lib/scope.ts';
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
+
 	import PolicyFields from '#lib/data/PolicyFields.svelte';
 	import {
 		policyDraftOf,
@@ -27,8 +30,16 @@
 		setProjectPolicy,
 	} from '#lib/remote/policies.api.ts';
 
-	let { project, read }: { project: string; read: ReturnType<typeof fetchProjectPolicies> } =
-		$props();
+	let {
+		project,
+		read,
+		declared,
+	}: {
+		project: string;
+		read: ReturnType<typeof fetchProjectPolicies>;
+		/** Git declares the project, so its admins may not set its policy. */
+		declared: boolean;
+	} = $props();
 
 	const answer = $derived(read.current);
 	const policies = $derived(answer?.ok ? answer.data : null);
@@ -107,6 +118,9 @@
 		}
 	}
 
+	/** The policy whose removal is asked about. */
+	let removing = $state.raw<Policy | null>(null);
+
 	async function remove(): Promise<void> {
 		if (busy) return;
 		busy = true;
@@ -169,10 +183,17 @@
 						label="target {ownPolicy.target_rows_per_fragment} rows/frag"
 					/>{/if}
 				{#if !ownPolicy.compact_enabled}<Badge variant="warning">maintenance off</Badge>{/if}
-				<Button variant="ghost" size="sm" onclick={startEdit}>Edit</Button>
-				<Button variant="destructive" size="sm" disabled={busy} onclick={remove}>
-					<Trash2 size={12} /> Remove
-				</Button>
+				{#if !declared}
+					<Button variant="ghost" size="sm" onclick={startEdit}>Edit</Button>
+					<Button
+						variant="destructive"
+						size="sm"
+						disabled={busy}
+						onclick={() => (removing = ownPolicy)}
+					>
+						<Trash2 size={12} /> Remove
+					</Button>
+				{/if}
 			</div>
 		{:else}
 			<Empty.Root size="sm" align="start" layout="horizontal" class="py-1">
@@ -180,10 +201,18 @@
 					No project policy: the estate’s defaults apply to every table that has no policy of its
 					own and none on a namespace above it.
 				</Empty.Title>
-				<Empty.Content>
-					<Button variant="ghost" size="sm" onclick={startEdit}>Set policy</Button>
-				</Empty.Content>
+				{#if !declared}
+					<Empty.Content>
+						<Button variant="ghost" size="sm" onclick={startEdit}>Set policy</Button>
+					</Empty.Content>
+				{/if}
 			</Empty.Root>
+		{/if}
+		{#if declared}
+			<p class="text-muted-foreground text-[0.8125rem]">
+				Git declares this project, so the catalog takes a change of its policy only from the
+				identity that applies it.
+			</p>
 		{/if}
 		{#if shownError}
 			<Alert.Root live="assertive" variant="destructive" size="sm" class="text-[0.8125rem]"
@@ -235,3 +264,14 @@
 		{/if}
 	{/if}
 </section>
+
+<ConfirmWrite
+	bind:about={removing}
+	title={() => `Remove the maintenance policy of project ${project}?`}
+	actionLabel={() => 'Remove'}
+	{busy}
+	onconfirm={remove}
+>
+	The estate’s defaults then govern every table that has no policy of its own and none on a
+	namespace above it. They can delete old versions that this policy keeps.
+</ConfirmWrite>

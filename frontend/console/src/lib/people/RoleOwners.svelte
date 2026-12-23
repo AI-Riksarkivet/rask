@@ -3,6 +3,7 @@
 	import { Trash2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { principalKey } from '#lib/access/principal.ts';
 	import Since from '#lib/access/Since.svelte';
@@ -52,6 +53,9 @@
 		}
 	}
 
+	/** Whose ownership is asked about. */
+	let leaving = $state<string | null>(null);
+
 	const add = (): Promise<void> =>
 		change(
 			addRoleOwner,
@@ -89,7 +93,7 @@
 							class="text-muted-foreground hover:text-destructive"
 							disabled={busy}
 							aria-label={`Remove ${principalKey(user)} as owner of role ${role.name}`}
-							onclick={() => void remove(user)}
+							onclick={() => (leaving = user)}
 						>
 							<Trash2 size={12} /> remove
 						</Button>
@@ -126,3 +130,15 @@
 		</Alert.Root>
 	{/if}
 </section>
+
+<ConfirmWrite
+	bind:about={leaving}
+	title={() => `Remove an owner of role ${role.name}?`}
+	actionLabel={() => 'Remove'}
+	{busy}
+	onconfirm={remove}
+>
+	{#snippet children(user)}
+		<Subject value={user} /> can no longer add and remove the people in this role as its owner.
+	{/snippet}
+</ConfirmWrite>

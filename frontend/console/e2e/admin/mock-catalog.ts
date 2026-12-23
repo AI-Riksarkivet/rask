@@ -3,6 +3,7 @@
 
 import { contractDoor } from '../mock-contracts';
 import { labelDoor } from '../mock-labels';
+import { mayDo, SELF_VIEW_PATH, selfViewDoor } from '../mock-permissions';
 import { TABLES_PATH, tablesDoor } from '../mock-tables';
 import { ME_ADMIN, ME_MEMBER, TOKEN } from './session';
 import { MOCK_CATALOG_PORT } from './ports';
@@ -148,26 +149,10 @@ Bun.serve({
 				complete: true,
 			});
 		}
-		// The catalog too refuses more than 1000 pairs.
-		if (url.pathname === '/management/v1/access/my-permissions' && req.method === 'POST') {
-			const body = (await req.json().catch(() => null)) as {
-				items?: { kind: string; id: string; relations?: string[] }[];
-			} | null;
+		if (url.pathname === SELF_VIEW_PATH && req.method === 'POST') {
+			const body: unknown = await req.json().catch(() => null);
 			callsOf(bearer).push({ method: req.method, path: url.pathname, body });
-			const items = body?.items ?? [];
-			const pairs = items.reduce((n, item) => n + (item.relations?.length ?? 0) + 1, 0);
-			if (pairs > 1000) return json({ detail: 'more than 1000 checks' }, 400);
-			const denied = deniedByBearer.get(bearer) ?? new Set<string>();
-			const admin = bearer.startsWith(TOKEN.admin);
-			return json({
-				results: items.map(({ kind, id, relations = [] }) => ({
-					kind,
-					id,
-					permissions: Object.fromEntries(
-						relations.map((r) => [r, admin && !denied.has(r) && !denied.has(`${kind} ${id} ${r}`)]),
-					),
-				})),
-			});
+			return selfViewDoor(body, bearer, deniedByBearer.get(bearer));
 		}
 
 		// What the reader may do on one object. It lists only the grant and revoke actions.
@@ -179,7 +164,6 @@ Bun.serve({
 			const kind = own[1] === 'projects' ? 'project' : (own[1] ?? '');
 			const id = decodeURIComponent(own[2] ?? '');
 			const denied = deniedByBearer.get(bearer) ?? new Set<string>();
-			const admin = bearer.startsWith(TOKEN.admin);
 			const relations = [
 				'can_get_metadata',
 				'can_revoke_grant',
@@ -205,7 +189,7 @@ Bun.serve({
 				object: `${kind}:${id}`,
 				subject: 'user:e2e',
 				permissions: Object.fromEntries(
-					relations.map((r) => [r, admin && !denied.has(r) && !denied.has(`${kind} ${id} ${r}`)]),
+					relations.map((relation) => [relation, mayDo(bearer, denied, { kind, id, relation })]),
 				),
 			});
 		}

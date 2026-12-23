@@ -115,6 +115,8 @@ test('a warehouse grant manager reviews, grants and revokes access on the wareho
 	]);
 
 	await access.getByRole('button', { name: 'Revoke', exact: true }).click();
+	const question = page.getByRole('alertdialog', { name: 'Revoke decider on warehouse acme-wh?' });
+	await question.getByRole('button', { name: 'Revoke' }).click();
 	await expect(access.getByTestId('grant-result')).toHaveText('decider revoked from dex~svc.');
 	expect(await postsTo(page, '/management/v1/warehouse/acme-wh/access/revoke')).toEqual([
 		{ user: 'dex~svc', relation: 'decider' },
@@ -201,11 +203,14 @@ test.describe('the warehouse trash', () => {
 		page,
 	}) => {
 		const detail = 'a table holds the name acme-wh$silver$old: restore it under another name';
-		// Two drops of the same name without a uuid, so only their place in the list tells them apart.
-		const earlier = { ...DROPPED_TABLE, uuid: '', dropped_at: '2026-11-19T09:30:00Z' };
-		const later = { ...DROPPED_TABLE, uuid: '' };
+		// Two drops of the same name.
+		const earlier = {
+			...DROPPED_TABLE,
+			uuid: '0b1f9c2e-0000-4000-8000-000000000001',
+			dropped_at: '2026-11-19T09:30:00Z',
+		};
 		await seed(page, {
-			[TRASH]: { objects: [earlier, later] },
+			[TRASH]: { objects: [earlier, DROPPED_TABLE] },
 			'POST /management/v1/table/acme-wh%24silver%24old/undrop': {
 				status: 409,
 				body: {
@@ -229,7 +234,9 @@ test.describe('the warehouse trash', () => {
 		await expect(rows.first().getByRole('alert')).toHaveText(detail);
 		await expect(trash.getByRole('alert')).toHaveCount(1);
 		await expect(rows).toHaveCount(2);
-		expect(await undrops(page)).toEqual(['/management/v1/table/acme-wh%24silver%24old/undrop']);
+		expect(await undrops(page)).toEqual([
+			`/management/v1/table/acme-wh%24silver%24old/undrop?uuid=${earlier.uuid}`,
+		]);
 	});
 });
 

@@ -1,16 +1,17 @@
 <script lang="ts">
-	// Confirms the revoke of one tuple, and says how many principals hold the relation on the object now.
-	import { AlertDialog } from '@ui-kit/core/alert-dialog';
-	import { TriangleAlert } from '@lucide/svelte';
-	import * as Alert from '@ui-kit/core/alert';
+	// Asks before one stored grant is revoked, and says how many principals hold the relation on the object now.
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
+	import { catalogPath } from '#lib/catalog-trail.ts';
 	import type { Tuple } from '../access';
-	import { deleteTuple, listUsers } from '../remote/access.api';
+	import { deleteTuple, fetchRoleName, listUsers } from '../remote/access.api';
+	import { roleIdOf } from '../remote/people.api.ts';
+	import { Subject } from './identity/index.ts';
 
 	type Props = {
-		/** The tuple to revoke; `null` keeps the dialog closed. */
+		/** The tuple to revoke; `null` keeps the question closed. */
 		target: Tuple | null;
 		onclose: () => void;
-		/** Called with the write's outcome; the dialog closes once it resolves. */
+		/** Called with the write's outcome; the question closes once it resolves. */
 		ondone: (message: { ok: boolean; text: string }) => Promise<void>;
 	};
 
@@ -18,19 +19,13 @@
 
 	let busy = $state(false);
 
-	const holders = $derived(
-		target ? listUsers({ object: target.object, relation: target.relation }) : null,
-	);
-	const measuring = $derived(holders?.loading ?? false);
-	// `null` when the read failed: a zero would say that nobody loses access.
-	const blast = $derived.by(() => {
-		const res = holders?.current;
-		return res?.ok ? { count: res.data.users.length, truncated: res.data.truncated } : null;
-	});
+	const objectInWords = ({ object, name }: Tuple): string => {
+		const colon = object.indexOf(':');
+		return `${object.slice(0, colon)} ${name ? catalogPath(name) : object.slice(colon + 1)}`;
+	};
 
-	async function revoke(): Promise<void> {
-		const t = target;
-		if (!t || busy) return;
+	async function revoke(t: Tuple): Promise<void> {
+		if (busy) return;
 		busy = true;
 		try {
 			const res = await deleteTuple(t);
@@ -41,53 +36,52 @@
 			);
 		} finally {
 			busy = false;
-			onclose();
 		}
 	}
 </script>
 
-<AlertDialog.Root
-	open={target !== null}
-	onOpenChange={(open) => {
-		if (!open) onclose();
-	}}
+{#snippet holder(user: string)}
+	{@const role = roleIdOf(user)}
+	{#if role === null}
+		<Subject value={user} />
+	{:else}
+		{@const read = fetchRoleName(role)}
+		Everyone in role {read.current?.ok ? read.current.name : role}
+	{/if}
+{/snippet}
+
+<ConfirmWrite
+	bind:about={
+		() => target,
+		(next) => {
+			if (next === null) onclose();
+		}
+	}
+	title={(t) => `Revoke ${t.relation} on ${objectInWords(t)}?`}
+	actionLabel={() => 'Revoke'}
+	{busy}
+	onconfirm={revoke}
 >
-	<AlertDialog.Content>
-		<AlertDialog.Title>Revoke this tuple</AlertDialog.Title>
-		<AlertDialog.Description>
-			{#if target}
-				<span class="font-mono">({target.user}, {target.relation}, {target.object})</span>
+	{#snippet children(t)}
+		{@const holders = listUsers({ object: t.object, relation: t.relation })}
+		{@render holder(t.user)} loses what this grant gives. What another grant, a role or a level above gives
+		them stays.
+		<span class="mt-2 block">
+			{#if holders.current === undefined}
+				Counting who holds it here…
+			{:else if holders.current.ok}
+				{@const { users, truncated } = holders.current.data}
+				{users.length === 1
+					? '1 principal currently holds'
+					: `${users.length} principals currently hold`}
+				<span class="font-mono">{t.relation}</span> here.
+				{#if truncated}The list may be incomplete, so there may be more.{/if}
+			{:else}
+				Who else holds it here could not be counted.
 			{/if}
-		</AlertDialog.Description>
-
-		<Alert.Root variant="warning" size="sm">
-			<TriangleAlert aria-hidden="true" />
-			<Alert.Title>
-				{#if measuring}
-					Counting who holds it here…
-				{:else if blast}
-					<span class="tabular-nums">{blast.count}</span>
-					principal{blast.count === 1 ? '' : 's'} currently hold
-					<span class="font-mono">{target?.relation}</span> here.
-					{#if blast.truncated}
-						The list may be incomplete, so there may be more.
-					{/if}
-				{:else}
-					Could not count who holds it here. Revoking anyway may remove access for principals this
-					dialog cannot name.
-				{/if}
-			</Alert.Title>
-		</Alert.Root>
-
-		<div class="mt-2 flex justify-end gap-2">
-			<AlertDialog.Cancel disabled={busy}>Cancel</AlertDialog.Cancel>
-			<AlertDialog.Action
-				class="border-destructive/40 bg-destructive/15 text-destructive-ink hover:bg-destructive/25"
-				disabled={busy}
-				onclick={revoke}
-			>
-				Revoke
-			</AlertDialog.Action>
-		</div>
-	</AlertDialog.Content>
-</AlertDialog.Root>
+		</span>
+		<span class="mt-2 block font-mono text-xs [overflow-wrap:anywhere]"
+			>({t.user}, {t.relation}, {t.object})</span
+		>
+	{/snippet}
+</ConfirmWrite>

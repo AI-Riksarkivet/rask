@@ -1,6 +1,6 @@
 <script lang="ts">
-	/** The dropped tables and namespaces of a warehouse that the caller holds a grant on, each with an Undrop until its
-	 *  deadline. */
+	/** The dropped tables and namespaces of a warehouse that the reader may see, each with an Undrop until its deadline for a
+	 *  reader who may undrop it. A deactivated warehouse takes no undrop. */
 	import { Undo2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
@@ -10,42 +10,53 @@
 	import * as Table from '@ui-kit/core/table';
 	import { formatZoned } from '@ui-kit/core/utils';
 	import { catalogPath } from '#lib/catalog-trail.ts';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { gateOf, judge, type Gate } from '#lib/remote/my-permissions.svelte.ts';
 	import { undropTable, type TrashEntry } from './remote/catalog.api.ts';
 	import { undropNamespace } from './remote/namespace.api.ts';
 	import { fetchWarehouseTrash } from './remote/warehouses.api.ts';
 
-	let { warehouse, onrestored }: { warehouse: string; onrestored: () => void } = $props();
+	let {
+		warehouse,
+		deactivated,
+		onrestored,
+	}: { warehouse: string; deactivated: boolean; onrestored: () => void } = $props();
 
 	const trashRead = $derived(fetchWarehouseTrash(warehouse));
 	const answer = $derived(trashRead.current);
 
-	/** The catalog answers `uuid: ""` for a record that has none; the key then takes its place in the listing. */
-	const rowKey = (entry: TrashEntry, at: number): string =>
-		`${warehouse} ${entry.uuid || `${entry.kind} ${entry.id} ${at}`}`;
+	/** What an undrop needs. */
+	const UNDROP: Record<TrashEntry['kind'], string> = { table: 'can_drop', namespace: 'can_delete' };
+	const restorable = $derived(
+		answer?.ok && !deactivated ? answer.data.objects.filter((entry) => !entry.expired) : [],
+	);
+	$effect(() => {
+		judge(restorable.map(({ kind, id, uuid }) => ({ kind, id, uuid, relations: [UNDROP[kind]] })));
+	});
+	const gateFor = (entry: TrashEntry): Gate => gateOf(entry, UNDROP[entry.kind]);
 
-	/** The row whose undrop is out; one at a time. */
+	/** The uuid of the entry whose undrop is out; one at a time. */
 	let restoring = $state<string | null>(null);
-	/** By row. */
+	/** By uuid. */
 	let refusals = $state<Record<string, string>>({});
 
-	async function undrop(entry: TrashEntry, row: string): Promise<void> {
+	async function undrop({ kind, id, uuid }: TrashEntry): Promise<void> {
 		if (restoring !== null) return;
-		restoring = row;
-		const { [row]: _previous, ...others } = refusals;
+		restoring = uuid;
+		const { [uuid]: _previous, ...others } = refusals;
 		refusals = others;
 		// The page may show another warehouse by the time this undrop is answered.
 		const listing = trashRead;
-		const uuid = entry.uuid === '' ? undefined : entry.uuid;
 		try {
 			const res =
-				entry.kind === 'table'
-					? await undropTable({ table: entry.id, uuid })
-					: await undropNamespace({ namespace: entry.id, uuid });
+				kind === 'table'
+					? await undropTable({ table: id, uuid })
+					: await undropNamespace({ namespace: id, uuid });
 			if (res.ok) {
 				await listing.refresh();
 				onrestored();
 			} else {
-				refusals = { ...refusals, [row]: res.detail };
+				refusals = { ...refusals, [uuid]: res.detail };
 			}
 		} finally {
 			restoring = null;
@@ -81,9 +92,8 @@
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
-				{#each answer.data.objects as entry, at (rowKey(entry, at))}
+				{#each answer.data.objects as entry (entry.uuid)}
 					{@const path = catalogPath(entry.id)}
-					{@const row = rowKey(entry, at)}
 					<Table.Row>
 						<Table.Cell><Badge variant="outline">{entry.kind}</Badge></Table.Cell>
 						<Table.Cell class="font-mono">{path}</Table.Cell>
@@ -92,26 +102,26 @@
 						<Table.Cell class="text-right">
 							{#if entry.expired}
 								<span class="text-muted-foreground">Past its deadline</span>
-							{:else}
+							{:else if !deactivated && gateFor(entry).state === 'allowed'}
 								<Button
 									size="sm"
 									variant="outline"
 									disabled={restoring !== null}
 									aria-label={`Undrop ${path}, dropped ${formatZoned(entry.dropped_at)}`}
-									onclick={() => undrop(entry, row)}
+									onclick={() => undrop(entry)}
 								>
 									<Undo2 />
-									{restoring === row ? 'Restoring…' : 'Undrop'}
+									{restoring === entry.uuid ? 'Restoring…' : 'Undrop'}
 								</Button>
 							{/if}
-							{#if refusals[row]}
+							{#if refusals[entry.uuid]}
 								<Alert.Root
 									live="assertive"
 									variant="destructive"
 									size="sm"
 									class="mt-1 whitespace-normal text-sm"
 								>
-									<Alert.Title>{refusals[row]}</Alert.Title>
+									<Alert.Title>{refusals[entry.uuid]}</Alert.Title>
 								</Alert.Root>
 							{/if}
 						</Table.Cell>
@@ -119,5 +129,6 @@
 				{/each}
 			</Table.Body>
 		</Table.Root>
+		<WriteGateNote gates={restorable.map(gateFor)} />
 	{/if}
 </section>

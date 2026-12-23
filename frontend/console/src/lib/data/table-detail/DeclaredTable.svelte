@@ -4,11 +4,20 @@
 	import { Button } from '@ui-kit/core/button';
 	import * as Field from '@ui-kit/core/field';
 	import { Textarea } from '@ui-kit/core/textarea';
+	import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import { createTableWithRows } from '../catalog';
 	import { parseJsonRows, rowsToArrow } from '../json-rows';
 	import { WriteKey } from '../write-key.svelte';
 
 	let { table, onwritten }: { table: string; onwritten: () => Promise<void> } = $props();
+
+	// The first write is a create, which asks the namespace.
+	const gates = gatesFor(() => {
+		const namespace = parentNamespaceOrNull(table);
+		return namespace === null ? null : { kind: 'namespace', id: namespace };
+	}, ['can_create_table']);
 
 	const EXAMPLE = '[{ "id": 1, "name": "a" }]';
 	let rowsJson = $state('');
@@ -60,36 +69,37 @@
 	<h2 id="declared-heading" class="mb-1.5 text-sm">Declared, waiting for its first write</h2>
 	<p class="text-muted-foreground mb-3 max-w-[78ch]">
 		This table's name is reserved and it holds no data yet: no version, no schema, no rows. Its
-		first write fixes its schema. Write it here, or through the catalog's Lance REST namespace from
-		any client.
+		first write fixes its schema. Whoever may add tables to its namespace makes it, here or through
+		the catalog's Lance REST namespace from any client.
 	</p>
-	<form
-		class="flex flex-col gap-1.5"
-		onsubmit={(e) => {
-			e.preventDefault();
-			void write();
-		}}
-	>
-		<Field.Root
-			label="First rows, as a JSON array of objects"
-			description={`For example ${EXAMPLE}.`}
-			error={problem}
+	<WriteGateNote gates={gates.all} />
+	{#if gates.may('can_create_table')}<form
+			class="flex flex-col gap-1.5"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void write();
+			}}
 		>
-			{#snippet children(control)}
-				<Textarea
-					{...control}
-					class="min-h-[90px] font-mono text-[0.8125rem]"
-					bind:value={rowsJson}
-				/>
-			{/snippet}
-		</Field.Root>
-		<div class="flex items-center gap-2.5">
-			<Button type="submit" size="sm" disabled={busy || !rowsJson.trim()}>
-				{busy ? 'Writing…' : 'Write first rows'}
-			</Button>
-			{#if !rowsJson.trim()}<span class="text-muted-foreground text-sm"
-					>Enter at least one row to write.</span
-				>{/if}
-		</div>
-	</form>
+			<Field.Root
+				label="First rows, as a JSON array of objects"
+				description={`For example ${EXAMPLE}.`}
+				error={problem}
+			>
+				{#snippet children(control)}
+					<Textarea
+						{...control}
+						class="min-h-[90px] font-mono text-[0.8125rem]"
+						bind:value={rowsJson}
+					/>
+				{/snippet}
+			</Field.Root>
+			<div class="flex items-center gap-2.5">
+				<Button type="submit" size="sm" disabled={busy || !rowsJson.trim()}>
+					{busy ? 'Writing…' : 'Write first rows'}
+				</Button>
+				{#if !rowsJson.trim()}<span class="text-muted-foreground text-sm"
+						>Enter at least one row to write.</span
+					>{/if}
+			</div>
+		</form>{/if}
 </section>

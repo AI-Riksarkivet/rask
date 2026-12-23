@@ -113,16 +113,15 @@ export const fetchNamespaceTasks = query(
 		),
 );
 
-/** Recovers a dropped namespace and what was dropped with it. Give the `uuid` where several dropped namespaces
- *  held the name: without it the catalog answers 409. */
+/** Recovers a dropped namespace and what was dropped with it. `uuid`, because several dropped ones may have had the name. */
 export const undropNamespace = command(
 	({ namespace }) => `Undrop namespace ${namespace}`,
-	v.object({ namespace: v.string(), uuid: v.optional(v.string()) }),
+	v.object({ namespace: v.string(), uuid: v.string() }),
 	async ({ namespace, uuid }): Promise<ApiResult<unknown>> => {
-		const query = uuid === undefined ? '' : `?uuid=${enc(uuid)}`;
-		const result = await catalogJSON(`/management/v1/namespace/${enc(namespace)}/undrop${query}`, {
-			method: 'POST',
-		});
+		const result = await catalogJSON(
+			`/management/v1/namespace/${enc(namespace)}/undrop?uuid=${enc(uuid)}`,
+			{ method: 'POST' },
+		);
 		if (result.ok) namespacesChanged(namespace);
 		return result;
 	},

@@ -9,13 +9,13 @@
 	import { Select } from '@ui-kit/core/select';
 	import { requestBinary } from '#lib/http.ts';
 	import { CATALOG_API } from '#lib/upstreams.ts';
-	import { typeName, type SchemaField } from './type-name';
+	import { holdsFiles, type SchemaField } from './type-name';
 
 	let { table, fields }: { table: string; fields: SchemaField[] } = $props();
 
 	const blobColumns = $derived(
 		fields
-			.filter((f) => /binary|blob/i.test(typeName(f.type)))
+			.filter(holdsFiles)
 			.map((f) => f.name)
 			.filter((n): n is string => !!n),
 	);

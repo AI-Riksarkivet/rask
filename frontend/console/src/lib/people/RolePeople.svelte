@@ -6,6 +6,7 @@
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { page } from '$app/state';
 	import { refusalReason } from '#lib/access/levels.ts';
@@ -90,6 +91,9 @@
 		}
 	}
 
+	/** Whose removal is asked about. */
+	let leaving = $state<string | null>(null);
+
 	async function remove(user: string): Promise<void> {
 		if (busy) return;
 		busy = true;
@@ -146,7 +150,7 @@
 							class="text-muted-foreground hover:text-destructive"
 							disabled={busy}
 							aria-label={`Remove ${principalKey(user)} from role ${role.name}`}
-							onclick={() => void remove(user)}
+							onclick={() => (leaving = user)}
 						>
 							<Trash2 size={12} /> remove
 						</Button>
@@ -189,3 +193,17 @@
 		</Alert.Root>
 	{/if}
 </section>
+
+<ConfirmWrite
+	bind:about={leaving}
+	title={() => `Remove from role ${role.name}?`}
+	actionLabel={() => 'Remove'}
+	{busy}
+	onconfirm={remove}
+>
+	{#snippet children(user)}
+		{@const nested = roleIdOf(user)}
+		{#if nested === null}<Subject value={user} />{:else}Everyone in role {roleName(nested)}{/if} loses
+		every grant made to the role. Access given to them another way stays.
+	{/snippet}
+</ConfirmWrite>

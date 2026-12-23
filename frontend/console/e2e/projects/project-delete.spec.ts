@@ -207,12 +207,22 @@ test('a 404 is rendered as the no-oracle refusal it is, not as "deleted"', async
 	await expect(page.getByText(/retired —/)).toHaveCount(0);
 });
 
-test('a project git declares says so, and its delete is disabled with the reason', async ({
+test('a project git declares says so, and offers neither its delete nor its policy', async ({
 	page,
 }) => {
-	// The catalog refuses to delete a project that git declares.
-	await seed(page, { 'GET /management/v1/projects/acme': { ...EMPTY_PROJECT, managed_by: 'git' } });
+	// The catalog refuses its admins both.
+	await seed(page, {
+		'GET /management/v1/projects/acme': { ...EMPTY_PROJECT, managed_by: 'git' },
+		'GET /management/v1/projects/acme/policies': {
+			project: 'acme',
+			buckets: [],
+			warehouses: [],
+			policies: [],
+		},
+	});
 	await page.goto('/projects/acme');
+	await expect(page.getByText('Git declares this project, so the catalog takes')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Set policy' })).toHaveCount(0);
 	await expect(page.getByRole('main').getByText(/^Declared in git/)).toBeVisible();
 	const del = page.getByRole('button', { name: 'Delete project' });
 	await expect(del).toBeDisabled();

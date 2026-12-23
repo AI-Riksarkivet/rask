@@ -1528,6 +1528,14 @@ const TRASH_ENTRY = {
 	expires_at: '2026-08-08T09:15:00Z',
 };
 
+/** An earlier table of the same name, dropped too. */
+const EARLIER_ENTRY = {
+	...TRASH_ENTRY,
+	uuid: '7c1d2e3f-0000-4000-8000-000000000074',
+	dropped_at: '2026-07-30T09:15:00Z',
+	expires_at: '2026-08-06T09:15:00Z',
+};
+
 const notRegistered: Record<string, unknown> = {
 	[`POST /v1/table/${GONE}/describe`]: { status: 404, body: { detail: 'Table not found' } },
 };
@@ -1535,7 +1543,7 @@ const notRegistered: Record<string, unknown> = {
 /** A dropped table that can still be restored. */
 const droppedRoutes = (): Record<string, unknown> => ({
 	...notRegistered,
-	[`GET /management/v1/table/${GONE}/tasks`]: { trash: [TRASH_ENTRY] },
+	[`GET /management/v1/table/${GONE}/tasks`]: { trash: [EARLIER_ENTRY, TRASH_ENTRY] },
 });
 
 test('a dropped-but-recoverable table offers undrop, with the real deadline', async ({ page }) => {
@@ -1550,6 +1558,17 @@ test('a dropped-but-recoverable table offers undrop, with the real deadline', as
 	// The catalog knows no name for this principal, so its key is shown.
 	await expect(panel).toContainText(TRASH_ENTRY.dropped_by);
 	await expect(panel.getByRole('button', { name: `Copy ${TRASH_ENTRY.dropped_by}` })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Undrop this table' })).toBeVisible();
+
+	// The catalog refuses an undrop past the deadline.
+	await seed(page, {
+		[`GET /management/v1/table/${GONE}/tasks`]: { trash: [{ ...TRASH_ENTRY, expired: true }] },
+	});
+	await page.reload();
+	await expect(page.getByRole('region', { name: /can no longer be recovered/ })).toContainText(
+		'was recoverable until 2026-08-08 09:15:00 UTC',
+	);
+	await expect(page.getByRole('button', { name: 'Undrop this table' })).toHaveCount(0);
 });
 
 test('a trash record the console cannot read is said to be unreadable, not that the data is gone', async ({
@@ -1569,7 +1588,7 @@ test('a trash record the console cannot read is said to be unreadable, not that 
 	await expect(panel).toBeVisible();
 	await expect(panel).toContainText('Could not read this table');
 	await expect(panel).toContainText('trash store unreachable');
-	await expect(panel).not.toContainText('The catalog registers no table by this name');
+	await expect(page.getByTestId('table-not-visible')).toHaveCount(0);
 });
 
 test('a person undrops a table, and it opens again', async ({ page }) => {
@@ -1580,16 +1599,16 @@ test('a person undrops a table, and it opens again', async ({ page }) => {
 	await page.goto(`/projects/acme/tables/${GONE}`);
 	await expect(page.getByRole('region', { name: /still recoverable/ })).toBeVisible();
 
-	expect(await callTo(page, `/management/v1/table/${GONE}/undrop`)).toBeUndefined();
+	// The newest drop of the name.
+	const undrop = `/management/v1/table/${GONE}/undrop?uuid=${TRASH_ENTRY.uuid}`;
+	expect(await callTo(page, undrop)).toBeUndefined();
 	await seed(page, {
 		[`POST /v1/table/${GONE}/describe`]: { ...DESCRIBE, location: TRASH_ENTRY.location },
 	});
 	await page.getByRole('button', { name: 'Undrop this table' }).click();
 	await expect(page.getByRole('heading', { name: 'Schema' })).toBeVisible();
 	await expect(page.getByRole('region', { name: /still recoverable/ })).toHaveCount(0);
-	await expect
-		.poll(async () => await callTo(page, `/management/v1/table/${GONE}/undrop`))
-		.not.toBeUndefined();
+	await expect.poll(async () => await callTo(page, undrop)).not.toBeUndefined();
 });
 
 test('a refused undrop shows the catalog’s reason, and can be tried again', async ({ page }) => {
@@ -1608,13 +1627,18 @@ test('a refused undrop shows the catalog’s reason, and can be tried again', as
 	await expect(page.getByRole('region', { name: /still recoverable/ })).toBeVisible();
 });
 
-test('a table with no trash record offers no recovery it cannot deliver', async ({ page }) => {
+test('a missing table reads as one the reader may not see, and is offered no recovery', async ({
+	page,
+}) => {
 	// Nothing is in the trash, so the mock answers 404, as the catalog does.
 	await seed(page, notRegistered);
 	await page.goto(`/projects/acme/tables/${GONE}`);
 
+	// The catalog answers the same 404 for a table the reader may not see.
+	await expect(page.getByTestId('table-not-visible')).toHaveText(
+		`No table ${decodeURIComponent(GONE)} that you can see: it does not exist, or you hold no grant on it.`,
+	);
 	await expect(page.getByRole('region', { name: /still recoverable/ })).toHaveCount(0);
-	await expect(page.getByText('The catalog registers no table by this name')).toBeVisible();
 	await expect(page.getByText('Could not read this table')).toHaveCount(0);
 });
 

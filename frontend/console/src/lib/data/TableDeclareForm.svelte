@@ -10,6 +10,8 @@
 	import { Dialog } from '@ui-kit/core/dialog';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Field from '@ui-kit/core/field';
+	import { Select } from '@ui-kit/core/select';
+	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
 	import { createTableWithRows } from './catalog';
 	import { parseJsonRows, rowsToArrow } from './json-rows';
@@ -18,21 +20,28 @@
 
 	let {
 		open,
+		namespaces,
+		partial = false,
 		onclose,
 		onchanged,
 	}: {
 		open: boolean;
+		/** The namespaces to choose from, by id. */
+		namespaces: readonly string[];
+		/** Whether a namespace that lies in another one and holds no table is missing from them. */
+		partial?: boolean;
 		onclose: () => void;
-		/** After a table was added; the caller must read its list again. */
-		onchanged: () => Promise<void>;
+		/** After a table was added, for a caller that holds a copy of its list. */
+		onchanged?: () => Promise<void>;
 	} = $props();
 
 	const DECLARE_ONLY_NOTE =
 		'Left empty, this reserves the name and writes no data: the table has no version and no schema until its first write, and appending rows to it is refused. Its page, or this form with the same namespace and name, lands that first version.';
 
-	let declNs = $state('');
+	let chosenNs = $state('');
+	const declNs = $derived(chosenNs || (namespaces.length === 1 ? (namespaces[0] ?? '') : ''));
 	let declName = $state('');
-	let declLocation = $state(''); // empty: the catalog picks one
+
 	let declRows = $state(''); // a JSON array of row objects
 	// A retry of a create that got no answer sends the same key, so the catalog creates the table once.
 	const createKey = new WriteKey();
@@ -70,24 +79,19 @@
 	}
 
 	function clear(): void {
-		declNs = '';
+		chosenNs = '';
 		declName = '';
-		declLocation = '';
 		declRows = '';
 	}
 
 	async function runDeclare(): Promise<void> {
-		const ns = declNs.trim();
+		const ns = declNs;
 		const name = declName.trim();
 		if (busy || !ns || !name) return;
 		busy = true;
 		message = null;
 		try {
-			const res = await declareTable({
-				namespace: ns,
-				name,
-				location: declLocation.trim() || undefined,
-			});
+			const res = await declareTable({ namespace: ns, name });
 			if (res.ok) {
 				message = {
 					ok: true,
@@ -95,7 +99,7 @@
 				};
 				clear();
 				onclose();
-				await onchanged();
+				await onchanged?.();
 			} else fail('declare', ns, res.status, res.detail);
 		} catch (err) {
 			message = { ok: false, text: `declare response drifted from the contract: ${String(err)}` };
@@ -104,9 +108,8 @@
 		}
 	}
 
-	/** Creates the table from the rows. The location typed is not sent: a declared table keeps its own. */
 	async function runCreateWithRows(): Promise<void> {
-		const ns = declNs.trim();
+		const ns = declNs;
 		const name = declName.trim();
 		if (busy || !ns || !name) return;
 		const parsed = parseJsonRows(declRows);
@@ -136,7 +139,7 @@
 				onclose();
 				// `declareTable` refreshes the table lists itself; `createTableWithRows` does not.
 				tablesChanged(`${ns}$${name}`);
-				await onchanged();
+				await onchanged?.();
 			} else fail('create', ns, res.status, res.detail);
 		} catch (e) {
 			message = { ok: false, text: `Encode failed: ${e instanceof Error ? e.message : String(e)}` };
@@ -174,33 +177,28 @@
 			}}
 		>
 			<Field.Group>
-				<Field.Root label="Namespace" description="The warehouse, then the namespace: acme$raw.">
-					{#snippet children(control)}
-						<Input {...control} class={FIELD} bind:value={declNs} placeholder="acme$raw" />
-					{/snippet}
-				</Field.Root>
+				<!-- `Select` takes no id that a label could name, so `ariaLabel` names it. -->
+				<div class="flex flex-col gap-1.5">
+					<span class="text-foreground text-xs" aria-hidden="true">Namespace</span>
+					<Select
+						bind:value={() => declNs, (next) => (chosenNs = next)}
+						ariaLabel="Namespace"
+						placeholder="Choose a namespace"
+						options={namespaces.map((ns) => ({ value: ns, label: catalogPath(ns) }))}
+					/>
+					{#if partial}
+						<p class="text-muted-foreground text-xs">
+							An empty namespace inside another one is not listed: declare its first table on its
+							own page.
+						</p>
+					{/if}
+				</div>
 				<Field.Root label="Table name">
 					{#snippet children(control)}
 						<Input {...control} class={FIELD} bind:value={declName} placeholder="pages" />
 					{/snippet}
 				</Field.Root>
 			</Field.Group>
-			<Field.Root
-				label="Location"
-				description={hasRows
-					? 'Not used when rows are given: the table is created where its name already points.'
-					: 'Optional. Left empty, the catalog picks it.'}
-			>
-				{#snippet children(control)}
-					<Input
-						{...control}
-						class={FIELD}
-						bind:value={declLocation}
-						placeholder="s3://bucket/path"
-						disabled={hasRows}
-					/>
-				{/snippet}
-			</Field.Root>
 			<Field.Root
 				label="Initial rows"
 				description="Optional. A JSON list of rows; given, the table is created with them."

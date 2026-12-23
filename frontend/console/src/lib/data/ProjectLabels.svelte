@@ -7,7 +7,7 @@
 	import { Trash2 } from '@lucide/svelte';
 	import OneFieldDialog from '#lib/OneFieldDialog.svelte';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
-	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
 	import { Input } from '@ui-kit/core/input';
@@ -33,13 +33,9 @@
 		definitions?.ok ? [...definitions.data].sort((a, b) => a.name.localeCompare(b.name)) : [],
 	);
 
-	/** What defining, changing and deleting a label ask of the project. */
-	const DEFINE = 'can_administer';
-	$effect(() => {
-		judge([{ kind: 'project', id: project, relations: [DEFINE] }]);
-	});
-	const defineGate = $derived(gateOf('project', project, [DEFINE]));
-	const mayDefine = $derived(defineGate.state === 'allowed');
+	const gates = gatesFor(() => ({ kind: 'project', id: project }), ['can_administer']);
+	/** Whether the reader may define, change and delete a label. */
+	const mayDefine = $derived(gates.may('can_administer'));
 
 	let name = $state('');
 	let description = $state('');
@@ -331,7 +327,7 @@
 			{/if}
 		</form>
 	{/if}
-	<WriteGateNote gates={[defineGate]} />
+	<WriteGateNote gates={gates.all} />
 	{#if message}
 		<Alert.Root
 			live={message.ok ? 'polite' : 'assertive'}

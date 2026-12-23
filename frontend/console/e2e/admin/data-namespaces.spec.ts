@@ -96,6 +96,11 @@ const nsLink = (page: Page, id: string) =>
 test('lists one sortable row per namespace with table counts and the labels each carries', async ({
 	page,
 }) => {
+	await seed(page, {
+		'GET /management/v1/tables': {
+			tables: [...ALL_TABLES.tables, 'acme-wh$gold$deep$one', 'acme-wh$gold$deep$two'],
+		},
+	});
 	await page.goto('/projects/acme/namespaces');
 	await expect(page.getByRole('heading', { name: 'Namespaces' })).toBeVisible();
 	const bronze = page.locator('tr', { has: nsLink(page, 'acme-wh$bronze') });
@@ -107,7 +112,9 @@ test('lists one sortable row per namespace with table counts and the labels each
 	await expect(bronze.locator('[data-slot="label-chips"]')).toHaveText('raw');
 	await expect(bronze).toContainText('acme-wh');
 	const gold = page.locator('tr', { has: nsLink(page, 'acme-wh$gold') });
-	await expect(gold).toContainText('2');
+	// Two of its own, and two in the namespace `deep` beneath it.
+	await expect(await cellUnder(page, nsLink(page, 'acme-wh$gold'), 'tables')).toHaveText('4');
+	await expect(await cellUnder(page, nsLink(page, 'acme-wh$gold$deep'), 'tables')).toHaveText('2');
 	await expect(gold.locator('[data-slot="label-chips"]')).toHaveText('owner=research');
 	const silver = page.locator('tr', { has: nsLink(page, 'acme-wh$silver') });
 	await expect(silver).toContainText('0');
@@ -172,10 +179,15 @@ test('a person drops a namespace with everything in it, and it leaves the list',
 	await seed(page, {
 		'GET /management/v1/tables': AFTER_DROP,
 		'GET /v1/namespace/acme-wh/list': AFTER_DROP_LISTED,
+		'GET /management/v1/warehouses/acme-wh/statistics?namespace=acme-wh%24bronze': {
+			tables: 13,
+			namespaces: 4,
+		},
 	});
 	await page.getByRole('button', { name: 'Drop namespace acme-wh$bronze', exact: true }).click();
 	const dialog = page.getByRole('alertdialog');
 	await expect(dialog).toContainText('Drop namespace acme-wh$bronze');
+	await expect(dialog).toContainText('also drop the 13 tables and 4 namespaces inside');
 	await dialog.getByRole('checkbox').check(); // Cascade, because `bronze` has a table.
 	await dialog.getByRole('button', { name: 'Drop', exact: true }).click();
 	await expect

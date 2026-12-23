@@ -51,6 +51,44 @@ test('a warehouse row opens the full record with its project link', async ({ pag
 	await expect(drawer).toContainText('2026-07-01 00:00:00 UTC');
 });
 
+test('deactivating a warehouse asks first and says what stops, and activating one asks nothing', async ({
+	page,
+}) => {
+	const [warehouse, other] = WAREHOUSES;
+	const stopped = { ...warehouse, status: 'deactivated' };
+	/** The writes sent about the warehouse. */
+	const writes = async (): Promise<string[]> => {
+		const res = await page.request.get(`${MOCK_CATALOG}/__mock/calls`, {
+			headers: { authorization: `Bearer ${token}` },
+		});
+		const { calls } = (await res.json()) as { calls: { method: string; path: string }[] };
+		return calls
+			.filter((c) => c.method === 'POST' && c.path.startsWith('/management/v1/warehouses/acme-wh/'))
+			.map((c) => c.path.split('/').at(-1) ?? '');
+	};
+	await seed(page, {
+		'GET /management/v1/warehouses/acme-wh/statistics': { tables: 13, namespaces: 12 },
+		'POST /management/v1/warehouses/acme-wh/deactivate': stopped,
+		'POST /management/v1/warehouses/acme-wh/activate': warehouse,
+	});
+	await page.goto('/projects/acme/warehouses');
+	const row = page.locator('tbody tr').filter({ hasText: 'acme-bucket' });
+	await row.getByRole('button', { name: 'deactivate' }).click();
+	const question = page.getByRole('alertdialog', { name: 'Deactivate warehouse acme-wh?' });
+	await expect(question).toContainText(
+		'the catalog refuses every read and write of what is in it: 13 tables in 12 namespaces. A storage credential it has given out works until it expires.',
+	);
+	expect(await writes()).toEqual([]);
+
+	// Read after the write.
+	await seed(page, { 'GET /management/v1/warehouses': { warehouses: [stopped, other] } });
+	await question.getByRole('button', { name: 'Deactivate' }).click();
+	await expect(row).toContainText('deactivated');
+	await row.getByRole('button', { name: 'activate', exact: true }).click();
+	await expect.poll(writes).toEqual(['deactivate', 'activate']);
+	await expect(page.getByRole('alertdialog')).toHaveCount(0);
+});
+
 test('Enter on a row action opens only that action, and the skip link reaches the content', async ({
 	page,
 }) => {

@@ -2,6 +2,7 @@
 	// A project's admins and members, each with the controls the reader may use: add, change the rung, remove. A rung
 	// that git declares has none.
 	import { Trash2 } from '@lucide/svelte';
+	import { page } from '$app/state';
 	import { Button } from '@ui-kit/core/button';
 	import { Select } from '@ui-kit/core/select';
 	import * as Table from '@ui-kit/core/table';
@@ -12,8 +13,9 @@
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { principalKey } from '#lib/access/principal.ts';
 	import Since from '#lib/access/Since.svelte';
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
-	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import {
 		fetchProjectMembers,
 		fetchProjectRoles,
@@ -47,19 +49,15 @@
 	});
 
 	/** The permission that both giving and removing a rung need. */
-	const GRANT_RELATION: Record<Rung, string> = {
+	const GRANT_RELATION = {
 		admin: 'can_grant_admin',
 		member: 'can_grant_member',
-	};
-	$effect(() => {
-		judge([{ kind: 'project', id: project, relations: Object.values(GRANT_RELATION) }]);
-	});
-	const gates = $derived(
-		Object.fromEntries(
-			RUNGS.map((rung) => [rung, gateOf('project', project, [GRANT_RELATION[rung]])]),
-		) as Record<Rung, ReturnType<typeof gateOf>>,
+	} as const satisfies Record<Rung, string>;
+	const gates = gatesFor(
+		() => ({ kind: 'project', id: project }),
+		RUNGS.map((rung) => GRANT_RELATION[rung]),
 	);
-	const may = (rung: Rung): boolean => gates[rung].state === 'allowed';
+	const may = (rung: Rung): boolean => gates.may(GRANT_RELATION[rung]);
 	const grantable = $derived(RUNGS.filter(may));
 
 	const holds = (user: string, rung: Rung): boolean =>
@@ -92,9 +90,19 @@
 		}
 	}
 
-	async function change(m: ProjectMember): Promise<void> {
+	/** A removal has no `to`. */
+	type Change = { member: ProjectMember; to: Rung | null };
+	let asked = $state.raw<Change | null>(null);
+	function ask(member: ProjectMember, to: Rung | null): void {
+		asked = { member, to };
+		message = null;
+	}
+	const makeAsked = ({ member, to }: Change): Promise<void> =>
+		to === null ? remove(member) : change(member, to);
+	const isMe = (user: string): boolean => principalKey(user) === page.data.me?.sub;
+
+	async function change(m: ProjectMember, to: Rung): Promise<void> {
 		if (busy) return;
-		const to = other(m.relation);
 		busy = true;
 		message = null;
 		try {
@@ -177,7 +185,7 @@
 										size="xs"
 										disabled={busy}
 										aria-label={`Make ${principalKey(m.user)} ${to}`}
-										onclick={() => void change(m)}>Make {to}</Button
+										onclick={() => ask(m, to)}>Make {to}</Button
 									>
 								{/if}
 								{#if may(m.relation)}
@@ -187,7 +195,7 @@
 										class="text-muted-foreground hover:text-destructive"
 										disabled={busy}
 										aria-label={`Remove ${principalKey(m.user)} as ${m.relation}`}
-										onclick={() => void remove(m)}
+										onclick={() => ask(m, null)}
 									>
 										<Trash2 size={12} /> remove
 									</Button>
@@ -200,7 +208,7 @@
 		</Table.Root>
 	{/if}
 
-	<WriteGateNote gates={Object.values(gates)} />
+	<WriteGateNote gates={gates.all} />
 
 	{#if grantable.length > 0}
 		<form
@@ -232,3 +240,33 @@
 		</Alert.Root>
 	{/if}
 </section>
+
+<ConfirmWrite
+	bind:about={asked}
+	title={({ member, to }) =>
+		to === null
+			? `Remove the ${member.relation} access to project ${project}?`
+			: `Change from ${member.relation} to ${to} of project ${project}?`}
+	actionLabel={({ to }) => (to === null ? 'Remove' : `Make ${to}`)}
+	{busy}
+	onconfirm={makeAsked}
+>
+	{#snippet children({ member, to })}
+		{@const role = roleIdOf(member.user)}
+		{#if role === null}<Subject value={member.user} />{:else}Everyone in role {roleNames.get(role) ?? role}{/if}
+		{#if to === 'admin'}
+			can then manage its people, roles and warehouses, and read, change and drop every table in it.
+		{:else if member.relation === 'admin'}
+			can no longer manage its people, roles and warehouses, or open its tables as its admin. Access
+			given another way stays.
+		{:else if holds(member.user, 'admin')}
+			stays an admin, so nothing changes for them.
+		{:else}
+			no longer sees the project and its roles as a member. Access given on its warehouses,
+			namespaces and tables stays.
+		{/if}
+		{#if isMe(member.user)}
+			<strong class="text-foreground block font-medium">This is your own access.</strong>
+		{/if}
+	{/snippet}
+</ConfirmWrite>

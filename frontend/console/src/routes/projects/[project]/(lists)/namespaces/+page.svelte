@@ -12,7 +12,7 @@
 	{#snippet children(detail)}
 		<NamespaceRegistry
 			{project}
-			warehouses={detail.warehouses.map((w) => w.id)}
+			warehouses={detail.warehouses}
 			label={labelFilterOf(page.url)}
 			onlabelchange={(label) => void showLabel(page.url, label)}
 		/>

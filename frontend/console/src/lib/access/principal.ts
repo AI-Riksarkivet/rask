@@ -13,6 +13,10 @@ export function principalKey(subject: string): string {
 	}
 }
 
+/** Whether a tuple's user is someone who can hold a grant: a principal, or the members of a role. Any other object there
+ *  is a link between two objects, such as a warehouse and its project. */
+export const isGrantee = (user: string): boolean => user.startsWith('user:') || user.includes('#');
+
 /** The inverse of {@link principalKey}. The catalog encodes every character outside `A-Za-z0-9_.-~`, so also
  *  the ones `encodeURIComponent` leaves. */
 export function storeSubject(key: string): string {

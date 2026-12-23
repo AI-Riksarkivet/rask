@@ -2,8 +2,8 @@
 	// A project's roles, with the controls the reader may use to create, describe, fill and delete them. A role that git
 	// declares has none.
 	import { ChevronRight, Pencil, Trash2 } from '@lucide/svelte';
-	import { AlertDialog } from '@ui-kit/core/alert-dialog';
-	import { Button, buttonVariants } from '@ui-kit/core/button';
+	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
+	import { Button } from '@ui-kit/core/button';
 	import * as Collapsible from '@ui-kit/core/collapsible';
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
@@ -12,7 +12,7 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
-	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import {
 		createRole,
 		deleteRole,
@@ -35,15 +35,13 @@
 		answer?.ok ? [...answer.data].sort((a, b) => a.name.localeCompare(b.name)) : [],
 	);
 
-	/** Held on the project by its security admins, who hold every action on its roles. The catalog's `my-permissions`
-	 *  answers nothing about a role itself. */
-	const SECURITY_ADMIN = 'can_read_assignments';
-	const CREATE = 'can_create_role';
-	$effect(() => {
-		judge([{ kind: 'project', id: project, relations: [CREATE, SECURITY_ADMIN] }]);
-	});
-	const createGate = $derived(gateOf('project', project, [CREATE]));
-	const manageGate = $derived(gateOf('project', project, [SECURITY_ADMIN]));
+	const gates = gatesFor(
+		() => ({ kind: 'project', id: project }),
+		['can_create_role', 'can_read_assignments'],
+	);
+	/** Whether the reader is a security admin of the project, who holds every action on its roles. The catalog's
+	 *  `my-permissions` answers nothing about a role itself. */
+	const manageGate = $derived(gates.of('can_read_assignments'));
 	const mayManage = $derived(manageGate.state === 'allowed');
 
 	let name = $state('');
@@ -96,17 +94,14 @@
 		return null;
 	}
 
-	/** The role whose delete is being confirmed; it revokes every grant made to the role. */
-	let ending = $state<ProjectRole | null>(null);
-	let confirmOpen = $state(false);
+	/** The role whose delete is asked about. */
+	let ending = $state.raw<ProjectRole | null>(null);
 	function askDelete(role: ProjectRole): void {
 		ending = role;
 		message = null;
-		confirmOpen = true;
 	}
-	async function confirmDelete(): Promise<void> {
-		const role = ending;
-		if (role === null || busy) return;
+	async function end(role: ProjectRole): Promise<void> {
+		if (busy) return;
 		busy = true;
 		try {
 			const res = await deleteRole({ project, role: role.id, name: role.name });
@@ -122,8 +117,6 @@
 				};
 		} finally {
 			busy = false;
-			confirmOpen = false;
-			ending = null;
 		}
 	}
 </script>
@@ -196,9 +189,9 @@
 		</ul>
 	{/if}
 
-	<WriteGateNote gates={[createGate, manageGate]} />
+	<WriteGateNote gates={gates.all} />
 
-	{#if createGate.state === 'allowed'}
+	{#if gates.may('can_create_role')}
 		<form
 			class="flex flex-wrap items-end gap-2"
 			aria-label="Create a role"
@@ -247,19 +240,12 @@
 	/>
 {/if}
 
-<AlertDialog.Root bind:open={confirmOpen}>
-	<AlertDialog.Content>
-		<AlertDialog.Title>Delete role {ending?.name}</AlertDialog.Title>
-		<AlertDialog.Description>
-			This ends the role: who is in it leaves it, and every grant made to it is revoked.
-		</AlertDialog.Description>
-		<div class="flex justify-end gap-2">
-			<AlertDialog.Cancel disabled={busy}>Cancel</AlertDialog.Cancel>
-			<AlertDialog.Action
-				class={buttonVariants({ variant: 'destructive' })}
-				disabled={busy}
-				onclick={confirmDelete}>Delete</AlertDialog.Action
-			>
-		</div>
-	</AlertDialog.Content>
-</AlertDialog.Root>
+<ConfirmWrite
+	bind:about={ending}
+	title={({ name }) => `Delete role ${name}?`}
+	actionLabel={() => 'Delete'}
+	{busy}
+	onconfirm={end}
+>
+	Whoever is in it leaves it, and every grant made to it is revoked.
+</ConfirmWrite>

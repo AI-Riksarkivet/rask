@@ -96,7 +96,7 @@ test('the account menu opens on its first item, and Sign out is a menu item bene
 	await expect(signOut).not.toBeFocused();
 });
 
-test('signing out is an act, not a page: a link to /auth/logout ends nobody’s session', async ({
+test('an address that names no page says so with a way home, and a link to /auth/logout ends nobody’s session', async ({
 	context,
 	page,
 	baseURL,
@@ -111,8 +111,14 @@ test('signing out is an act, not a page: a link to /auth/logout ends nobody’s 
 	// If this path signed a person out, a link on any other site could do it.
 	await page.goto('/auth/logout');
 
-	await expect(page).toHaveURL(`${baseURL}/`);
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Page not found');
+	await expect(
+		page.getByText('Nothing in the console has the address /auth/logout.'),
+	).toBeVisible();
+	await expect(page).toHaveURL(`${baseURL}/auth/logout`);
 	expect(ended).toEqual([]);
+	await page.getByRole('link', { name: 'Back to home' }).click();
+	await expect(page).toHaveURL(`${baseURL}/`);
 	await page.goto('/admin/events');
 	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toBeVisible();
 });
@@ -134,9 +140,9 @@ test('a token about to expire is renewed without leaving the page, and what was 
 		if (new URL(request.url()).pathname === '/oidc/auth') authorizations.push(request.url());
 	});
 	const renewal = page.waitForResponse((response) => isRefresh(response.request()));
-	await page.goto('/projects/acme/tables');
-	await page.getByRole('button', { name: 'Declare table' }).click();
-	const typed = page.getByLabel('Table name');
+	await page.goto('/projects/acme/namespaces');
+	await page.getByRole('button', { name: 'New namespace' }).click();
+	const typed = page.getByRole('dialog').getByRole('textbox', { name: 'Name' });
 	await typed.fill('half-typed');
 
 	await renewal;
@@ -183,7 +189,7 @@ test('a door that refuses the renewed token too costs the issuer one exchange, n
 		if (isRefresh(request)) renewals.push(request.url());
 	});
 
-	await page.goto('/projects/acme/tables');
+	await page.goto('/projects/acme/warehouses');
 	await page.waitForLoadState('networkidle');
 	// Another read is refused, now with the renewed token.
 	await page.route('**/api/catalog/v1/namespace/**', (route) =>
@@ -211,7 +217,7 @@ test('an ended session asks the issuer nothing more, whatever the page reads nex
 		if (isRefresh(request)) renewals.push(request.url());
 	});
 
-	await page.goto('/projects/acme/tables');
+	await page.goto('/projects/acme/warehouses');
 	await expect(page.getByRole('alert').filter({ hasText: 'Your sign-in has ended' })).toBeVisible();
 	// Another read is refused.
 	await page.route('**/api/catalog/v1/namespace/**', (route) =>
@@ -235,9 +241,9 @@ test('a session that cannot be renewed says so and keeps the page until the pers
 	await signIn(context);
 	await issuerBehaviour(context, { expiresIn: 3, refuseRefresh: true });
 	await mockMe(page);
-	await page.goto('/projects/acme/tables');
-	await page.getByRole('button', { name: 'Declare table' }).click();
-	const typed = page.getByLabel('Table name');
+	await page.goto('/projects/acme/namespaces');
+	await page.getByRole('button', { name: 'New namespace' }).click();
+	const typed = page.getByRole('dialog').getByRole('textbox', { name: 'Name' });
 	await typed.fill('half-typed');
 
 	const ended = page.getByRole('alert').filter({ hasText: 'Your sign-in has ended' });
@@ -246,7 +252,7 @@ test('a session that cannot be renewed says so and keeps the page until the pers
 	await expect(page.getByRole('dialog').getByTestId('session-ended')).toBeVisible();
 	await expect(ended).toHaveCount(1);
 	await expect(typed).toHaveValue('half-typed');
-	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/namespaces$/);
 
 	await context.clearCookies({ name: 'mock_oidc_expires_in' });
 	await context.clearCookies({ name: 'mock_oidc_refuse_refresh' });
@@ -261,8 +267,8 @@ test('a session that cannot be renewed says so and keeps the page until the pers
 		await page.keyboard.press('Tab');
 	await expect(signInAgain).toBeFocused();
 	await page.keyboard.press('Enter');
-	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
-	await expect(page.getByRole('heading', { name: 'Tables', exact: true })).toBeVisible();
+	await expect(page).toHaveURL(/\/projects\/acme\/namespaces$/);
+	await expect(page.getByRole('heading', { name: 'Namespaces', exact: true })).toBeVisible();
 	await expect(ended).toHaveCount(0);
 });
 

@@ -3,8 +3,9 @@
 	// A namespace's page. `scope` is its project, or null in the estate's own warehouse.
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { Subject } from '#lib/access/identity/index.ts';
-	import { Boxes } from '@lucide/svelte';
+	import { Boxes, Plus } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
 	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { resolve } from '$app/paths';
@@ -14,20 +15,31 @@
 	import DetailTabs from '#lib/data/DetailTabs.svelte';
 	import NamespacePolicy from '#lib/data/NamespacePolicy.svelte';
 	import ObjectLabels from '#lib/data/ObjectLabels.svelte';
-	import { leafSegment, parentNamespace } from '#lib/api/identifiers.ts';
-	import { fetchManagedAccess, fetchMyPermissions } from '#lib/data/remote/access-objects.api.ts';
+	import TableDeclareForm from '#lib/data/TableDeclareForm.svelte';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import {
+		leafSegment,
+		namespacesAbove,
+		parentNamespace,
+		warehouseOf,
+	} from '#lib/api/identifiers.ts';
+	import { plural } from '#lib/plural.ts';
+	import { fetchManagedAccess } from '#lib/data/remote/access-objects.api.ts';
 	import {
 		describeNamespace,
 		fetchNamespacePolicy,
 		fetchNamespaceTasks,
 	} from '#lib/data/remote/namespace.api.ts';
 	import type { TrashEntry } from '#lib/data/remote/catalog.api.ts';
+	import { newestDrop } from '#lib/data/trash.ts';
 	import { formatZoned } from '@ui-kit/core/utils';
 	import CatalogName from '#lib/data/CatalogName.svelte';
-	import { fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
+	import { fetchWarehouse, fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
 	import ConnectSnippets from '#lib/data/ConnectSnippets.svelte';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { namespaceHref, tableHref, type Scope } from '#lib/scope.ts';
+	import DeactivatedWarehouse from './DeactivatedWarehouse.svelte';
 	import ScopeCheck from './ScopeCheck.svelte';
 	import ExistingAncestors from './ExistingAncestors.svelte';
 	import { markMissing } from './missing-object.svelte.ts';
@@ -48,6 +60,7 @@
 			tables: fetchTables({ namespace: ns }),
 			describe,
 			children: kept === undefined || kept.ok ? fetchWarehouseNamespaces(ns) : null,
+			warehouse: fetchWarehouse(warehouseOf(ns)),
 		};
 	});
 	const tablesRead = $derived(reads.tables);
@@ -60,19 +73,12 @@
 	const offline = $derived(tables === null && tablesAnswer !== undefined && lastStatus !== 401);
 
 	const members = $derived((tables ?? []).filter((t) => parentNamespace(t) === ns).sort());
+	/** How many tables lie beneath a namespace of this one, however deep. */
+	const beneath = (child: string): number =>
+		(tables ?? []).filter((t) => namespacesAbove(t).includes(child)).length;
 
-	const droppedMs = (entry: TrashEntry): number => Date.parse(entry.dropped_at);
-
-	/** A name that was dropped twice has two trash records. */
-	const newestDrop = (entries: readonly TrashEntry[]): TrashEntry | undefined =>
-		entries.reduce<TrashEntry | undefined>(
-			(newest, entry) =>
-				newest === undefined || droppedMs(entry) > droppedMs(newest) ? entry : newest,
-			undefined,
-		);
-
-	// A 403 and a 404 both mean a namespace the reader cannot see; a trash record then tells that it was dropped. Any
-	// other failure says nothing about the namespace.
+	// A 403 and a 404 both mean a namespace the reader cannot see, or one in a deactivated warehouse; a trash record tells
+	// that it was dropped. Any other failure says nothing about the namespace.
 	// The read and its answer are separate deriveds, because a derived does not track the state of a read that it
 	// created itself.
 	const describeRead = $derived(reads.describe);
@@ -80,10 +86,14 @@
 	const refused = $derived(
 		described !== undefined && !described.ok && [403, 404].includes(described.status),
 	);
-	const tasksRead = $derived(refused ? fetchNamespaceTasks(ns) : null);
+	const warehouseRead = $derived(reads.warehouse);
+	const warehouse = $derived(warehouseRead.current);
+	const deactivated = $derived(warehouse?.ok === true && warehouse.data.status === 'deactivated');
+	const tasksRead = $derived(refused && !deactivated ? fetchNamespaceTasks(ns) : null);
 	type Presence =
 		| { kind: 'checking' }
 		| { kind: 'live' }
+		| { kind: 'deactivated' }
 		| { kind: 'dropped'; entry: TrashEntry }
 		| { kind: 'not-visible' }
 		| { kind: 'unavailable'; status: number; detail: string };
@@ -92,8 +102,9 @@
 		if (described.ok) return { kind: 'live' };
 		if (!refused)
 			return { kind: 'unavailable', status: described.status, detail: described.detail };
+		if (deactivated) return { kind: 'deactivated' };
 		const tasks = tasksRead?.current;
-		if (tasks === undefined) return { kind: 'checking' };
+		if (tasks === undefined || warehouse === undefined) return { kind: 'checking' };
 		const entry = tasks.ok ? newestDrop(tasks.data) : undefined;
 		return entry ? { kind: 'dropped', entry } : { kind: 'not-visible' };
 	});
@@ -112,22 +123,22 @@
 		live
 			? {
 					policy: fetchNamespacePolicy({ namespace: ns }),
-					perms: fetchMyPermissions({ kind: 'namespace', id: ns }),
 					managed: fetchManagedAccess({ kind: 'namespace', id: ns }),
 				}
 			: null,
 	);
-	/** `null` while there is no answer, and after a failed read; that is not a refusal. */
-	const perms = $derived.by(() => {
-		const res = governance?.perms.current;
-		return res?.ok ? res.data.permissions : null;
-	});
 	const managed = $derived.by(() => {
 		const res = governance?.managed.current;
 		return res?.ok ? res.data.managed_access : null;
 	});
+	const gates = gatesFor(
+		() => (live ? { kind: 'namespace', id: ns } : null),
+		['can_create_table', 'can_delete'],
+	);
+	let declaring = $state(false);
+
 	// With managed access even an owner, whom `can_delete` tells, cannot grant; the page says why.
-	const grantsCentralized = $derived(managed === true && perms?.can_delete === true);
+	const grantsCentralized = $derived(managed === true && gates.may('can_delete'));
 	$effect(() =>
 		markMissing(
 			scope,
@@ -147,9 +158,7 @@
 		<CatalogName id={ns} kind="namespace" />
 		<!-- A count would tell a reader who cannot see the namespace that it exists. -->
 		{#if tables !== null && presence.kind === 'live'}
-			<span class="text-sm" data-testid="namespace-count"
-				>{members.length} table{members.length === 1 ? '' : 's'}</span
-			>
+			<span class="text-sm" data-testid="namespace-count">{plural(tables.length, 'table')}</span>
 		{/if}
 	</header>
 
@@ -171,9 +180,12 @@
 			<Alert.Title>This namespace was dropped</Alert.Title>
 			<Alert.Description>
 				Dropped by <Subject value={presence.entry.dropped_by} />
-				{`on ${formatZoned(presence.entry.dropped_at)}. It stays recoverable until ${formatZoned(presence.entry.expires_at)}; its tables went with it.`}
+				{`on ${formatZoned(presence.entry.dropped_at)}. ${presence.entry.expired ? 'It was recoverable until' : 'It stays recoverable until'} ${formatZoned(presence.entry.expires_at)}; its tables went with it.`}
 			</Alert.Description>
 		</Alert.Root>
+		<ExistingAncestors {scope} kind="namespace" id={ns} />
+	{:else if presence.kind === 'deactivated'}
+		<DeactivatedWarehouse warehouse={warehouseOf(ns)} />
 		<ExistingAncestors {scope} kind="namespace" id={ns} />
 	{:else if presence.kind === 'not-visible'}
 		<Empty.Root size="sm" align="start" data-testid="namespace-not-visible">
@@ -198,6 +210,7 @@
 		/>
 		<!-- Hidden on the other tabs, so that a policy being typed is kept. -->
 		<div hidden={tab !== 'overview'}>
+			<WriteGateNote gates={gates.all} />
 			{#key ns}
 				<ObjectLabels kind="namespace" id={ns} />
 			{/key}
@@ -211,14 +224,37 @@
 			{:else if children.length > 0}
 				<section class="mb-7">
 					<h2 class="mb-2 text-sm">Namespaces</h2>
-					{@render list(children, (child) => namespaceHref(scope, child))}
+					{@render list(
+						children,
+						(child) => namespaceHref(scope, child),
+						(child) => plural(beneath(child), 'table'),
+					)}
 				</section>
 			{/if}
 			<section class="mb-7">
-				<h2 class="mb-2 text-sm">Tables</h2>
+				<div class="mb-2 flex items-center gap-3">
+					<h2 class="text-sm">Tables</h2>
+					{#if gates.may('can_create_table')}
+						<Button variant="outline" size="sm" class="ml-auto" onclick={() => (declaring = true)}>
+							<Plus size={12} /> Declare table
+						</Button>
+					{/if}
+				</div>
+
+				{#key ns}
+					<TableDeclareForm
+						open={declaring}
+						namespaces={[ns]}
+						onclose={() => (declaring = false)}
+					/>
+				{/key}
 				{#if members.length === 0}
 					<Empty.Root size="sm" align="start">
-						<Empty.Title>No tables in this namespace that are visible to you.</Empty.Title>
+						<Empty.Title
+							>{tables.length === 0
+								? 'No tables in this namespace that are visible to you.'
+								: 'No table you can see lies directly in this namespace. The namespaces it holds have them.'}</Empty.Title
+						>
 					</Empty.Root>
 				{:else}
 					{@render list(members, (t) => tableHref(scope, t))}
@@ -227,7 +263,7 @@
 
 			{#if governance}
 				{#key ns}
-					<NamespacePolicy {ns} read={governance.policy} {perms} />
+					<NamespacePolicy {ns} read={governance.policy} changeable={gates.may('can_delete')} />
 				{/key}
 			{/if}
 		</div>
@@ -251,14 +287,18 @@
 	{/if}
 </div>
 
-{#snippet list(ids: readonly string[], href: (id: string) => string)}
+{#snippet list(
+	ids: readonly string[],
+	href: (id: string) => string,
+	note: ((id: string) => string) | null = null,
+)}
 	<ul class="m-0 list-none p-0">
 		{#each ids as id (id)}
-			<li>
-				<Link
-					class="text-foreground hover:bg-muted border-border/45 block border-b px-2.5 py-1.5 font-mono text-sm no-underline"
-					href={href(id)}>{leafSegment(id)}</Link
+			<li class="border-border/45 hover:bg-muted flex items-baseline gap-3 border-b px-2.5 text-sm">
+				<Link class="text-foreground flex-1 py-1.5 font-mono no-underline" href={href(id)}
+					>{leafSegment(id)}</Link
 				>
+				{#if note}<span class="text-muted-foreground tabular-nums">{note(id)}</span>{/if}
 			</li>
 		{/each}
 	</ul>

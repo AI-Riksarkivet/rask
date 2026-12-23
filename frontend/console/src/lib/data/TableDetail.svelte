@@ -14,8 +14,10 @@
 	import { formatBytes } from '@ui-kit/core/utils';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import { partErrored, type TableStats, type TableDetail, type TableTag } from './catalog';
 	import { fetchTableDetail } from './remote/catalog.api';
+	import { fetchWarehouse } from './remote/warehouses.api.ts';
 	import CatalogName from './CatalogName.svelte';
 	import ConnectSnippets from './ConnectSnippets.svelte';
 	import DetailTabs from './DetailTabs.svelte';
@@ -25,6 +27,7 @@
 	import TableContract from './TableContract.svelte';
 	import TablePreview from './TablePreview.svelte';
 	import BlobPreviewSection from './table-detail/BlobPreviewSection.svelte';
+	import DeactivatedWarehouse from '#lib/pages/DeactivatedWarehouse.svelte';
 	import ScopeCheck from '#lib/pages/ScopeCheck.svelte';
 	import ExistingAncestors from '#lib/pages/ExistingAncestors.svelte';
 	import { markMissing } from '#lib/pages/missing-object.svelte.ts';
@@ -81,6 +84,9 @@
 	const notInCatalog = $derived(detail === null && lastStatus === 404);
 	const denied = $derived(detail === null && lastStatus === 403);
 	const offline = $derived(detail === null && ![0, 200, 401, 403, 404].includes(lastStatus));
+	const warehouseRead = $derived(fetchWarehouse(warehouseOf(table)));
+	/** Its record; the catalog refuses a table in a deactivated warehouse as it refuses a hidden one. */
+	const warehouse = $derived(warehouseRead.current);
 	// The breadcrumb of a missing table must link only the ancestors that exist.
 	$effect(() => markMissing(scope, 'table', table, notInCatalog || denied));
 
@@ -140,6 +146,15 @@
 	);
 </script>
 
+<!-- The catalog answers a missing table and a hidden one alike, so the text says both. -->
+{#snippet notVisible()}
+	<Empty.Root size="sm" align="start" data-testid="table-not-visible">
+		<Empty.Title
+			>No table {table} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
+		>
+	</Empty.Root>
+{/snippet}
+
 <ScopeCheck {scope} kind="table" id={table} />
 <div class="flex w-full min-w-0 flex-col gap-6 px-6 py-6 md:px-8">
 	<header class="flex flex-col gap-1.5">
@@ -188,19 +203,17 @@
 				> to see the table.
 			</Alert.Title>
 		</Alert.Root>
-	{:else if notInCatalog}
-		{#key table}
-			<RecoverCard {table} onrecovered={load} />
-		{/key}
+	{:else if (notInCatalog || denied) && warehouse !== undefined}
+		{#if warehouse.ok && warehouse.data.status === 'deactivated'}
+			<DeactivatedWarehouse warehouse={warehouse.data.id} />
+		{:else if notInCatalog}
+			{#key table}
+				<RecoverCard {table} onrecovered={load} absent={notVisible} />
+			{/key}
+		{:else}
+			{@render notVisible()}
+		{/if}
 		<ExistingAncestors {scope} kind="table" id={table} />
-	{:else if denied}
-		<!-- A 403 does not tell a hidden table from a missing one, so the text may not claim that it exists. -->
-		<Empty.Root size="sm" align="start" data-testid="table-not-visible">
-			<Empty.Title
-				>No table {table} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
-			>
-			<Empty.Content><ExistingAncestors {scope} kind="table" id={table} /></Empty.Content>
-		</Empty.Root>
 	{:else if offline}
 		<Alert.Root variant="destructive">
 			<RefreshCw aria-hidden="true" />

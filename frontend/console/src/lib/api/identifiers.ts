@@ -33,6 +33,12 @@ export function parentNamespaceOrNull(id: string): string | null {
 	return id.includes(DELIMITER) ? id.slice(0, id.lastIndexOf(DELIMITER)) : null;
 }
 
+/** The namespaces an object lies in, innermost first. Its warehouse is not among them. */
+export function namespacesAbove(id: string): string[] {
+	const segments = id.split(DELIMITER);
+	return segments.slice(2).map((_, i) => segments.slice(0, -1 - i).join(DELIMITER));
+}
+
 /** An object's own name: its id's last segment. */
 export function leafSegment(id: string): string {
 	return id.includes(DELIMITER) ? id.slice(id.lastIndexOf(DELIMITER) + 1) : id;

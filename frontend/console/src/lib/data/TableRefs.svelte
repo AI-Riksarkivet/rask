@@ -8,6 +8,8 @@
 	import * as Empty from '@ui-kit/core/empty';
 	import { formatBytes, formatZoned } from '@ui-kit/core/utils';
 	import { GitBranchPlus, Tag, Trash2, Undo2, MoveRight } from '@lucide/svelte';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import type { CatalogResult, TableTag } from './catalog';
 	import RefDialog, { type RefDialogMode } from './RefDialog.svelte';
 	import {
@@ -32,6 +34,12 @@
 		/** After a write; the caller must read the table again, for its branches and tags. */
 		onchange: () => void;
 	} = $props();
+
+	// Deleting a branch or a tag, and restoring a branch, ask what dropping the table asks.
+	const gates = gatesFor(
+		() => ({ kind: 'table', id: table }),
+		['can_create_branch', 'can_create_tag', 'can_update_tag', 'can_drop'],
+	);
 
 	let refBusy = $state(false);
 	let refError = $state<string | null>(null);
@@ -111,9 +119,11 @@
 			>
 				Branches
 			</h3>
-			<Button variant="outline" size="sm" onclick={() => openDialog({ kind: 'branch' })}>
-				<GitBranchPlus aria-hidden="true" /> Create branch
-			</Button>
+			{#if gates.may('can_create_branch')}
+				<Button variant="outline" size="sm" onclick={() => openDialog({ kind: 'branch' })}>
+					<GitBranchPlus aria-hidden="true" /> Create branch
+				</Button>
+			{/if}
 		</div>
 		<ul class="flex flex-wrap items-center gap-2" aria-label="Branches">
 			<li><Badge variant="secondary" class="font-mono normal-case">main</Badge></li>
@@ -121,13 +131,15 @@
 				<li class="bg-muted inline-flex items-center gap-1.5 py-0.5 pr-0.5 pl-2 text-[0.8125rem]">
 					<span class="font-mono">{name}</span>
 					<span class="text-muted-foreground">{formatBytes(b.manifestSize)}</span>
-					<Button
-						variant="ghost"
-						size="icon-xs"
-						aria-label="Delete branch {name}"
-						disabled={refBusy}
-						onclick={() => askDelete('branch', name)}><Trash2 aria-hidden="true" /></Button
-					>
+					{#if gates.may('can_drop')}
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							aria-label="Delete branch {name}"
+							disabled={refBusy}
+							onclick={() => askDelete('branch', name)}><Trash2 aria-hidden="true" /></Button
+						>
+					{/if}
 				</li>
 			{/each}
 		</ul>
@@ -142,14 +154,16 @@
 						<span class="text-muted-foreground"
 							>deleted, kept until {formatZoned(kept.expires_at)}</span
 						>
-						<Button
-							variant="ghost"
-							size="xs"
-							aria-label="Restore branch {kept.name}"
-							disabled={refBusy}
-							onclick={() => refDo(() => restoreTableBranch({ table, name: kept.name }))}
-							><Undo2 aria-hidden="true" /> Restore</Button
-						>
+						{#if gates.may('can_drop')}
+							<Button
+								variant="ghost"
+								size="xs"
+								aria-label="Restore branch {kept.name}"
+								disabled={refBusy}
+								onclick={() => refDo(() => restoreTableBranch({ table, name: kept.name }))}
+								><Undo2 aria-hidden="true" /> Restore</Button
+							>
+						{/if}
 					</li>
 				{/each}
 			</ul>
@@ -164,12 +178,14 @@
 			>
 				Tags
 			</h3>
-			<Button
-				variant="outline"
-				size="sm"
-				disabled={versionOptions.length === 0}
-				onclick={() => openDialog({ kind: 'tag' })}><Tag aria-hidden="true" /> Create tag</Button
-			>
+			{#if gates.may('can_create_tag')}
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={versionOptions.length === 0}
+					onclick={() => openDialog({ kind: 'tag' })}><Tag aria-hidden="true" /> Create tag</Button
+				>
+			{/if}
 		</div>
 		{#if !tags}
 			<p class="text-muted-foreground text-sm">The tags could not be read right now.</p>
@@ -187,27 +203,32 @@
 						<span class="text-muted-foreground"
 							>names v{t.version}{#if t.branch}&nbsp;on {t.branch}{/if}</span
 						>
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							aria-label="Move tag {name}"
-							disabled={refBusy || versionOptions.length === 0}
-							onclick={() => openDialog({ kind: 'move', tag: name })}
-							><MoveRight aria-hidden="true" /></Button
-						>
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							aria-label="Delete tag {name}"
-							disabled={refBusy}
-							onclick={() => askDelete('tag', name)}><Trash2 aria-hidden="true" /></Button
-						>
+						{#if gates.may('can_update_tag')}
+							<Button
+								variant="ghost"
+								size="icon-xs"
+								aria-label="Move tag {name}"
+								disabled={refBusy || versionOptions.length === 0}
+								onclick={() => openDialog({ kind: 'move', tag: name })}
+								><MoveRight aria-hidden="true" /></Button
+							>
+						{/if}
+						{#if gates.may('can_drop')}
+							<Button
+								variant="ghost"
+								size="icon-xs"
+								aria-label="Delete tag {name}"
+								disabled={refBusy}
+								onclick={() => askDelete('tag', name)}><Trash2 aria-hidden="true" /></Button
+							>
+						{/if}
 					</li>
 				{/each}
 			</ul>
 		{/if}
 	</section>
 
+	<WriteGateNote gates={gates.all} />
 	{#if refError}
 		<Alert.Root live="assertive" variant="destructive" size="sm"
 			><Alert.Title>{refError}</Alert.Title></Alert.Root

@@ -7,7 +7,13 @@ import type { components } from '#lib/api/generated/catalog.ts';
 export type SelfViewKind = components['schemas']['SelfViewKind'];
 
 /** One object and the actions asked of it. */
-export type PermissionItem = { kind: SelfViewKind; id: string; relations: readonly string[] };
+export type PermissionItem = {
+	kind: SelfViewKind;
+	id: string;
+	/** Names a dropped table or namespace, whose name another object may have by now. */
+	uuid?: string;
+	relations: readonly string[];
+};
 
 /** The most (relation, object) pairs one call may ask. */
 export const PAIRS_PER_CALL = 1000;
