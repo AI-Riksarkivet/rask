@@ -57,7 +57,7 @@
 	{#if auth.session}
 		<div class="flex flex-col gap-2">
 			<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-				<Button variant="outline" size="sm" onclick={copyToken}>
+				<Button variant="secondary" size="sm" onclick={copyToken}>
 					<KeyRound aria-hidden="true" /> Copy token
 				</Button>
 				<p class="text-muted-foreground max-w-[78ch] text-sm" data-testid="token-terms">

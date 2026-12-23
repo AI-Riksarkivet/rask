@@ -37,6 +37,14 @@ describe('pathCrumbs', () => {
 		).toEqual(['Catalog', 'Warehouses', 'acme-wh']);
 	});
 
+	it('writes every segment as it is where the address matches no page', () => {
+		expect(pathCrumbs('/projects/acme/nowhere', '/[...missing]').map((c) => c.label)).toEqual([
+			'projects',
+			'acme',
+			'nowhere',
+		]);
+	});
+
 	it('falls back to the raw segment when the escape is malformed', () => {
 		// `decodeURIComponent` throws on a lone `%`.
 		expect(pathCrumbs('/catalog/tables/100%').at(-1)?.label).toBe('100%');

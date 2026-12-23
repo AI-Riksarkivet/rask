@@ -1,26 +1,20 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
 import { tableStats } from '../table-stats';
 
-// Granting and revoking access on a table's Access tab.
+// Giving access to a table and taking it back, on its Access page.
 
 type Body = Record<string, unknown>;
 
 const TABLE = 'db1%24t'; // `db1$t` in a URL
+const TABLE_ACCESS = `/management/v1/table/${TABLE}/access`;
 
 const DESCRIBE = {
 	version: 1,
 	location: 's3://lance-catalog/db1$t',
 	schema: { fields: [{ name: 'id', type: { type: 'int64' }, nullable: false }] },
-};
-
-const ACL = {
-	object: 'table:db1$t',
-	grants: [
-		{ relation: 'can_read_data', users: ['user:alice'] },
-		{ relation: 'can_write_data', users: ['user:alice'] },
-	],
 };
 
 /** Without `describe` the page shows nothing. Its other reads may answer 404. */
@@ -37,6 +31,25 @@ const DETAIL_ROUTES = {
 	},
 };
 
+const BOB = 'user:dex~bob';
+const WRITER = { source: BOB, target: 'table:db1$t', relation: 'writer' };
+
+/** Bob reads the table through a grant on its warehouse. */
+const BOB_READS = { can_get_metadata: [BOB], can_read_data: [BOB] };
+
+/** What the catalog lists for the table: alice, who owns it, and `others` for each action named. */
+const acl = (others: Record<string, string[]>): Body => ({
+	object: 'table:db1$t',
+	grants: [
+		'can_get_metadata',
+		'can_read_data',
+		'can_write_data',
+		'can_drop',
+		'can_maintain',
+		'can_grant_reader',
+	].map((relation) => ({ relation, users: ['user:alice', ...(others[relation] ?? [])] })),
+});
+
 let token: string;
 
 const seed = async (page: Page, routes: Record<string, unknown>): Promise<void> => {
@@ -50,8 +63,16 @@ const calls = async (page: Page): Promise<Body[]> => {
 	return ((await res.json()) as { calls: Body[] }).calls;
 };
 
-const callTo = async (page: Page, path: string): Promise<Body | undefined> =>
-	(await calls(page)).find((c) => c.path === path);
+const bodiesTo = async (page: Page, path: string): Promise<unknown[]> =>
+	(await calls(page)).filter((c) => c.path === path).map((c) => c.body);
+
+const written = (relation: string, granted: boolean): Body => ({
+	object: 'table:db1$t',
+	user: BOB,
+	relation,
+	granted,
+	changed: true,
+});
 
 test.beforeEach(async ({ context, page }, testInfo) => {
 	token = `${TOKEN.admin}:${testInfo.testId}`;
@@ -59,112 +80,160 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await mockMe(page);
 	await seed(page, {
 		...DETAIL_ROUTES,
-		[`POST /management/v1/table/${TABLE}/access/list`]: ACL,
-		[`POST /management/v1/table/${TABLE}/access/grant`]: {
-			object: 'table:db1$t',
-			user: 'user:bob',
-			relation: 'reader',
-			granted: true,
-			changed: true,
+		'GET /management/v1/warehouses/db1': {
+			id: 'db1',
+			project: 'acme',
+			bucket: 'db1',
+			root_uri: 's3://db1',
+			created_at: '2026-07-01T00:00:00Z',
+			status: 'active',
 		},
-		[`POST /management/v1/table/${TABLE}/access/revoke`]: {
-			object: 'table:db1$t',
-			user: 'user:bob',
-			relation: 'writer',
-			granted: false,
-			changed: true,
+		[`POST ${TABLE_ACCESS}/list`]: acl(BOB_READS),
+		[`POST ${TABLE_ACCESS}/graph`]: accessGraph('table:db1$t', [
+			{ source: 'user:alice', target: 'table:db1$t', relation: 'owner' },
+		]),
+		'POST /management/v1/warehouse/db1/access/graph': accessGraph('warehouse:db1', [
+			{ source: BOB, target: 'warehouse:db1', relation: 'reader' },
+		]),
+		'POST /management/v1/warehouse/db1/managed-access/describe': {
+			object: 'warehouse:db1',
+			managed_access: false,
 		},
+		'POST /management/v1/projects/acme/access/graph': accessGraph('project:acme', []),
 	});
 });
 
-test('grant writes a base access level and shows the result', async ({ page }) => {
+test('access is given from a button, and the list then says what the person can do', async ({
+	page,
+}) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
-	const effective = page.getByTestId('grants-effective');
-	await effective.getByRole('button', { name: /^Who can do each action/ }).click();
-	await expect(effective.getByRole('table')).toContainText('can_read_data');
-	// The table's project is unknown here, so there is no list of people and "Grant to" is a plain text field.
-	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
-	await page.getByLabel('Access level to grant').click();
-	await page.getByRole('option', { name: 'reader', exact: true }).click();
-	await page.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(page.getByTestId('grant-result')).toContainText('granted to');
-	expect(await callTo(page, `/management/v1/table/${TABLE}/access/grant`)).toMatchObject({
-		method: 'POST',
-		body: { user: 'bob', relation: 'reader' },
+	const people = peopleOn(page, 'table');
+	await expectPerson(people, 'dex~bob', {
+		can: ['See', 'Read'],
+		through: 'Reader of warehouse db1',
 	});
-	// The table is still there after the grant has made the page read it again.
-	await expect(effective.getByRole('table')).toContainText('can_write_data');
+	await seed(page, {
+		[`POST ${TABLE_ACCESS}/grant`]: written('writer', true),
+		[`POST ${TABLE_ACCESS}/list`]: acl({ ...BOB_READS, can_write_data: [BOB] }),
+		[`POST ${TABLE_ACCESS}/graph`]: accessGraph('table:db1$t', [
+			{ source: 'user:alice', target: 'table:db1$t', relation: 'owner' },
+			WRITER,
+		]),
+	});
+	await giveAccess(page, { who: 'dex~bob', level: 'Writer' });
+	await expect(page.getByTestId('access-outcome')).toHaveText(
+		'dex~bob is now a writer of this table.',
+	);
+	await expectPerson(people, 'dex~bob', {
+		can: ['See', 'Read', 'Write'],
+		through: 'Writer of this table +1',
+	});
+	expect(await bodiesTo(page, `${TABLE_ACCESS}/grant`)).toEqual([
+		{ user: 'dex~bob', relation: 'writer' },
+	]);
 });
 
 test('a person lets another tag a table’s versions without reading its data', async ({ page }) => {
+	await seed(page, { [`POST ${TABLE_ACCESS}/grant`]: written('tagger', true) });
 	await page.goto('/projects/acme/tables/db1%24t?tab=access');
-	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
-	await page.getByLabel('Access level to grant').click();
-	await page.getByRole('option', { name: /may create and move version tags/ }).click();
-	await page.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(page.getByTestId('grant-result')).toContainText('tagger + describer granted to');
+	await page.getByRole('button', { name: 'Give access', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	// Few people need these, so the dialog shows them on request.
+	await expect(dialog.getByRole('radio', { name: /^Tagger/ })).toHaveCount(0);
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(dialog).toHaveCount(0);
+	await giveAccess(page, { who: 'dex~bob', level: 'Tagger', rare: true });
+	await expect(page.getByTestId('access-outcome')).toHaveText(
+		'dex~bob is now a describer and a tagger of this table.',
+	);
 	// `tagger` alone would not let its holder see the table.
-	const granted = (await calls(page))
-		.filter((c) => c.path === `/management/v1/table/${TABLE}/access/grant`)
-		.map((c) => (c.body as Body).relation);
-	expect(granted).toEqual(['describer', 'tagger']);
+	expect(await bodiesTo(page, `${TABLE_ACCESS}/grant`)).toEqual([
+		{ user: 'dex~bob', relation: 'describer' },
+		{ user: 'dex~bob', relation: 'tagger' },
+	]);
 });
 
-test('a revoke asks first and says what the person loses, then hits the revoke endpoint', async ({
+test('access is taken back on the person’s row, which asks first and says what they keep through another grant', async ({
 	page,
 }) => {
-	await page.goto('/projects/acme/tables/db1%24t');
-	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
-	await page.getByLabel('Access level to grant').click();
-	await page.getByRole('option', { name: 'writer', exact: true }).click();
-	await page.getByRole('button', { name: 'Revoke', exact: true }).click();
-	const question = page.getByRole('alertdialog', { name: 'Revoke writer on table db1 › t?' });
+	await seed(page, {
+		[`POST ${TABLE_ACCESS}/list`]: acl({ ...BOB_READS, can_write_data: [BOB] }),
+		[`POST ${TABLE_ACCESS}/graph`]: accessGraph('table:db1$t', [WRITER]),
+		[`POST ${TABLE_ACCESS}/revoke`]: written('writer', false),
+	});
+	await page.goto('/projects/acme/tables/db1%24t?tab=access');
+	const people = peopleOn(page, 'table');
+	await people.locator('tr[data-key="dex~bob"]').click();
+	// Bob's other grant is on the warehouse, so it is not to be taken back here.
+	const takeBack = page.getByTestId('access-why').getByRole('button', { name: /^Take back/ });
+	await expect(takeBack).toHaveText('Take back writer');
+	await takeBack.click();
+	const question = page.getByRole('alertdialog', {
+		name: 'Take back writer on table db1 › t from dex~bob?',
+	});
 	await expect(question).toContainText(
-		'bob loses what this grant gives. What another grant, a role or a level above gives them stays.',
+		'They can no longer write this table. They can still see and read it, as reader of warehouse db1.',
 	);
 	await question.getByRole('button', { name: 'Cancel' }).click();
 	await expect(question).toHaveCount(0);
-	expect(await callTo(page, `/management/v1/table/${TABLE}/access/revoke`)).toBeUndefined();
-	await page.getByRole('button', { name: 'Revoke', exact: true }).click();
-	await question.getByRole('button', { name: 'Revoke' }).click();
-	await expect(page.getByTestId('grant-result')).toContainText('revoked from');
-	expect(await callTo(page, `/management/v1/table/${TABLE}/access/revoke`)).toMatchObject({
-		method: 'POST',
-		body: { user: 'bob', relation: 'writer' },
+	expect(await bodiesTo(page, `${TABLE_ACCESS}/revoke`)).toEqual([]);
+
+	await seed(page, {
+		[`POST ${TABLE_ACCESS}/list`]: acl(BOB_READS),
+		[`POST ${TABLE_ACCESS}/graph`]: accessGraph('table:db1$t', []),
 	});
-	expect(await callTo(page, `/management/v1/table/${TABLE}/access/grant`)).toBeUndefined();
+	await takeBack.click();
+	await question.getByRole('button', { name: 'Take back' }).click();
+	await expect(page.getByTestId('access-outcome')).toHaveText(
+		'dex~bob is no longer a writer of this table.',
+	);
+	await expectPerson(people, 'dex~bob', {
+		can: ['See', 'Read'],
+		through: 'Reader of warehouse db1',
+	});
+	expect(await bodiesTo(page, `${TABLE_ACCESS}/revoke`)).toEqual([
+		{ user: 'dex~bob', relation: 'writer' },
+	]);
 });
 
-const BOB_KEY = 'dex~1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f';
-const BOB = `user:${BOB_KEY}`;
-
-test('a principal is shown by the name the catalog keeps, and its copy control puts its key on the clipboard', async ({
+test('a person is shown by their name, else by their email, and the copy control gives their key', async ({
 	context,
 	page,
 }) => {
+	const [named, mailed] = ['dex~1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f', 'dex~5d0c'];
 	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
 	await seed(page, {
-		[`POST /management/v1/table/${TABLE}/access/list`]: {
-			object: 'table:db1$t',
-			grants: [{ relation: 'can_read_data', users: [BOB, 'user:alice'] }],
-		},
+		[`POST ${TABLE_ACCESS}/list`]: acl({
+			...BOB_READS,
+			can_get_metadata: [BOB, `user:${named}`, `user:${mailed}`],
+		}),
 	});
 	await page.request.post(`${MOCK_CATALOG}/__mock/names`, {
-		data: { bearer: token, names: { [BOB_KEY]: { display_name: 'Bob Berg', email: 'bob@x.se' } } },
+		data: {
+			bearer: token,
+			names: {
+				[named]: { display_name: 'Bob Berg', email: 'bob@x.se' },
+				[mailed]: { display_name: null, email: 'carol@x.se' },
+			},
+		},
 	});
-	await page.goto('/projects/acme/tables/db1%24t');
-	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('button', { name: /^Who can do each action/ }).click();
-	const holders = page.getByRole('row', { name: /can_read_data/ });
-	await expect(holders).toContainText('Bob Berg');
-	await expect(holders).not.toContainText(BOB_KEY);
-	// `alice` is no valid key, so it is shown as it is and the catalog is not asked for a name.
-	await expect(holders).toContainText('alice');
-	await holders.getByRole('button', { name: `Copy ${BOB_KEY}` }).click();
-	await expect(holders.getByRole('button', { name: `Copied ${BOB_KEY}` })).toBeVisible();
-	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(BOB_KEY);
-	const asked = (await calls(page)).filter((c) => c.path === '/management/v1/principals/names');
-	expect(asked.map((c) => c.body)).toEqual([{ keys: [BOB_KEY] }]);
+	await page.goto('/projects/acme/tables/db1%24t?tab=access');
+	const people = peopleOn(page, 'table');
+	// `alice` is no key, so she is shown as she is and the catalog is not asked for her name.
+	await expect(people.locator('tr[data-key]').locator('td:first-child')).toHaveText([
+		'alice',
+		'dex~bob',
+		'Bob Berg',
+		'carol@x.se',
+	]);
+	await people.getByRole('button', { name: 'Why Bob Berg can reach this table' }).click();
+	const why = page.getByTestId('access-why');
+	await expect(why).toContainText(`Signs in as ${named}`);
+	await why.getByRole('button', { name: `Copy ${named}` }).click();
+	await expect(why.getByRole('button', { name: `Copied ${named}` })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(named);
+	// Each key is asked about once: the two here, and Bob's of the grant on the warehouse.
+	const asked = (await bodiesTo(page, '/management/v1/principals/names')) as { keys: string[] }[];
+	expect(asked.flatMap(({ keys }) => keys).sort()).toEqual([named, mailed, 'dex~bob'].sort());
 });

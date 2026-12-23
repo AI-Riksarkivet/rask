@@ -72,11 +72,7 @@
 		description={`A JSON array of objects whose keys match the schema, for example ${EXAMPLE}.`}
 	>
 		{#snippet children(control)}
-			<Textarea
-				{...control}
-				class="min-h-18 resize-y font-mono text-[0.8125rem]"
-				bind:value={insertJson}
-			/>
+			<Textarea {...control} class="min-h-18 resize-y font-mono text-sm" bind:value={insertJson} />
 		{/snippet}
 	</Field.Root>
 	<div class="mt-1.5 flex flex-wrap items-center gap-2.5">
@@ -88,7 +84,7 @@
 				live={insertMsg.ok ? 'polite' : 'assertive'}
 				variant={insertMsg.ok ? 'success' : 'destructive'}
 				size="sm"
-				class="w-auto text-[0.8125rem]"
+				class="w-auto text-sm"
 			>
 				<Alert.Title>{insertMsg.text}</Alert.Title>
 			</Alert.Root>

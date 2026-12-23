@@ -92,7 +92,7 @@
 {:else if dropped}
 	<Alert.Root variant="warning" role="region" aria-labelledby="recover-heading" class="my-6">
 		<Alert.Title>
-			<h2 id="recover-heading" class="m-0 text-[0.9375rem]">
+			<h2 id="recover-heading" class="m-0 text-base">
 				{dropped.expired
 					? 'This table was dropped, and can no longer be recovered'
 					: 'This table was dropped — and is still recoverable'}
@@ -119,7 +119,7 @@
 					live="assertive"
 					variant="destructive"
 					size="sm"
-					class="text-[0.8125rem]"
+					class="text-sm"
 					data-testid="undrop-problem"
 				>
 					<Alert.Title>{recoverError}</Alert.Title>

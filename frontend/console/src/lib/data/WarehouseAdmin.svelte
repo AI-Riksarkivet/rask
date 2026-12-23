@@ -21,6 +21,7 @@
 	import { Badge } from '@ui-kit/core/badge';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { capitalised } from '#lib/capitalised.ts';
 	import type { Warehouse } from './catalog';
 	import {
 		fetchWarehouseCounts,
@@ -137,20 +138,19 @@
 		{
 			id: 'id',
 			accessorKey: 'id',
-			header: sortableHeader('id'),
+			header: sortableHeader('Warehouse'),
 			cell: ({ row }) => renderSnippet(idCell, row.original),
 		},
 		{
 			id: 'bucket',
 			accessorFn: (w) => w.bucket,
-			header: sortableHeader('bucket'),
+			header: sortableHeader('Bucket'),
 			cell: ({ row }) => renderSnippet(bucketCell, row.original),
-			meta: { cellClass: 'font-mono' },
 		},
 		{
 			id: 'status',
 			accessorFn: (w) => w.status,
-			header: sortableHeader('status'),
+			header: sortableHeader('Status'),
 			cell: ({ row }) => renderSnippet(statusCell, row.original),
 			meta: { headerClass: 'w-28' },
 		},
@@ -192,9 +192,8 @@
 
 {#snippet idCell(w: Row)}
 	<span class="inline-flex items-center gap-1.5">
-		<Link
-			class="text-foreground font-mono no-underline hover:underline"
-			href={warehouseHref(project, w.id)}>{w.id}</Link
+		<Link class="text-foreground underline underline-offset-2" href={warehouseHref(project, w.id)}
+			>{w.id}</Link
 		>
 		{#if declaredInGit(w)}
 			<DeclaredInGit id={`git-${w.id}`} />
@@ -205,7 +204,7 @@
 	{w.bucket}
 {/snippet}
 {#snippet statusCell(w: Row)}
-	<Badge variant={w.status === 'active' ? 'success' : 'warning'}>{w.status}</Badge>
+	<Badge variant={w.status === 'active' ? 'success' : 'warning'}>{capitalised(w.status)}</Badge>
 {/snippet}
 {#snippet actionsCell(w: Row)}
 	{@const git = declaredInGit(w)}
@@ -218,7 +217,7 @@
 			aria-describedby={git ? `git-${w.id}` : undefined}
 			onclick={() => toggleActive(w)}
 		>
-			{w.status === 'active' ? 'deactivate' : 'activate'}
+			{w.status === 'active' ? 'Deactivate' : 'Activate'}
 		</Button>
 	{/if}
 	{#if mayDelete}
@@ -232,7 +231,7 @@
 			aria-label={`Delete warehouse ${w.id}`}
 			onclick={() => openDelete(w)}
 		>
-			delete
+			Delete
 		</Button>
 	{/if}
 {/snippet}
@@ -314,35 +313,35 @@
 >
 	{#if drawerRow}
 		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-1.5 text-sm">
-			<dt class="text-muted-foreground">warehouse id</dt>
-			<dd class="m-0 font-mono break-all">{drawerRow.id}</dd>
-			<dt class="text-muted-foreground">project</dt>
+			<dt class="text-muted-foreground">Warehouse id</dt>
+			<dd class="m-0 break-all">{drawerRow.id}</dd>
+			<dt class="text-muted-foreground">Project</dt>
 			<dd class="m-0">
 				<a
-					class="text-foreground font-mono"
+					class="text-foreground underline underline-offset-2"
 					href={resolve('/projects/[project]', { project: encodeURIComponent(drawerRow.project) })}
 					>{drawerRow.project}</a
 				>
 			</dd>
-			<dt class="text-muted-foreground">bucket</dt>
-			<dd class="m-0 font-mono break-all">{drawerRow.bucket}</dd>
-			<dt class="text-muted-foreground">root uri</dt>
+			<dt class="text-muted-foreground">Bucket</dt>
+			<dd class="m-0 break-all">{drawerRow.bucket}</dd>
+			<dt class="text-muted-foreground">Address</dt>
 			<dd class="m-0 font-mono break-all">{drawerRow.root_uri}</dd>
-			<dt class="text-muted-foreground">status</dt>
+			<dt class="text-muted-foreground">Status</dt>
 			<dd class="m-0">
 				<Badge variant={drawerRow.status === 'active' ? 'success' : 'warning'}
-					>{drawerRow.status}</Badge
+					>{capitalised(drawerRow.status)}</Badge
 				>
 			</dd>
-			<dt class="text-muted-foreground">created</dt>
-			<dd class="m-0 font-mono">{formatZoned(drawerRow.created_at)}</dd>
+			<dt class="text-muted-foreground">Created</dt>
+			<dd class="m-0 tabular-nums">{formatZoned(drawerRow.created_at)}</dd>
 			{#if declaredInGit(drawerRow)}
-				<dt class="text-muted-foreground">managed by</dt>
+				<dt class="text-muted-foreground">Managed by</dt>
 				<dd class="m-0"><DeclaredInGit /></dd>
 			{/if}
 		</dl>
 		<div class="flex gap-2">
-			<Button variant="outline" size="sm" href={warehouseHref(project, drawerRow.id)}
+			<Button variant="secondary" size="sm" href={warehouseHref(project, drawerRow.id)}
 				>Open detail</Button
 			>
 		</div>

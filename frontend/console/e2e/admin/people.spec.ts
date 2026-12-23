@@ -132,7 +132,7 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 
 	const rows = page.getByTestId('member-row');
 	const gina = rows.filter({ hasText: 'Gina Ek' });
-	await expect(gina).toContainText('member');
+	await expect(gina).toContainText('Member');
 	await expect(
 		gina.getByRole('cell', { name: '2026-12-03', exact: true }).locator('time'),
 	).toHaveAttribute('title', '2026-12-03 10:15:00 UTC');
@@ -237,7 +237,7 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 		'2026-12-04 10:15:00 UTC',
 	);
 	await expect(stewards.getByTestId('role-owner')).toContainText('since 2026-12-05');
-	await pasteSubject(page, stewards, 'Principal to add to role stewards', OLLE);
+	await pasteSubject(page, stewards, 'Principal to add to role stewards', OLLE, 'Olle Ås');
 	await stewards.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(stewards).toContainText('Added to role stewards.');
 	await stewards.getByRole('button', { name: `Remove ${GINA} from role stewards` }).click();

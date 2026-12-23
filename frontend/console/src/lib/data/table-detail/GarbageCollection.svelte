@@ -9,6 +9,7 @@
 	import { Input } from '@ui-kit/core/input';
 	import { formatBytes } from '@ui-kit/core/utils';
 	import { DELIMITER } from '#lib/api/identifiers.ts';
+	import { plural } from '#lib/plural.ts';
 	import { type GcPreview } from '../catalog';
 	import { previewMaintenance, runMaintenance } from '../remote/catalog.api';
 
@@ -67,7 +68,7 @@
 				bounds: { retention_days: gcDays, retain_versions: gcKeep },
 			});
 			if (res.ok) {
-				gcResult = `Reclaimed ${res.data.old_versions_removed} version(s) · ${formatBytes(res.data.bytes_removed)}.`;
+				gcResult = `Reclaimed ${plural(res.data.old_versions_removed, 'version')} · ${formatBytes(res.data.bytes_removed)}.`;
 				gcPreview = null;
 				// Closed only here: a refusal is shown in the dialog.
 				gcConfirm = false;
@@ -80,25 +81,25 @@
 </script>
 
 <div class="border-border/45 mt-3.5 border-t pt-3" role="group" aria-labelledby="gc-heading">
-	<h3 id="gc-heading" class="mb-2 text-[0.8125rem]">Garbage collection</h3>
+	<h3 id="gc-heading" class="mb-2 text-sm">Garbage collection</h3>
 	<div class="flex items-end gap-2">
-		<Field.Root label="older than (days)">
+		<Field.Root label="Older than (days)">
 			{#snippet children(control)}
 				<Input
 					{...control}
-					class="h-7 w-28 font-mono text-[0.8125rem]"
+					class="w-32"
 					type="number"
 					min="1"
 					bind:value={() => gcDays, (v) => setBound(() => (gcDays = v))}
-					placeholder="any age"
+					placeholder="Any age"
 				/>
 			{/snippet}
 		</Field.Root>
-		<Field.Root label="keep last">
+		<Field.Root label="Keep last">
 			{#snippet children(control)}
 				<Input
 					{...control}
-					class="h-7 w-28 font-mono text-[0.8125rem]"
+					class="w-32"
 					type="number"
 					min="1"
 					bind:value={() => gcKeep, (v) => setBound(() => (gcKeep = v))}
@@ -106,16 +107,13 @@
 				/>
 			{/snippet}
 		</Field.Root>
-		<Button variant="ghost" size="sm" disabled={gcBusy || !gcHasBound} onclick={runGcPreview}>
+		<Button variant="secondary" disabled={gcBusy || !gcHasBound} onclick={runGcPreview}>
 			Preview
 		</Button>
 	</div>
 	{#if gcPreview}
 		<p class="text-muted-foreground mt-2 text-sm">
-			{gcPreview.eligible_versions.length} version{gcPreview.eligible_versions.length === 1
-				? ''
-				: 's'}
-			reclaimable
+			{plural(gcPreview.eligible_versions.length, 'version')} reclaimable
 			{#if gcPreview.eligible_versions.length}(v{gcPreview.eligible_versions.join(', v')}){/if}
 			· {gcPreview.total_versions} total, current v{gcPreview.current_version}.
 			{#if Object.keys(gcPreview.protected_tags).length}
@@ -153,12 +151,12 @@
 		{/if}
 	{/if}
 	{#if gcResult}
-		<Alert.Root variant="success" size="sm" class="mt-2 text-[0.8125rem]">
+		<Alert.Root variant="success" size="sm" class="mt-2 text-sm">
 			<Alert.Title>{gcResult}</Alert.Title>
 		</Alert.Root>
 	{/if}
 	{#if gcError && !gcConfirm}
-		<Alert.Root live="assertive" variant="destructive" size="sm" class="mt-2 text-[0.8125rem]">
+		<Alert.Root live="assertive" variant="destructive" size="sm" class="mt-2 text-sm">
 			<Alert.Title>{gcError}</Alert.Title>
 		</Alert.Root>
 	{/if}

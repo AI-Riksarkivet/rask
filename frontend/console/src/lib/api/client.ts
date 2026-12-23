@@ -7,10 +7,10 @@
 import * as v from 'valibot';
 
 /** A read's timeout: a hung backend must not stack poll ticks. */
-export const FETCH_TIMEOUT_MS = 8000;
+const FETCH_TIMEOUT_MS = 8000;
 
 /** An Arrow write's timeout. It is long because a write given up on may land anyway. */
-export const WRITE_TIMEOUT_MS = 120_000;
+const WRITE_TIMEOUT_MS = 120_000;
 
 // `AbortSignal.timeout` is missing before Safari 16 and Chrome 103. Calling it there would throw inside a
 // fetcher's catch, and the app would look offline for good.
@@ -24,6 +24,10 @@ export function timeoutSignal(ms: number = FETCH_TIMEOUT_MS): AbortSignal {
 /** A request's outcome. A failure's `status` is 0 when no answer came, 502 when a 200's body is not JSON or
  *  does not fit its schema, and otherwise what the door answered. */
 export type ApiResult<T> = { ok: true; data: T } | ApiFailure;
+
+/** Whether a write may have changed something: the door did it, or never answered. */
+export const mayHaveLanded = (result: ApiResult<unknown>): boolean =>
+	result.ok || result.status === 0;
 
 /** A request that did not succeed, with what the door's RFC 9457 problem said. A page shows `detail` and
  *  branches on `code`, `type` and `members`, never on the sentence. */
@@ -124,7 +128,7 @@ export function setBearerProvider(provider: () => string | undefined): void {
 }
 
 /** The current access token, or `undefined` when signed out or on an auth-off stack. */
-export function currentBearer(): string | undefined {
+function currentBearer(): string | undefined {
 	return bearerProvider();
 }
 
@@ -359,10 +363,4 @@ export async function requestBytes(
 	} catch (err) {
 		return unanswered(err, `no answer came (${String(err)})`);
 	}
-}
-
-/** A JSON read that answers null on any failure, for a panel that shows an outage as empty. */
-export async function getJSON<T>(apiBase: string, path: string): Promise<T | null> {
-	const result = await requestJSON<T>(apiBase, path);
-	return result.ok ? result.data : null;
 }

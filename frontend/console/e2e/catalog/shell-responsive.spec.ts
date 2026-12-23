@@ -255,36 +255,22 @@ test(`the menu stands in full at 1440px, as icons beside the tree below that, an
 	await expect(current).toBeInViewport();
 });
 
-/** Opens the sidebar's sheet at phone width, with the keyboard. */
-async function openSheet(page: Page) {
-	await page.setViewportSize({ width: 390, height: 844 });
+test('Escape, its close button and picking a page each close the sheet', async ({ page }) => {
+	await page.setViewportSize({ width: COLLAPSE_AT - 124, height: 900 });
 	await openShell(page);
 	const toggle = page.getByRole('button', { name: 'Toggle Sidebar' });
-	await toggle.focus();
-	await page.keyboard.press('Enter');
 	const sheet = page.locator('[data-sidebar="sidebar"][data-mobile="true"]');
-	await expect(sheet).toBeVisible();
-	return sheet;
-}
 
-test('at phone width Escape on one of the sheet’s rows closes it', async ({ page }) => {
 	// A row with a tooltip would take the Escape key, so the sheet's rows must have none.
-	const sheet = await openSheet(page);
-	await sheet.getByRole('link', { name: 'Access' }).focus();
-	await page.keyboard.press('Escape');
+	await toggle.press('Enter');
+	await sheet.getByRole('link', { name: 'Access' }).press('Escape');
 	await expect(sheet).toHaveCount(0);
-});
 
-test('at phone width the sheet has a close button that closes it', async ({ page }) => {
-	const sheet = await openSheet(page);
-	const close = sheet.getByRole('button', { name: 'Close' });
-	await expect(close).toBeVisible();
-	await close.click();
+	await toggle.press('Enter');
+	await sheet.getByRole('button', { name: 'Close' }).click();
 	await expect(sheet).toHaveCount(0);
-});
 
-test('at phone width picking a page in the sheet goes there and closes it', async ({ page }) => {
-	const sheet = await openSheet(page);
+	await toggle.press('Enter');
 	await sheet.getByRole('link', { name: 'Activity' }).click();
 	await expect(page).toHaveURL(/\/projects\/acme\/activity$/);
 	await expect(sheet).toHaveCount(0);

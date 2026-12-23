@@ -74,7 +74,9 @@
 					<ul class="m-0 flex flex-wrap gap-2 p-0">
 						{#each projects as p (p.project)}
 							<li class="list-none">
-								<Link href={projectHref(p.project)} class="font-mono underline">{p.project}</Link>
+								<Link href={projectHref(p.project)} class="underline underline-offset-2"
+									>{p.project}</Link
+								>
 							</li>
 						{/each}
 					</ul>
@@ -87,9 +89,15 @@
 			<h2 id="projects-heading" class="mb-2 text-base">Your projects</h2>
 			<ul class="m-0 flex list-none flex-wrap gap-x-5 gap-y-1 p-0 text-sm">
 				{#each projects as p (p.project)}
-					<li><Link href={projectHref(p.project)} class="font-mono">{p.project}</Link></li>
+					<li>
+						<Link href={projectHref(p.project)} class="underline underline-offset-2"
+							>{p.project}</Link
+						>
+					</li>
 				{/each}
-				<li><Link href={resolve('/projects')}>All projects</Link></li>
+				<li>
+					<Link href={resolve('/projects')} class="underline underline-offset-2">All projects</Link>
+				</li>
 			</ul>
 		</nav>
 	{:else if !(me !== null && me.can_create_project && noProject)}

@@ -129,8 +129,9 @@
 			if (res.ok) {
 				const back =
 					scope === null ? warehouseHref(null, warehouseOf(table)) : projectHref(scope, 'tables');
+				// Back must not open the page of a table that is gone.
 				// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
-				await goto(back);
+				await goto(back, { replace: true });
 			} else {
 				dangerFail(action, res.status, res.detail);
 			}
@@ -153,7 +154,7 @@
 			if (res.ok) {
 				renameTableTo = '';
 				// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
-				await goto(tableHref(scope, newId));
+				await goto(tableHref(scope, newId), { replace: true });
 			} else if (res.status === 409) {
 				dangerError = `A table named ${newId} already exists.`;
 			} else {
@@ -182,7 +183,7 @@
 				description="The table moves within its namespace, and this page follows it to its new name."
 			>
 				{#snippet children(control)}
-					<Input {...control} class="font-mono" autocomplete="off" bind:value={renameTableTo} />
+					<Input {...control} autocomplete="off" bind:value={renameTableTo} />
 				{/snippet}
 			</Field.Root>
 			<Button
@@ -204,7 +205,7 @@
 					/>
 				{/snippet}
 			</Field.Root>
-			<p class="text-muted-foreground text-[0.8125rem]">
+			<p class="text-muted-foreground text-sm">
 				{#if protection === undefined}
 					Reading whether the table is protected…
 				{:else if !protection.ok}
@@ -249,14 +250,14 @@
 					</Button>
 				{/if}
 			</div>
-			<p class="text-muted-foreground text-[0.8125rem]">
+			<p class="text-muted-foreground text-sm">
 				Deregister detaches the table from the catalog and leaves its data where it is; drop deletes
 				it, and its warehouse decides for how long it can be brought back.
 			</p>
 		</div>
 	{/if}
 	{#if !anyAllowed && [renameGate, deregisterGate, dropGate, protectGate].every((g) => g.state === 'refused')}
-		<p class="text-muted-foreground text-[0.8125rem]" data-testid="danger-none">
+		<p class="text-muted-foreground text-sm" data-testid="danger-none">
 			You may not rename, protect, deregister or drop this table: that is its modifier’s.
 		</p>
 	{/if}

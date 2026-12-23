@@ -62,11 +62,11 @@
 </script>
 
 <section
-	class="border-border mt-2 mb-6 border px-4.5 py-4 text-sm"
+	class="mt-2 mb-6 rounded-lg border px-4.5 py-4 text-sm"
 	aria-labelledby="declared-heading"
 	data-testid="declared-table"
 >
-	<h2 id="declared-heading" class="mb-1.5 text-sm">Declared, waiting for its first write</h2>
+	<h2 id="declared-heading" class="mb-1.5 text-base">Declared, waiting for its first write</h2>
 	<p class="text-muted-foreground mb-3 max-w-[78ch]">
 		This table's name is reserved and it holds no data yet: no version, no schema, no rows. Its
 		first write fixes its schema. Whoever may add tables to its namespace makes it, here or through
@@ -86,11 +86,7 @@
 				error={problem}
 			>
 				{#snippet children(control)}
-					<Textarea
-						{...control}
-						class="min-h-[90px] font-mono text-[0.8125rem]"
-						bind:value={rowsJson}
-					/>
+					<Textarea {...control} class="min-h-[90px] font-mono text-sm" bind:value={rowsJson} />
 				{/snippet}
 			</Field.Root>
 			<div class="flex items-center gap-2.5">

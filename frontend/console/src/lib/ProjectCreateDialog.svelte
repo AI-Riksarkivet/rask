@@ -34,7 +34,6 @@
 	const admin = $derived(adminEdit ?? defaultAdmin);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
-	const FIELD = 'font-mono';
 	const createHint = $derived(
 		missingFieldsHint('Creating a project', [
 			['a project name', name],
@@ -135,18 +134,18 @@
 		>
 			<Field.Root label="Project name">
 				{#snippet children(control)}
-					<Input {...control} class={FIELD} bind:value={name} placeholder="acme" />
+					<Input {...control} bind:value={name} placeholder="acme" />
 				{/snippet}
 			</Field.Root>
 			<Field.Group>
 				<Field.Root label="Warehouse id" description="The project's first warehouse.">
 					{#snippet children(control)}
-						<Input {...control} class={FIELD} bind:value={whId} placeholder="acme-wh" />
+						<Input {...control} bind:value={whId} placeholder="acme-wh" />
 					{/snippet}
 				</Field.Root>
 				<Field.Root label="Warehouse bucket" description="Defaults to the id.">
 					{#snippet children(control)}
-						<Input {...control} class={FIELD} bind:value={whBucket} />
+						<Input {...control} bind:value={whBucket} />
 					{/snippet}
 				</Field.Root>
 			</Field.Group>
@@ -157,14 +156,13 @@
 				{#snippet children(control)}
 					<Input
 						{...control}
-						class={FIELD}
 						bind:value={() => admin, (next) => (adminEdit = next ?? '')}
 						placeholder="user:alice"
 					/>
 				{/snippet}
 			</Field.Root>
 			{#if error}
-				<Alert.Root live="assertive" variant="destructive" size="sm" class="text-[0.8125rem]"
+				<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm"
 					><Alert.Title>{error}</Alert.Title></Alert.Root
 				>
 			{/if}

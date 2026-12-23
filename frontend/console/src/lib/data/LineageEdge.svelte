@@ -35,7 +35,7 @@
 		href={data?.runHref ?? undefined}
 		data-slot="lineage-step"
 		class={[
-			'bg-card text-muted-foreground block max-w-[160px] rounded border px-1.5 py-0.5 text-[0.6875rem] leading-tight no-underline',
+			'bg-card text-muted-foreground block max-w-[160px] rounded-sm border px-1.5 py-0.5 text-xs leading-tight no-underline',
 			data?.runHref &&
 				'hover:border-primary hover:bg-primary/5 focus-visible:ring-ring transition-colors focus-visible:ring-2 focus-visible:outline-none',
 		]}

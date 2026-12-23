@@ -125,7 +125,7 @@
 		return `Not deleted: the files of ${plural(names.length, 'destroyed table')} are still in the bucket, waiting for maintenance to delete them.`;
 	}
 
-	const OPTION = 'border-border flex flex-col gap-1.5 rounded-sm border px-2.5 py-2';
+	const OPTION = 'flex flex-col gap-1.5 rounded-lg border px-3 py-2.5';
 	const CHECK = 'text-foreground flex items-center gap-2';
 </script>
 

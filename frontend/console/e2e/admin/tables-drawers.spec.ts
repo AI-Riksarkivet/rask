@@ -47,12 +47,12 @@ test('a table row opens the record drawer with its labels, namespace and the two
 	await page.goto('/projects/acme/tables');
 	// The cell with the labels holds no link.
 	await (
-		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
+		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'Labels')
 	).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer).toContainText('bronze › events');
 	await expect(drawer).toContainText('This table’s entry in the catalog.');
-	await expect(drawer).toContainText('labels');
+	await expect(drawer).toContainText('Labels');
 	await expect(drawer.getByRole('link', { name: 'Open detail' })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/bronze%24events',
@@ -89,7 +89,7 @@ test('a namespace row opens the record drawer with the member count', async ({ p
 	await page.locator('tbody tr', { hasText: 'gold' }).getByText('1', { exact: true }).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer).toContainText('gold');
-	await expect(drawer).toContainText('tables');
+	await expect(drawer).toContainText('Tables');
 	await expect(drawer.getByRole('link', { name: 'Open detail' })).toHaveAttribute(
 		'href',
 		'/projects/acme/namespaces/acme%24gold',

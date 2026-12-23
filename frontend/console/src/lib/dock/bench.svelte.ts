@@ -5,7 +5,7 @@
 import { RECENT_WINDOW, type Commit } from '#lib/api/commit-feed.ts';
 import { readRecentCommits } from '#lib/data/remote/commits.api.ts';
 
-export class EventFeed {
+class EventFeed {
 	/** Newest first. A failed read keeps the last ones. */
 	commits = $state.raw<Commit[]>([]);
 	/** True once the first read has answered or failed. */

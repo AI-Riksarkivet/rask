@@ -4,7 +4,6 @@ import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
 
 export type AccessList = components['schemas']['AccessListResponse'];
-export type AccessCheck = components['schemas']['AccessCheckResponse'];
 export type AccessGrant = components['schemas']['AccessGrantResponse'];
 export type AccessGraph = components['schemas']['AccessGraphResponse'];
 export type MyPermissions = components['schemas']['MyPermissionsResponse'];
@@ -34,15 +33,6 @@ export const AccessListSchema = mirrors<components['schemas']['AccessListRespons
 				truncated: v.optional(v.boolean(), false),
 			}),
 		),
-	}),
-);
-/** One check's verdict. `user` is the subject as the store holds it (`user:<id>`). */
-export const AccessCheckSchema = mirrors<components['schemas']['AccessCheckResponse']>()(
-	v.object({
-		allowed: v.boolean(),
-		object: v.string(),
-		relation: v.string(),
-		user: v.string(),
 	}),
 );
 /** The caller's own verdict for every `can_*` the model defines on the object. */

@@ -17,8 +17,10 @@ describe('connectSnippets', () => {
 		});
 		expect(pylance)
 			.toBe(`# Reads the table acme › bronze › orders through the lakehouse's catalog, a Lance REST namespace.
-# RASK_TOKEN is a bearer from http://localhost:8080/dex for the audience rask-lakehouse (scope "audience:server:client_id:rask-lakehouse").
-# The catalog vends a short-lived storage credential for the table on each open: no storage key is written here.
+# RASK_TOKEN is a bearer from http://localhost:8080/dex for the audience rask-lakehouse
+# (scope "audience:server:client_id:rask-lakehouse").
+# The catalog vends a short-lived storage credential for the table on each open:
+# no storage key is written here.
 import os
 
 import lance

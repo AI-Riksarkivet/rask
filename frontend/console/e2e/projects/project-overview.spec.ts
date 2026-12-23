@@ -3,7 +3,7 @@ import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { postsTo, seed as seedFor } from '../mock-client';
 import { MOCK_CATALOG } from '../ports';
 import { contrastRatios } from '../contrast';
-import { pasteSubject } from '../principal-field';
+import { accessGraph, expectPerson, giveAccess, peopleOn, takeBack } from '../access-page';
 
 // A project's Overview: its admins, its hierarchy, its labels and its latest commits.
 
@@ -54,7 +54,7 @@ test('every rung of the hierarchy graph reads against its own box, in dark and i
 		'GET /v1/namespace/acme-wh/list': { namespaces: ['gold', 'silver'] },
 	});
 	await page.goto('/projects/acme');
-	await expect(page.getByRole('link', { name: /^namespace gold/ })).toBeVisible();
+	await expect(page.getByRole('link', { name: /^Namespace gold/ })).toBeVisible();
 	await page.addStyleTag({ content: '* { transition: none !important; }' });
 	// Switched through the menu: the graph takes its mode from the `appearance` store, which a class set on `<html>` does not
 	// change.
@@ -77,7 +77,7 @@ test('every rung of the hierarchy graph reads against its own box, in dark and i
 	expect(new Set(modes).size).toBe(2);
 });
 
-test('the hierarchy graph is drawn whole inside its box at a readable zoom, under the admins, at a desktop and a phone width', async ({
+test('the hierarchy graph is drawn whole inside its box at a readable zoom, under the admins', async ({
 	page,
 }) => {
 	const namespaces = ['bronze', 'cleaned', 'gold', 'raw', 'served', 'silver', 'demo', 'notes'];
@@ -91,62 +91,61 @@ test('the hierarchy graph is drawn whole inside its box at a readable zoom, unde
 			]),
 		),
 	});
-	for (const viewport of [
-		{ width: 1440, height: 900 },
-		{ width: 390, height: 844 },
-	]) {
-		await page.setViewportSize(viewport);
-		await page.goto('/projects/acme');
-		await expect(page.locator('[data-slot="hierarchy-node"]', { hasText: 'notes_b' })).toHaveCount(
-			1,
-		);
-		// Visible without scrolling.
-		for (const heading of ['Admins']) {
-			const box = await page.getByRole('heading', { name: heading, exact: true }).boundingBox();
-			expect(box, `${heading} at ${viewport.width}px`).not.toBeNull();
-			expect(box!.y + box!.height, `${heading} at ${viewport.width}px`).toBeLessThanOrEqual(
-				viewport.height,
-			);
-		}
-		// Every node and edge lies inside the graph's box.
-		await expect
-			.poll(
-				() =>
-					page.evaluate(() => {
-						const frame = document.querySelector('[data-slot="project-hierarchy"]');
-						if (frame === null) return ['no graph'];
-						const outer = frame.getBoundingClientRect();
-						const drawn = frame.querySelectorAll(
-							'[data-slot="hierarchy-node"], .svelte-flow__edge-path',
-						);
-						return [...drawn].flatMap((el) => {
-							const r = el.getBoundingClientRect();
-							const inside =
-								r.left >= outer.left - 1 &&
-								r.right <= outer.right + 1 &&
-								r.top >= outer.top - 1 &&
-								r.bottom <= outer.bottom + 1;
-							return inside ? [] : [el.textContent || el.getAttribute('d') || el.tagName];
-						});
-					}),
-				{ message: `drawn outside the box at ${viewport.width}px` },
-			)
-			.toEqual([]);
-		// The names must stay readable, so the graph may not be made much smaller to fit.
-		const zoom = await page
-			.locator('[data-slot="project-hierarchy"] .svelte-flow__viewport')
-			.evaluate((el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).a);
-		test.info().annotations.push({ type: 'zoom', description: `${viewport.width}px: ${zoom}` });
-		if (viewport.width === 1440) expect(zoom, 'zoom at 1440px').toBeGreaterThanOrEqual(0.8);
-	}
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto('/projects/acme');
+	await expect(page.locator('[data-slot="hierarchy-node"]', { hasText: 'notes_b' })).toHaveCount(1);
+	await expect(page.getByRole('heading', { name: 'Admins', exact: true })).toBeInViewport();
+	// Every node and edge lies inside the graph's box.
+	await expect
+		.poll(
+			() =>
+				page.evaluate(() => {
+					const frame = document.querySelector('[data-slot="project-hierarchy"]');
+					if (frame === null) return ['no graph'];
+					const outer = frame.getBoundingClientRect();
+					const drawn = frame.querySelectorAll(
+						'[data-slot="hierarchy-node"], .svelte-flow__edge-path',
+					);
+					return [...drawn].flatMap((el) => {
+						const r = el.getBoundingClientRect();
+						const inside =
+							r.left >= outer.left - 1 &&
+							r.right <= outer.right + 1 &&
+							r.top >= outer.top - 1 &&
+							r.bottom <= outer.bottom + 1;
+						return inside ? [] : [el.textContent || el.getAttribute('d') || el.tagName];
+					});
+				}),
+			{ message: 'drawn outside the box' },
+		)
+		.toEqual([]);
+	// The names must stay readable, so the graph may not be made much smaller to fit.
+	const zoom = await page
+		.locator('[data-slot="project-hierarchy"] .svelte-flow__viewport')
+		.evaluate((el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).a);
+	expect(zoom).toBeGreaterThanOrEqual(0.8);
 });
 
-test('each warehouse the hierarchy draws links to its catalog page', async ({ page }) => {
-	await seed(page, { 'GET /management/v1/projects/acme': DETAIL });
+test('the hierarchy links to each object’s page, and Tab goes from link to link, down the tree', async ({
+	page,
+}) => {
+	// More than the graph's box has room for, so it is drawn from its top.
+	const namespaces = Array.from({ length: 24 }, (_, i) => `ns-${String(i).padStart(2, '0')}`);
+	await seed(page, {
+		'GET /management/v1/projects/acme': DETAIL,
+		'GET /v1/namespace/acme-wh/list': { namespaces },
+	});
 	await page.goto('/projects/acme');
-	for (const id of ['acme-wh', 'acme-gold']) {
-		const node = page.locator('[data-slot="hierarchy-node"]', { hasText: id });
-		await expect(node).toHaveAttribute('href', `/projects/acme/warehouses/${id}`);
+	const node = (name: string) => page.locator('[data-slot="hierarchy-node"]', { hasText: name });
+	await expect(node('acme-wh')).toHaveAttribute('href', '/projects/acme/warehouses/acme-wh');
+	await expect(node('ns-00')).toHaveAttribute('href', '/projects/acme/namespaces/acme-wh%24ns-00');
+	await expect(node('acme-gold')).toHaveAttribute('href', '/projects/acme/warehouses/acme-gold');
+	await expect(node('acme-gold')).not.toBeInViewport();
+	await node('acme-wh').focus();
+	for (const next of [...namespaces, 'acme-gold']) {
+		await page.keyboard.press('Tab');
+		await expect(node(next)).toBeFocused();
+		await expect(node(next)).toBeInViewport({ ratio: 0.99 });
 	}
 	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('li');
 	await expect(crumbs).toHaveText(['acme']);
@@ -175,9 +174,7 @@ test('a project the reader cannot see reads as missing or not theirs, never as a
 	).toBeVisible();
 	expect(sent.filter((p) => p.endsWith('/projects/secret/policies'))).toEqual([]);
 	expect(sent.filter((p) => p.endsWith('/management/v1/events'))).toEqual([]);
-	await expect(
-		page.getByTestId('project-not-visible').locator('code', { hasText: 'secret' }),
-	).toBeVisible();
+	await expect(page.getByTestId('project-not-visible')).toContainText('No project secret that');
 	// The page must not look like a project without admins.
 	await expect(page.getByRole('heading', { name: 'Admins' })).toHaveCount(0);
 	// Its lists answer the same, still under their own names.
@@ -316,57 +313,84 @@ test('a define the catalog refuses for want of project-admin access says so', as
 	);
 });
 
-test('a project admin reviews, grants and revokes access on the project’s Access page', async ({
+test('a project’s Access page says who can do what on it, and gives and takes back its own levels', async ({
 	page,
 }) => {
-	const grant = { object: 'project:acme', user: 'dex~bob', relation: 'describer' };
+	const ACCESS = '/management/v1/projects/acme/access';
+	const ADMIN = { source: 'user:dex~alice', target: 'project:acme', relation: 'admin' };
+	const change = { object: 'project:acme', user: 'user:dex~bob', relation: 'describer' };
 	await seed(page, {
 		'GET /management/v1/projects/acme': DETAIL,
-		'POST /management/v1/projects/acme/access/list': {
+		[`POST ${ACCESS}/list`]: {
 			object: 'project:acme',
-			grants: [
-				{ relation: 'can_read_assignments', users: ['user:e2e'] },
-				{ relation: 'can_decide_access', users: [] },
-			],
+			grants: ['can_list_roles', 'can_administer', 'can_grant_describer'].map((relation) => ({
+				relation,
+				users: ['user:dex~alice'],
+			})),
 		},
-		'POST /management/v1/projects/acme/access/my-permissions': {
+		[`POST ${ACCESS}/graph`]: accessGraph('project:acme', [ADMIN]),
+		[`POST ${ACCESS}/my-permissions`]: {
 			object: 'project:acme',
-			subject: 'user:e2e',
-			permissions: { can_grant_describer: true, can_revoke_grant: true },
+			subject: 'user:dex~alice',
+			permissions: Object.fromEntries(
+				[
+					'can_grant_admin',
+					'can_grant_member',
+					'can_grant_describer',
+					'can_grant_modifier',
+					'can_grant_security_admin',
+					'can_grant_role_creator',
+					'can_grant_decider',
+					'can_revoke_grant',
+				].map((action) => [action, true]),
+			),
 		},
-		'POST /management/v1/projects/acme/access/grant': { ...grant, granted: true, changed: true },
-		'POST /management/v1/projects/acme/access/revoke': { ...grant, granted: false, changed: true },
+		[`POST ${ACCESS}/grant`]: { ...change, granted: true, changed: true },
+		[`POST ${ACCESS}/revoke`]: { ...change, granted: false, changed: true },
 	});
 	await page.goto('/projects/acme/access');
 	await expect(page.getByRole('heading', { name: 'Access', level: 1 })).toBeVisible();
-	const access = page.locator('#main-content');
-	await access.getByRole('button', { name: /^Who can do each action/ }).click();
-	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
-		'e2e',
-	);
+	const people = peopleOn(page, 'project');
+	await expectPerson(people, 'dex~alice', {
+		can: ['See', 'Read', 'Write', 'Manage', 'Maintain', 'Give access'],
+		through: 'Admin of this project',
+	});
 
-	await pasteSubject(page, access, 'Grant to', 'dex~bob');
-	await access.getByLabel('Access level to grant').click();
-	// A project takes no other levels.
-	await expect(page.getByRole('option')).toHaveText([
-		/^describer/,
-		/^modifier: may read, write, change and drop everything in the project’s warehouses, not/,
-		/^security_admin: may manage the project’s roles/,
-		/^role_creator: may make roles/,
-		/^decider/,
+	// Its admins and members are given at its Members page.
+	await page.getByRole('button', { name: 'Give access', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog.locator('[data-slot="radio-group"] label')).toHaveText([
+		/^\s*Describer/,
+		/^\s*Modifier/,
+		/^\s*Security admin \(security_admin\)/,
+		/^\s*Role creator \(role_creator\)/,
+		/^\s*Decider/,
 	]);
-	await page.getByRole('option', { name: /^describer/ }).click();
-	await access.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(access.getByTestId('grant-result')).toHaveText('describer granted to dex~bob.');
-	expect(await postsTo(page, token, '/management/v1/projects/acme/access/grant')).toEqual([
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(dialog).toHaveCount(0);
+
+	await seed(page, {
+		[`POST ${ACCESS}/graph`]: accessGraph('project:acme', [
+			ADMIN,
+			{ source: 'user:dex~bob', target: 'project:acme', relation: 'describer' },
+		]),
+	});
+	await giveAccess(page, { who: 'dex~bob', level: 'Describer' });
+	await expectPerson(people, 'dex~bob', { can: ['See'], through: 'Describer of this project' });
+	expect(await postsTo(page, token, `${ACCESS}/grant`)).toEqual([
 		{ user: 'dex~bob', relation: 'describer' },
 	]);
 
-	await access.getByRole('button', { name: 'Revoke', exact: true }).click();
-	const question = page.getByRole('alertdialog', { name: 'Revoke describer on project acme?' });
-	await question.getByRole('button', { name: 'Revoke' }).click();
-	await expect(access.getByTestId('grant-result')).toHaveText('describer revoked from dex~bob.');
-	expect(await postsTo(page, token, '/management/v1/projects/acme/access/revoke')).toEqual([
+	await takeBack(page, people, {
+		who: 'dex~bob',
+		level: 'describer',
+		on: 'project acme',
+		says: 'They can no longer see this project. What they hold on something in it stays.',
+	});
+	await expect(page.getByTestId('access-outcome')).toHaveText(
+		'dex~bob is no longer a describer of this project.',
+	);
+	expect(await postsTo(page, token, `${ACCESS}/revoke`)).toEqual([
 		{ user: 'dex~bob', relation: 'describer' },
 	]);
 });

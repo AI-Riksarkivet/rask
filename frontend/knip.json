@@ -18,7 +18,8 @@
 				"e2e/edge.ts",
 				"e2e/mock-*.ts",
 				"e2e/*/mock-*.ts"
-			]
+			],
+			"includeEntryExports": true
 		}
 	}
 }

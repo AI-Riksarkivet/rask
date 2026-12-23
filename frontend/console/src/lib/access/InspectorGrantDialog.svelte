@@ -1,57 +1,61 @@
 <script lang="ts">
-	// Writes one tuple to the live store, optionally time-boxed by a condition of the model.
-	import { Button } from '@ui-kit/core/button';
+	// The button that gives someone a level on the node opened, and the dialog behind it, which writes the grant to the
+	// store as it is, for a time where the model lets the level have one.
+	import { Plus } from '@lucide/svelte';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button, buttonVariants } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
 	import { Dialog } from '@ui-kit/core/dialog';
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
 	import { Select } from '@ui-kit/core/select';
-	import { namedObject } from '../access';
+	import PrincipalField from '#lib/people/PrincipalField.svelte';
+	import { principalWords } from '#lib/remote/principal-names.svelte.ts';
 	import { writeTuple } from '../remote/access.api';
 	import GrantEffect from './GrantEffect.svelte';
+	import { ADMINS_ONLY, notDone } from './levels.ts';
+	import { principalKey } from './principal.ts';
+	import { rungLabel, rungNoun } from './rungs.ts';
+	import type { ModelConditions } from './time-box.ts';
 
 	type Props = {
-		open: boolean;
-		/** The object's id in the store: a table or a namespace by its uuid. */
-		selected: string | null;
-		/** The table's or namespace's current name. */
-		selectedName: string | null;
-		/** The relations a tuple on this object's type may name; the catalog refuses any other. */
-		assignableRelations: readonly string[];
-		/** The signed-in person's principal key. */
-		mySub: string | null;
-		/** `{condition: {parameter: type}}` from the model. */
-		modelConditions: Record<string, Record<string, string>>;
-		/** Called with the write's outcome, after the dialog closed when it succeeded. */
-		ondone: (message: { ok: boolean; text: string }) => Promise<void>;
+		/** The object as the store names it: a table or a namespace by its uuid. */
+		object: string;
+		/** What the catalog calls a table or a namespace. */
+		catalogName: string | null;
+		/** The object in words. */
+		where: string;
+		/** The levels that can be granted on it, each with the conditions that such a grant may carry. */
+		levels: readonly { name: string; conditions: readonly string[] }[];
+		/** The parameters of each condition of the model. */
+		conditions: ModelConditions;
+		/** Called once a grant was written, with what to say of it. */
+		ondone: (message: { ok: true; text: string }) => void;
 	};
 
-	let {
-		open = $bindable(false),
-		selected,
-		selectedName,
-		assignableRelations,
-		mySub,
-		modelConditions,
-		ondone,
-	}: Props = $props();
+	let { object, catalogName, where, levels, conditions, ondone }: Props = $props();
 
 	const uid = $props.id();
+	/** Someone is added to a role, and is given access to anything else. */
+	const act = $derived(object.startsWith('role:') ? 'Add someone' : 'Give access');
 
+	let open = $state(false);
 	let busy = $state(false);
+	let problem = $state<string | null>(null);
 	let gUser = $state('');
 	let gRelation = $state('');
-	/** The condition to attach, '' for a permanent grant. */
-	let gCondition = $state('');
+	/** Whether the grant ends by itself. */
+	let timed = $state(false);
 	/** Parameter values, keyed by name. */
 	let gParams = $state<Record<string, string>>({});
 
-	const conditionChoices = $derived(Object.keys(modelConditions));
+	const offered = $derived(levels.find((l) => l.name === gRelation)?.conditions ?? []);
+	const gCondition = $derived(timed ? (offered[0] ?? '') : '');
 
 	/** The parameters the grant must carry. Each check supplies `current_time`; written into the grant it would
 	 *  stop the clock and the grant would never expire. */
 	const conditionParams = $derived(
-		Object.entries(modelConditions[gCondition] ?? {}).filter(([name]) => name !== 'current_time'),
+		Object.entries(conditions[gCondition] ?? {}).filter(([name]) => name !== 'current_time'),
 	);
 
 	/** Go durations, the form the condition's `duration` takes. */
@@ -69,8 +73,8 @@
 		const t = {
 			user: gUser.trim(),
 			relation: gRelation.trim(),
-			object: selected ?? '',
-			name: selectedName,
+			object,
+			name: catalogName,
 			...(gCondition
 				? {
 						condition: {
@@ -87,181 +91,136 @@
 				: {}),
 		};
 		// The form also submits on Enter, so the button's guard is repeated here.
-		if (busy || !conditionReady || !t.user || !t.relation || !t.object) return;
+		if (busy || !conditionReady || !t.user || !t.relation) return;
 		busy = true;
+		problem = null;
 		try {
 			const res = await writeTuple(t);
-			if (res.ok) {
-				open = false;
-				gUser = gRelation = gCondition = '';
-				gParams = {};
+			if (!res.ok) {
+				problem = notDone(rungNoun(t.relation), 'given', res, ADMINS_ONLY);
+				return;
 			}
-			await ondone(
-				res.ok
-					? {
-							ok: true,
-							text: `Wrote (${t.user}, ${t.relation}, ${namedObject(t.object, t.name)}).`,
-						}
-					: { ok: false, text: res.status === 403 ? 'Denied: estate-admin only.' : res.detail },
-			);
+			open = false;
+			ondone({
+				ok: true,
+				text: `Given: ${rungNoun(t.relation)} on ${where}, to ${principalWords(principalKey(t.user))}.`,
+			});
 		} finally {
 			busy = false;
 		}
 	}
+
+	function reset(opened: boolean): void {
+		if (!opened) return;
+		gUser = gRelation = '';
+		timed = false;
+		gParams = {};
+		problem = null;
+	}
 </script>
 
-<Dialog.Root bind:open>
-	<Dialog.Content>
-		<Dialog.Title>Grant on {selected}</Dialog.Title>
-		<Dialog.Description>
-			Writes one grant to the live store. Only a permission granted directly is accepted — a derived
-			<span class="font-mono">can_*</span> is rejected by the catalog.
-		</Dialog.Description>
+<Dialog.Root bind:open onOpenChange={reset}>
+	<Dialog.Trigger class={buttonVariants({ size: 'xs', variant: 'secondary' })}>
+		<Plus aria-hidden="true" />
+		{act}
+	</Dialog.Trigger>
+	<Dialog.Content class="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+		<Dialog.Title class="[overflow-wrap:anywhere]">{act} to {where}</Dialog.Title>
 		<form
-			class="flex flex-col gap-2"
+			class="flex flex-col gap-4"
 			onsubmit={(e) => {
 				e.preventDefault();
-				grant();
+				void grant();
 			}}
 		>
-			<Field.Root
-				label="Grant to"
-				description="A principal, <idp-id>~<user id>, not a username. Or a userset: role:<id>#assignee."
-			>
-				{#snippet children(control)}
-					<div class="flex items-center gap-2">
-						<Input
-							{...control}
-							bind:value={gUser}
-							class="flex-1 font-mono text-[0.8125rem]"
-							placeholder="dex~08a8684b…"
-						/>
-						{#if mySub}
-							<Button
-								size="sm"
-								variant="ghost"
-								type="button"
-								onclick={() => {
-									gUser = mySub ?? '';
-								}}
-							>
-								use my identity
-							</Button>
-						{/if}
-					</div>
+			<Field.Root label="Person or role">
+				{#snippet children({ id })}
+					<PrincipalField {id} bind:value={gUser} label="Person or role" searchable />
 				{/snippet}
 			</Field.Root>
-
-			<div class="flex flex-col gap-1.5">
-				{#if assignableRelations.length}
-					<!-- A Select takes no id, so it is named by its `ariaLabel`. -->
-					<span class="text-xs" aria-hidden="true">Permission to grant</span>
+			<Field.Root label="Access level">
+				{#snippet children({ id })}
 					<Select
+						{id}
 						bind:value={gRelation}
-						ariaLabel="Permission to grant"
-						placeholder="choose a permission…"
-						options={assignableRelations.map((r) => ({ value: r, label: r }))}
+						ariaLabel="Access level"
+						placeholder="Pick a level"
+						options={levels.map(({ name }) => ({ value: name, label: rungLabel(name) }))}
 					/>
-					<p class="text-muted-foreground text-[0.8125rem]">
-						Only the permissions granted directly on
-						<span class="font-mono">{selected?.split(':')[0]}</span>. A derived
-						<span class="font-mono">can_*</span> is computed by the model and cannot be granted.
-					</p>
-
-					{#if conditionChoices.length}
-						<div class="border-border flex flex-col gap-1 rounded-md border p-2">
-							<!-- Do not wrap the checkbox in the <label>: it is a <button>, and the label would send
-							     each click to it a second time. -->
-							<div class="flex items-center gap-2 text-[0.8125rem]">
-								<Checkbox
-									id="{uid}-time-box"
-									checked={gCondition !== ''}
-									aria-label="Time-box this grant"
-									onCheckedChange={(checked) => {
-										gCondition = checked ? (conditionChoices[0] ?? '') : '';
-										gParams = {};
-									}}
-								/>
-								<label for="{uid}-time-box">Time-box this grant</label>
-							</div>
-
-							{#if gCondition}
-								<p class="text-muted-foreground text-[0.8125rem]">
-									Expires by itself — nobody has to remember to revoke it. Evaluated by
-									<span class="font-mono">{gCondition}</span> at every check.
-								</p>
-								{#each conditionParams as [name, type] (name)}
-									{#if type === 'duration'}
-										<div class="flex flex-col gap-1 pt-1" role="group" aria-label={name}>
-											<span class="text-xs">
-												{name} <span class="text-muted-foreground">({type})</span>
-											</span>
-											<div class="flex flex-wrap gap-1">
-												{#each DURATION_PRESETS as preset (preset)}
-													<Button
-														size="sm"
-														variant={gParams[name] === preset ? 'default' : 'outline'}
-														onclick={() => {
-															gParams = { ...gParams, [name]: preset };
-														}}
-													>
-														{preset}
-													</Button>
-												{/each}
-											</div>
-										</div>
-									{:else}
-										<Field.Root
-											label="Condition parameter {name} ({type})"
-											description={type === 'timestamp'
-												? 'Blank means now: the window opens when you grant.'
-												: undefined}
-											class="pt-1"
-										>
-											{#snippet children(control)}
-												<Input
-													{...control}
-													value={gParams[name] ?? ''}
-													class="font-mono text-[0.8125rem]"
-													placeholder={type === 'timestamp' ? 'now' : type}
-													oninput={(e) => {
-														gParams = { ...gParams, [name]: e.currentTarget.value };
-													}}
-												/>
-											{/snippet}
-										</Field.Root>
-									{/if}
-								{/each}
+				{/snippet}
+			</Field.Root>
+			{#if offered.length > 0}
+				<div class="flex flex-col gap-2">
+					<!-- Do not wrap the checkbox in the <label>: it is a <button>, and the label would send
+					     each click to it a second time. -->
+					<div class="flex items-center gap-2 text-sm">
+						<Checkbox
+							id="{uid}-timed"
+							checked={timed}
+							aria-label="End it by itself"
+							onCheckedChange={(checked) => {
+								timed = checked === true;
+								gParams = {};
+							}}
+						/>
+						<label for="{uid}-timed">End it by itself</label>
+					</div>
+					{#if timed}
+						{#each conditionParams as [name, type] (name)}
+							{#if type === 'duration'}
+								<div class="flex flex-col gap-1" role="group" aria-label="How long it lasts">
+									<span class="text-xs font-medium">How long it lasts</span>
+									<div class="flex flex-wrap gap-1">
+										{#each DURATION_PRESETS as preset (preset)}
+											<Button
+												size="sm"
+												variant="outline"
+												aria-pressed={gParams[name] === preset}
+												onclick={() => {
+													gParams = { ...gParams, [name]: preset };
+												}}
+											>
+												{preset}
+											</Button>
+										{/each}
+									</div>
+								</div>
+							{:else if type !== 'timestamp'}
+								<Field.Root label="{name} ({type})">
+									{#snippet children(control)}
+										<Input
+											{...control}
+											value={gParams[name] ?? ''}
+											class="font-mono text-sm"
+											oninput={(e) => {
+												gParams = { ...gParams, [name]: e.currentTarget.value };
+											}}
+										/>
+									{/snippet}
+								</Field.Root>
 							{/if}
-						</div>
+						{/each}
 					{/if}
-				{:else}
-					<Field.Root label="Permission to grant">
-						{#snippet children(control)}
-							<Input
-								{...control}
-								bind:value={gRelation}
-								class="font-mono text-[0.8125rem]"
-								placeholder="reader"
-							/>
-						{/snippet}
-					</Field.Root>
-				{/if}
-			</div>
-			<!-- Any edit drops a simulated answer, which was about the grant as it was. -->
-			{#key JSON.stringify([selected, gUser, gRelation, gCondition, gParams])}
-				<GrantEffect user={gUser} relation={gRelation} object={selected} ready={conditionReady} />
+				</div>
+			{/if}
+			<!-- Any edit drops the answer, which was about the grant as it was. -->
+			{#key JSON.stringify([object, gUser, gRelation, gCondition, gParams])}
+				<GrantEffect user={gUser} relation={gRelation} {object} ready={conditionReady} />
 			{/key}
-
-			<div class="mt-1 flex justify-end gap-2">
-				<Button variant="outline" type="button" disabled={busy} onclick={() => (open = false)}>
+			{#if problem}
+				<Alert.Root live="assertive" variant="destructive" size="sm">
+					<Alert.Title>{problem}</Alert.Title>
+				</Alert.Root>
+			{/if}
+			<div class="flex justify-end gap-2">
+				<Button variant="ghost" type="button" disabled={busy} onclick={() => (open = false)}>
 					Cancel
 				</Button>
 				<Button
 					type="submit"
 					disabled={busy || !conditionReady || !gUser.trim() || !gRelation.trim()}
 				>
-					{busy ? '…' : 'Write tuple'}
+					{busy ? 'Giving…' : act}
 				</Button>
 			</div>
 		</form>

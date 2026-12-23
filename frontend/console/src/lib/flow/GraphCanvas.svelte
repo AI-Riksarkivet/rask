@@ -6,6 +6,7 @@
 	import type { Snippet } from 'svelte';
 	import FlowAutoFit from './FlowAutoFit.svelte';
 	import FlowFocus from './FlowFocus.svelte';
+	import FlowKeepInView from './FlowKeepInView.svelte';
 	import { appearance } from '@ui-kit/core/appearance';
 
 	type Props = {
@@ -19,7 +20,9 @@
 		fitMaxZoom?: number;
 		/** The smallest zoom used to fit the height; a taller graph is drawn from its top. Needs `fitTrigger`. */
 		fitFloor?: number | undefined;
-		/** Moves the viewport to one node. Pass a new object to move to the same node again. */
+		/** With `fitFloor`, the node that a graph too large for the pane is drawn around, by its id. */
+		fitAround?: string | undefined;
+		/** Moves one node to the middle. Pass a new object to move to the same node again. */
 		focus?: { id: string } | null;
 		minimap?: boolean;
 		backgroundGap?: number;
@@ -36,6 +39,7 @@
 		fitPadding = 0.22,
 		fitMaxZoom = 1,
 		fitFloor = undefined,
+		fitAround = undefined,
 		focus = null,
 		minimap = false,
 		backgroundGap = 16,
@@ -49,7 +53,8 @@
 </script>
 
 <div class="relative h-full w-full" data-slot="graph-canvas">
-	<!-- With `fitFloor`, `FlowAutoFit` makes the first fit, so Svelte Flow's own is off. -->
+	<!-- With `fitFloor`, `FlowAutoFit` makes the first fit, so Svelte Flow's own is off. The Tab key would stop at every
+	     node and edge, which Svelte Flow names by their ids; a node that opens something holds its own link or button. -->
 	<SvelteFlow
 		bind:nodes
 		bind:edges
@@ -57,10 +62,13 @@
 		{edgeTypes}
 		{colorMode}
 		fitView={fitFloor === undefined}
+		nodesFocusable={false}
+		edgesFocusable={false}
 		{...rest}
 	>
 		<Background variant={BackgroundVariant.Dots} gap={backgroundGap} />
-		<Controls />
+		<!-- The lock lets nodes be moved, and none of the graphs lets them. -->
+		<Controls showLock={false} />
 		{#if minimap}<MiniMap />{/if}
 		{#if fitTrigger !== undefined}
 			<FlowAutoFit
@@ -68,9 +76,11 @@
 				padding={fitPadding}
 				maxZoom={fitMaxZoom}
 				floor={fitFloor}
+				around={fitAround}
 			/>
 		{/if}
-		<FlowFocus target={focus} padding={fitPadding} />
+		<FlowFocus target={focus} />
+		<FlowKeepInView />
 	</SvelteFlow>
 	{@render overlay?.()}
 </div>

@@ -14,7 +14,6 @@
 		initial,
 		required = false,
 		maxlength,
-		mono = false,
 		action,
 		save,
 		onclose,
@@ -25,7 +24,6 @@
 		initial: string;
 		required?: boolean;
 		maxlength?: number;
-		mono?: boolean;
 		action: string;
 		/** Makes the change with the trimmed text, and answers why it failed or `null`. */
 		save: (text: string) => Promise<string | null>;
@@ -72,13 +70,7 @@
 		>
 			<Field.Root {label}>
 				{#snippet children(control)}
-					<Input
-						{...control}
-						class={{ 'font-mono': mono }}
-						autocomplete="off"
-						{maxlength}
-						bind:value={text}
-					/>
+					<Input {...control} autocomplete="off" {maxlength} bind:value={text} />
 				{/snippet}
 			</Field.Root>
 			{#if problem}

@@ -1,23 +1,16 @@
 <script lang="ts">
 	// A table's columns, read only; `SchemaEditor` changes them.
-	import * as Empty from '@ui-kit/core/empty';
 	import * as Table from '@ui-kit/core/table';
 	import { typeName, type SchemaField } from './type-name';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { fields }: { fields: SchemaField[] } = $props();
 </script>
 
 <section aria-labelledby="schema-heading" class="flex flex-col gap-2">
-	<h2
-		id="schema-heading"
-		class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
-	>
-		Schema
-	</h2>
+	<h2 id="schema-heading" class="text-base">Schema</h2>
 	{#if fields.length === 0}
-		<Empty.Root size="sm" align="start">
-			<Empty.Description>The schema of this table could not be read.</Empty.Description>
-		</Empty.Root>
+		<NothingHere>The schema of this table could not be read.</NothingHere>
 	{:else}
 		<Table.Root aria-labelledby="schema-heading">
 			<Table.Header>

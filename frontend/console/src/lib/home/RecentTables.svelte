@@ -2,7 +2,6 @@
 	// The tables that the newest commits the reader may see changed, each with its last change.
 	import { formatZoned } from '@ui-kit/core/utils';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import * as Table from '@ui-kit/core/table';
 	import { Subject } from '#lib/access/identity/index.ts';
@@ -15,6 +14,8 @@
 	import { fetchRecentCommits } from '#lib/data/remote/commits.api.ts';
 	import { fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
 	import { tableHref } from '#lib/scope.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
+	import { capitalised } from '#lib/capitalised.ts';
 
 	const commitsRead = fetchRecentCommits(RECENT_WINDOW);
 	const warehousesRead = fetchWarehouses();
@@ -40,11 +41,7 @@
 	{:else if recent === null}
 		<Spinner label="Reading the latest commits…" showLabel />
 	{:else if recent.length === 0}
-		<Empty.Root size="sm" align="start">
-			<Empty.Title
-				>None of the newest {RECENT_WINDOW} commits wrote a table you may see.</Empty.Title
-			>
-		</Empty.Root>
+		<NothingHere>None of the newest {RECENT_WINDOW} commits wrote a table you may see.</NothingHere>
 	{:else}
 		<p class="text-muted-foreground mb-2 text-sm" data-testid="recent-bound">
 			The {RECENT_TABLES} most recently changed among the tables you may see that the estate's newest
@@ -54,22 +51,22 @@
 		<Table.Root class="text-sm" aria-label="Recently changed tables">
 			<Table.Header>
 				<Table.Row>
-					<Table.Head>table</Table.Head>
-					<Table.Head>change</Table.Head>
-					<Table.Head>by</Table.Head>
-					<Table.Head class="text-right">when</Table.Head>
+					<Table.Head>Table</Table.Head>
+					<Table.Head>Change</Table.Head>
+					<Table.Head>By</Table.Head>
+					<Table.Head class="text-right">When</Table.Head>
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
 				{#each recent as { table, commit, ended } (table)}
 					<Table.Row>
 						<Table.Cell>
-							{#if ended}<span class="font-mono">{catalogPath(table)}</span>{:else}<Link
-									class="font-mono"
+							{#if ended}{catalogPath(table)}{:else}<Link
+									class="underline underline-offset-2"
 									href={tableHref(scopeOf(table), table)}>{catalogPath(table)}</Link
 								>{/if}
 						</Table.Cell>
-						<Table.Cell>{commit.operation.replaceAll('_', ' ')}</Table.Cell>
+						<Table.Cell>{capitalised(commit.operation.replaceAll('_', ' '))}</Table.Cell>
 						<Table.Cell>
 							{#if commit.author}<Subject value={commit.author} />{:else}<span
 									class="text-muted-foreground">not recorded</span

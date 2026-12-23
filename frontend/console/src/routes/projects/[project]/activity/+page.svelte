@@ -4,6 +4,7 @@
 	import { Activity } from '@lucide/svelte';
 	import { page } from '$app/state';
 	import { Spinner } from '@ui-kit/core/spinner';
+	import PageHead from '#lib/PageHead.svelte';
 	import ProjectActivity from '#lib/ProjectActivity.svelte';
 	import ProjectCommits from '#lib/ProjectCommits.svelte';
 	import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';
@@ -25,17 +26,14 @@
 <svelte:head><title>{PROJECT_PAGE_NAMES.activity} · {project} · rask</title></svelte:head>
 
 <div class="flex w-full flex-col gap-6 px-6 py-6">
-	<header class="flex items-center gap-2">
-		<Activity class="text-muted-foreground size-4" aria-hidden="true" />
-		<h1 class="text-xl">{PROJECT_PAGE_NAMES.activity}</h1>
-	</header>
+	<PageHead icon={Activity} name={PROJECT_PAGE_NAMES.activity} />
 	{#if answer === undefined}
 		<Spinner label="Loading the project…" showLabel />
 	{:else if !answer.ok}
 		<p class="text-muted-foreground text-sm" data-testid="project-not-visible" role="status">
 			{#if [403, 404].includes(answer.status)}
-				No project <code class="font-mono">{project}</code> that you can see: it does not exist, or you
-				hold no grant on it.
+				No project <strong>{project}</strong> that you can see: it does not exist, or you hold no grant
+				on it.
 			{:else}
 				The project could not be read ({answer.status === 0
 					? 'unreachable'
@@ -44,7 +42,7 @@
 		</p>
 	{:else}
 		<section class="flex flex-col gap-2">
-			<h2 class="text-sm">Commits</h2>
+			<h2 class="text-base">Commits</h2>
 			<ProjectCommits {project} warehouses={warehouses ?? []} />
 		</section>
 		<ProjectActivity read={events} />

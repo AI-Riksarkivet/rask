@@ -1,7 +1,5 @@
 <script lang="ts">
 	// A project's start page: what is in it, who runs it and what changed.
-	import { FolderKanban } from '@lucide/svelte';
-	import * as Empty from '@ui-kit/core/empty';
 	import { page } from '$app/state';
 	import Link from '#lib/Link.svelte';
 	import ProjectCommits from '#lib/ProjectCommits.svelte';
@@ -18,6 +16,9 @@
 	import { fetchProjectPolicies } from '#lib/remote/policies.api.ts';
 	import { namespaceTables } from '#lib/remote/warehouses.api.ts';
 	import { objectHref, projectHref } from '#lib/scope.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
+	import PageHead from '#lib/PageHead.svelte';
+	import { KIND_ICONS } from '#lib/kind-icons.ts';
 
 	const project = $derived(page.params.project ?? '');
 
@@ -31,34 +32,27 @@
 <div class="min-w-0 px-6 py-6">
 	<ProjectGate {project}>
 		{#snippet header(detail)}
-			<header class="text-muted-foreground mb-4 flex items-center gap-2">
-				<FolderKanban size={15} />
-				<h1 class="text-foreground font-mono text-xl">{project}</h1>
-				{#if declaredInGit(detail)}<DeclaredInGit />{/if}
-			</header>
+			<PageHead class="mb-4" icon={KIND_ICONS.project} name={project}>
+				{#snippet beside()}{#if declaredInGit(detail)}<DeclaredInGit />{/if}{/snippet}
+			</PageHead>
 		{/snippet}
 		{#snippet children(detail)}
 			{@const warehouseIds = detail.warehouses.map((w) => w.id)}
 			<section class="mb-7"><ProjectSearch {project} warehouses={warehouseIds} /></section>
 
 			<section class="mb-7">
-				<h2 class="mb-2 text-sm">Admins</h2>
+				<h2 class="mb-2 text-base">Admins</h2>
 				{#if detail.admins.length === 0}
-					<Empty.Root size="sm" align="start">
-						<Empty.Title>No admins listed: access control is off or could not be read.</Empty.Title>
-					</Empty.Root>
+					<NothingHere>No admins listed: access control is off or could not be read.</NothingHere>
 				{:else}
-					<div class="flex flex-wrap gap-1.5">
-						{#each detail.admins as a (a)}<Subject
-								value={principalKey(a)}
-								class="bg-muted border-success/45 rounded-sm border px-1.5"
-							/>{/each}
+					<div class="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+						{#each detail.admins as a (a)}<Subject value={principalKey(a)} />{/each}
 					</div>
 				{/if}
 			</section>
 
 			<section class="mb-7">
-				<h2 class="mb-2 text-sm">Hierarchy</h2>
+				<h2 class="mb-2 text-base">Hierarchy</h2>
 				<ProjectHierarchy
 					{project}
 					warehouses={detail.warehouses}
@@ -71,7 +65,7 @@
 			<ProjectLabels {project} />
 
 			<section class="mb-7">
-				<h2 class="mb-2 text-sm">Latest commits</h2>
+				<h2 class="mb-2 text-base">Latest commits</h2>
 				<ProjectCommits {project} warehouses={warehouseIds} limit={8} />
 				<p class="text-muted-foreground my-1 text-sm">
 					<Link href={projectHref(project, 'activity')}>All of this project’s activity →</Link>

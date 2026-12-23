@@ -14,7 +14,6 @@
 	import { Select } from '@ui-kit/core/select';
 	import * as Table from '@ui-kit/core/table';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import {
 		KIND_NAMES,
@@ -24,6 +23,7 @@
 		type LabelScope,
 	} from './labels.ts';
 	import { defineLabel, deleteLabel, fetchLabelDefinitions } from './remote/labels.api.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { project }: { project: string } = $props();
 
@@ -176,8 +176,8 @@
 </script>
 
 <section class="mb-6" aria-labelledby="project-labels-heading" data-testid="project-labels">
-	<h2 id="project-labels-heading" class="mb-2 text-sm">Labels</h2>
-	<p class="text-muted-foreground mb-2 max-w-[78ch] text-[0.8125rem]">
+	<h2 id="project-labels-heading" class="mb-2 text-base">Labels</h2>
+	<p class="text-muted-foreground mb-2 max-w-[78ch] text-sm">
 		Labels this project defines. Anyone with modifier access to a table or a namespace in it can
 		attach them, to describe it and to find it by. A label grants and refuses nothing.
 	</p>
@@ -191,28 +191,26 @@
 			</Alert.Title>
 		</Alert.Root>
 	{:else if sorted.length === 0}
-		<Empty.Root size="sm" align="start">
-			<Empty.Description>This project defines no label yet.</Empty.Description>
-		</Empty.Root>
+		<NothingHere>This project defines no label yet.</NothingHere>
 	{:else}
-		<Table.Root class="text-[0.8125rem]">
+		<Table.Root class="text-sm">
 			<Table.Header>
 				<Table.Row>
-					<Table.Head>label</Table.Head>
-					<Table.Head>kind</Table.Head>
-					<Table.Head>applies to</Table.Head>
-					<Table.Head>allowed values</Table.Head>
-					<Table.Head>description</Table.Head>
-					{#if mayDefine}<Table.Head><span class="sr-only">actions</span></Table.Head>{/if}
+					<Table.Head>Label</Table.Head>
+					<Table.Head>Kind</Table.Head>
+					<Table.Head>Applies to</Table.Head>
+					<Table.Head>Allowed values</Table.Head>
+					<Table.Head>Description</Table.Head>
+					{#if mayDefine}<Table.Head><span class="sr-only">Actions</span></Table.Head>{/if}
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
 				{#each sorted as d (d.name)}
 					<Table.Row>
-						<Table.Cell class="font-mono">{d.name}</Table.Cell>
+						<Table.Cell>{d.name}</Table.Cell>
 						<Table.Cell>{KIND_NAMES[d.kind]}</Table.Cell>
 						<Table.Cell>{d.scope.map((s) => `${s}s`).join(', ')}</Table.Cell>
-						<Table.Cell class="font-mono">{(d.allowed_values ?? []).join(', ') || '—'}</Table.Cell>
+						<Table.Cell>{(d.allowed_values ?? []).join(', ') || '—'}</Table.Cell>
 						<Table.Cell class="whitespace-normal">{d.description ?? ''}</Table.Cell>
 						{#if mayDefine}<Table.Cell class="text-right">
 								<Button
@@ -245,7 +243,7 @@
 
 	{#if definitions?.ok && mayDefine}
 		<form
-			class="border-border mt-3 flex flex-wrap items-end gap-3 rounded-md border p-3 text-[0.8125rem]"
+			class="mt-3 flex flex-wrap items-end gap-3 rounded-lg border p-3 text-sm"
 			aria-label={evolving ? `Evolve label ${evolving.name}` : 'Define a label'}
 			onsubmit={(e) => {
 				e.preventDefault();
@@ -255,7 +253,7 @@
 			<label class="text-muted-foreground flex flex-col gap-1">
 				Name
 				<Input
-					class="h-8 w-48 font-mono"
+					class="w-48"
 					bind:value={name}
 					placeholder="pii or team.owner"
 					aria-label="Label name"
@@ -293,7 +291,7 @@
 				<label class="text-muted-foreground flex flex-col gap-1">
 					Allowed values
 					<Input
-						class="h-8 w-56 font-mono"
+						class="w-56"
 						bind:value={allowed}
 						placeholder="public, internal, restricted"
 						aria-label="Allowed values"
@@ -302,19 +300,18 @@
 			{/if}
 			<label class="text-muted-foreground flex min-w-48 flex-1 flex-col gap-1">
 				Description
-				<Input class="h-8" bind:value={description} aria-label="Label description" />
+				<Input bind:value={description} aria-label="Label description" />
 			</label>
 			<div class="flex items-center gap-2">
 				<Button
 					type="submit"
-					size="sm"
 					disabled={busy || hint !== null}
 					aria-describedby={hint ? 'label-define-hint' : undefined}
 				>
 					{evolving ? 'Save label' : 'Define label'}
 				</Button>
 				{#if evolving}
-					<Button variant="ghost" size="sm" onclick={reset}>Cancel</Button>
+					<Button variant="ghost" onclick={reset}>Cancel</Button>
 				{/if}
 			</div>
 			{#if hint}
@@ -348,7 +345,6 @@
 		label="New name"
 		initial={label.name}
 		required
-		mono
 		action="Rename label"
 		save={(to) => rename(label, to)}
 		onclose={() => (renaming = null)}

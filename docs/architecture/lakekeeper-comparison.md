@@ -432,7 +432,7 @@ Lakekeeper's paths are relative to `src/components` of its `console-components` 
 | Compare two versions | `SnapshotCompare.vue` | `W/data/table-detail/SchemaDiff.svelte` | Same | Lakekeeper compares the figures of two versions, rask their schemas |
 | Find a table by name | `WarehousesNavigationTree.vue:756` | `W/search/TablePalette.svelte` | Same | Lakekeeper also lets a person pin objects |
 | Restore what was dropped | `NamespaceContents.vue:115` | `W/data/WarehouseTrash.svelte` | Same | |
-| Who has access to an object, and through what | `GrantsReviewPanel.vue`, `PermissionMatrixDialog.vue` | `W/access/grants-panel` | Same | |
+| Who has access to an object, and through what | `GrantsReviewPanel.vue`, `PermissionMatrixDialog.vue` | `W/access/ObjectAccess.svelte` | Same | rask's opens on one row per person, and says in a sentence why each can do what they can |
 | Code to connect from an engine | `ComputeConnectPanel.vue:339` | `W/data/connect.ts` | Same | Lakekeeper writes the person's token into the snippet. rask's reads it from the environment |
 | Keep the tokens | `src/stores/user.ts:77`, in browser storage | `W/auth.svelte.ts`, in memory | Different on purpose | A token kept in memory ends with the page. A reload signs the person in again |
 | Run SQL in the browser | `SqlExplorer.vue` | none | Different on purpose | Queries run on the user's own compute (ADR 0154) |

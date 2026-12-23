@@ -7,12 +7,12 @@
 	import { formatZoned } from '@ui-kit/core/utils';
 	import * as Alert from '@ui-kit/core/alert';
 	import { CopyButton } from '@ui-kit/core/copy-button';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { noRecordedCommit, versionSearch } from './provenance.ts';
 	import { fetchVersionProvenance } from './remote/catalog.api.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let {
 		table,
@@ -32,17 +32,13 @@
 </script>
 
 <section class="mb-3" aria-labelledby="run-heading-{version}" data-testid="version-run">
-	<h3 id="run-heading-{version}" class="m-0 mb-1.5 text-[11px] tracking-wider uppercase">Run</h3>
+	<h3 id="run-heading-{version}" class="m-0 mb-1.5 text-sm">Run</h3>
 	{#if answer === undefined}
 		<Spinner label="Loading the run…" showLabel />
 	{:else if !answer.ok && noRecordedCommit(answer)}
-		<Empty.Root size="sm" align="start" class="py-0">
-			<Empty.Description class="group-data-[size=sm]/empty:text-sm"
-				>The catalog recorded no run for this version.</Empty.Description
-			>
-		</Empty.Root>
+		<NothingHere>The catalog recorded no run for this version.</NothingHere>
 	{:else if !answer.ok}
-		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
 			<Alert.Title>
 				The run could not be read ({answer.status === 0
 					? 'the catalog did not answer'
@@ -51,16 +47,16 @@
 		</Alert.Root>
 	{:else}
 		{@const run = answer.data}
-		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-[0.8125rem]">
-			<dt class="text-muted-foreground text-[11px]">author</dt>
+		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-sm">
+			<dt class="text-muted-foreground">Author</dt>
 			<dd class="m-0"><Subject value={run.author} fallback="not recorded" /></dd>
-			<dt class="text-muted-foreground text-[11px]">job</dt>
-			<dd class="m-0 font-mono break-all">
+			<dt class="text-muted-foreground">Job</dt>
+			<dd class="m-0 break-all">
 				{#if run.job}{run.job_namespace ? `${run.job_namespace} / ${run.job}` : run.job}{:else}<span
-						class="text-muted-foreground font-sans">not recorded</span
+						class="text-muted-foreground">not recorded</span
 					>{/if}
 			</dd>
-			<dt class="text-muted-foreground text-[11px]">run</dt>
+			<dt class="text-muted-foreground">Run</dt>
 			<dd class="m-0">
 				{#if run.run_id}
 					<span class="inline-flex items-center gap-0.5">
@@ -69,9 +65,9 @@
 					</span>
 				{:else}<span class="text-muted-foreground">not recorded</span>{/if}
 			</dd>
-			<dt class="text-muted-foreground text-[11px]">committed</dt>
-			<dd class="m-0 font-mono tabular-nums">{formatZoned(run.committed_at)}</dd>
-			<dt class="text-muted-foreground text-[11px]">read from</dt>
+			<dt class="text-muted-foreground">Committed</dt>
+			<dd class="m-0 tabular-nums">{formatZoned(run.committed_at)}</dd>
+			<dt class="text-muted-foreground">Read from</dt>
 			<dd class="m-0">
 				{#if run.inputs.length === 0}
 					<span class="text-muted-foreground"
@@ -94,7 +90,7 @@
 									<span>{catalogPath(input.name)}</span>
 									<span class="text-muted-foreground">(no longer stands)</span>
 								{/if}
-								<span class="text-muted-foreground font-mono"
+								<span class="text-muted-foreground tabular-nums"
 									>v{input.version}{input.branch ? ` @ ${input.branch}` : ''}</span
 								>
 							</li>

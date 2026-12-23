@@ -34,11 +34,11 @@ test('a person who may not list the estate’s projects still sees their own', a
 	// Only the listing knows the number of warehouses.
 	const acme = page.locator('a[href="/projects/acme"]');
 	await expect(acme).toContainText('acme');
-	await expect(acme).toContainText('admin');
+	await expect(acme).toContainText('Admin');
 	await expect(acme).not.toContainText('warehouse');
 	const beta = page.locator('a[href="/projects/beta"]');
 	await expect(beta).toContainText('beta');
-	await expect(beta).toContainText('member');
+	await expect(beta).toContainText('Member');
 });
 
 test('an empty estate listing still shows the projects the caller is a member of', async ({
@@ -51,8 +51,8 @@ test('an empty estate listing still shows the projects the caller is a member of
 	});
 	await page.goto('/projects');
 	for (const [project, role] of [
-		['acme', 'admin'],
-		['beta', 'member'],
+		['acme', 'Admin'],
+		['beta', 'Member'],
 	] as const) {
 		const card = page.locator(`a[href="/projects/${project}"]`);
 		await expect(card).toContainText(project);
@@ -84,16 +84,16 @@ test('the projects a person is a member of are shown beside those the estate lis
 	await page.goto('/projects');
 	const acme = page.locator('a[href="/projects/acme"]');
 	await expect(acme).toHaveCount(1);
-	await expect(acme).toContainText('admin');
+	await expect(acme).toContainText('Admin');
 	await expect(acme).toContainText('2 warehouses');
 	// Only in the listing, so without a role.
 	const listed = page.locator('a[href="/projects/someone-elses"]');
 	await expect(listed).toHaveCount(1);
-	await expect(listed).not.toContainText(/admin|member/);
+	await expect(listed).not.toContainText(/admin|member/i);
 	// Only in the memberships.
 	const beta = page.locator('a[href="/projects/beta"]');
 	await expect(beta).toHaveCount(1);
-	await expect(beta).toContainText('member');
+	await expect(beta).toContainText('Member');
 });
 
 test('a slow estate listing does not hold the navigation: the page shows, its cards load', async ({

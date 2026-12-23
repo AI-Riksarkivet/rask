@@ -76,3 +76,19 @@ export function objectHref(scope: Scope, kind: ObjectKind, id: string): string {
 	if (kind === 'namespace') return namespaceHref(scope, id);
 	return tableHref(scope, id);
 }
+
+/** Where an object's Access is, or `null` for a kind that has no page. */
+export function accessHref(scope: Scope, kind: string, id: string): string | null {
+	switch (kind) {
+		case 'project':
+			return projectHref(id, 'access');
+		case 'warehouse':
+			return warehouseHref(scope, id);
+		case 'namespace':
+			return `${namespaceHref(scope, id)}?tab=access`;
+		case 'table':
+			return tableHref(scope, id, 'tab=access');
+		default:
+			return null;
+	}
+}

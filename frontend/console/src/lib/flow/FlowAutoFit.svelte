@@ -6,17 +6,20 @@
 	import { on } from 'svelte/events';
 
 	// With `floor`, the graph fits the pane's width but is not shrunk below that zoom to fit its height: a taller graph
-	// is drawn from its top, and the reader pans down.
+	// is drawn from its top, and the reader pans down. With `around` too, the floor holds for both, and a graph larger than
+	// the pane is drawn around that node.
 	let {
 		trigger,
 		padding = 0.22,
 		maxZoom = 1,
 		floor = undefined,
+		around = undefined,
 	}: {
 		trigger: string;
 		padding?: FitViewOptions['padding'];
 		maxZoom?: number;
 		floor?: number | undefined;
+		around?: string | undefined;
 	} = $props();
 	const { fitView, getNodes, getNodesBounds, setViewport } = useSvelteFlow();
 	const initialized = useNodesInitialized();
@@ -35,21 +38,35 @@
 		const height = pane.clientHeight - 2 * GUTTER;
 		const byWidth = width / bounds.width;
 		const byHeight = height / bounds.height;
-		const zoom = Math.min(maxZoom, byWidth, Math.max(byHeight, floor));
-		const x = (pane.clientWidth - bounds.width * zoom) / 2 - bounds.x * zoom;
-		const tall = bounds.height * zoom > height;
-		const y = tall
-			? GUTTER - bounds.y * zoom
-			: (pane.clientHeight - bounds.height * zoom) / 2 - bounds.y * zoom;
+		const node = around === undefined ? undefined : getNodesBounds([around]);
+		const zoom =
+			node === undefined
+				? Math.min(maxZoom, byWidth, Math.max(byHeight, floor))
+				: Math.min(maxZoom, Math.max(Math.min(byWidth, byHeight), floor));
+
+		/** The offset of one axis: the graph centred where it fits, else from its start or around the node. */
+		const offset = (size: number, from: number, length: number, middle: number | undefined) => {
+			if (length * zoom <= size - 2 * GUTTER) return (size - length * zoom) / 2 - from * zoom;
+			const atStart = GUTTER - from * zoom;
+			if (middle === undefined) return atStart;
+			const atEnd = size - GUTTER - (from + length) * zoom;
+			return Math.max(atEnd, Math.min(atStart, size / 2 - middle * zoom));
+		};
+		const x = offset(pane.clientWidth, bounds.x, bounds.width, node && node.x + node.width / 2);
+		const y = offset(pane.clientHeight, bounds.y, bounds.height, node && node.y + node.height / 2);
 		void setViewport({ x, y, zoom }, { duration });
 	}
 
 	let paneEl = $state<HTMLElement | null>(null);
 
+	/** The trigger last fitted for. Nodes added later are measured anew, and that is no reason to fit again. */
+	let fitted: string | null = null;
+
 	$effect(() => {
-		void trigger;
 		// With `floor`, the fit is computed from the measured nodes and the pane.
 		if (floor !== undefined && (!initialized.current || paneEl === null)) return;
+		if (trigger === fitted) return;
+		fitted = trigger;
 		const at = paneEl;
 		tick().then(() => framePane(at, 400));
 	});

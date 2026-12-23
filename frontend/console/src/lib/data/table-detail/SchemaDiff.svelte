@@ -2,6 +2,7 @@
 	// How a table's schema differs between two versions of its main branch.
 	import * as Alert from '@ui-kit/core/alert';
 	import * as DiffTable from '@ui-kit/core/diff-table';
+	import * as Field from '@ui-kit/core/field';
 	import { Select } from '@ui-kit/core/select';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { fetchSchemaAt } from '../remote/table-health.api';
@@ -38,34 +39,33 @@
 </script>
 
 <section aria-labelledby="schema-diff-heading" class="mt-6 flex flex-col gap-3">
-	<h3
-		id="schema-diff-heading"
-		class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
-	>
-		Schema changes between two versions
-	</h3>
+	<h3 id="schema-diff-heading" class="text-sm">Schema changes between two versions</h3>
 	{#if versionOptions.length < 2}
-		<p class="text-muted-foreground text-[0.8125rem]">
+		<p class="text-muted-foreground text-sm">
 			The log has read fewer than two versions, so there is nothing to compare yet.
 		</p>
 	{:else}
 		<div class="flex flex-wrap items-end gap-3">
-			<div class="flex flex-col gap-1.5">
-				<span class="text-foreground text-xs" aria-hidden="true">From version</span>
-				<Select
-					bind:value={() => from, (v) => (pickedFrom = v)}
-					ariaLabel="From version"
-					options={versionOptions}
-				/>
-			</div>
-			<div class="flex flex-col gap-1.5">
-				<span class="text-foreground text-xs" aria-hidden="true">To version</span>
-				<Select
-					bind:value={() => to, (v) => (pickedTo = v)}
-					ariaLabel="To version"
-					options={versionOptions}
-				/>
-			</div>
+			<Field.Root label="From version">
+				{#snippet children({ id })}
+					<Select
+						{id}
+						bind:value={() => from, (v) => (pickedFrom = v)}
+						ariaLabel="From version"
+						options={versionOptions}
+					/>
+				{/snippet}
+			</Field.Root>
+			<Field.Root label="To version">
+				{#snippet children({ id })}
+					<Select
+						{id}
+						bind:value={() => to, (v) => (pickedTo = v)}
+						ariaLabel="To version"
+						options={versionOptions}
+					/>
+				{/snippet}
+			</Field.Root>
 		</div>
 		{#if failed}
 			<Alert.Root variant="destructive" size="sm">

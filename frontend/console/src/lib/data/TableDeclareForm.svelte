@@ -156,8 +156,6 @@
 	function onOpenChange(next: boolean): void {
 		if (!next) onclose();
 	}
-
-	const FIELD = 'font-mono text-sm';
 </script>
 
 <Dialog.Root {open} {onOpenChange}>
@@ -177,25 +175,28 @@
 			}}
 		>
 			<Field.Group>
-				<!-- `Select` takes no id that a label could name, so `ariaLabel` names it. -->
-				<div class="flex flex-col gap-1.5">
-					<span class="text-foreground text-xs" aria-hidden="true">Namespace</span>
-					<Select
-						bind:value={() => declNs, (next) => (chosenNs = next)}
-						ariaLabel="Namespace"
-						placeholder="Choose a namespace"
-						options={namespaces.map((ns) => ({ value: ns, label: catalogPath(ns) }))}
-					/>
-					{#if partial}
-						<p class="text-muted-foreground text-xs">
-							An empty namespace inside another one is not listed: declare its first table on its
-							own page.
-						</p>
-					{/if}
-				</div>
+				<Field.Root
+					label="Namespace"
+					{...partial
+						? {
+								description:
+									'An empty namespace inside another one is not listed: declare its first table on its own page.',
+							}
+						: {}}
+				>
+					{#snippet children({ id })}
+						<Select
+							{id}
+							bind:value={() => declNs, (next) => (chosenNs = next)}
+							ariaLabel="Namespace"
+							placeholder="Choose a namespace"
+							options={namespaces.map((ns) => ({ value: ns, label: catalogPath(ns) }))}
+						/>
+					{/snippet}
+				</Field.Root>
 				<Field.Root label="Table name">
 					{#snippet children(control)}
-						<Input {...control} class={FIELD} bind:value={declName} placeholder="pages" />
+						<Input {...control} bind:value={declName} placeholder="pages" />
 					{/snippet}
 				</Field.Root>
 			</Field.Group>

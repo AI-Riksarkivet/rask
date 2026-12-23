@@ -4,9 +4,9 @@
 	import { Check, Plus, Save, Trash2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Input } from '@ui-kit/core/input';
 	import type { DockViews } from './views.svelte.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	interface Props {
 		views: DockViews;
@@ -27,10 +27,10 @@
 </script>
 
 <aside
-	class="border-border bg-background flex w-[200px] flex-none flex-col gap-1 overflow-y-auto border-e p-2 max-md:max-h-36 max-md:w-auto max-md:border-e-0 max-md:border-b"
+	class="border-border bg-background flex w-[200px] flex-none flex-col gap-1 overflow-y-auto border-e p-2"
 >
 	<header class="flex items-center justify-between">
-		<span class="text-muted-foreground text-[0.6875rem] tracking-[0.04em] uppercase">Views</span>
+		<span class="text-muted-foreground text-xs font-medium">Views</span>
 		<Button
 			variant="ghost"
 			size="icon-xs"
@@ -52,7 +52,7 @@
 			<Input
 				bind:value={draftName}
 				type="text"
-				class="h-7 text-[0.8125rem]"
+				size="sm"
 				placeholder="Name this view…"
 				aria-label="View name"
 				autofocus
@@ -61,19 +61,19 @@
 	{/if}
 
 	{#if views.lastError !== null}
-		<Alert.Root live="assertive" variant="destructive" size="sm" class="text-[0.8125rem]"
+		<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm"
 			><Alert.Title>{views.lastError}</Alert.Title></Alert.Root
 		>
 	{/if}
 
 	{#if views.phase === 'unreadable'}
-		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
 			<Alert.Title>
 				Your saved views could not be read ({views.detail}). They have not been changed.
 			</Alert.Title>
 		</Alert.Root>
 		<Button
-			variant="outline"
+			variant="secondary"
 			size="xs"
 			class="mx-0.5 self-start"
 			disabled={views.busy}
@@ -83,16 +83,17 @@
 			Reset views
 		</Button>
 	{:else if views.views.length === 0}
-		<Empty.Root size="sm" align="start" class="px-0.5 py-1">
-			<Empty.Title>No saved views yet. Arrange the dock, then press +.</Empty.Title>
-		</Empty.Root>
+		<NothingHere class="px-0.5 py-1"
+			>No saved views yet. Arrange the dock, then press +.</NothingHere
+		>
 	{:else}
 		<ul class="m-0 flex list-none flex-col gap-px p-0">
 			{#each views.views as v (v.id)}
 				{@const isActive = v.id === views.activeId}
 				<li class="flex items-center gap-0.5">
 					<Button
-						variant={isActive ? 'secondary' : 'ghost'}
+						variant="ghost"
+						aria-pressed={isActive}
 						size="sm"
 						class="min-w-0 flex-1 justify-start"
 						onclick={() => onselect(v.id)}
@@ -100,9 +101,9 @@
 						{#if isActive}<Check size={13} />{/if}
 						<span class="truncate">{v.name}</span>
 						{#if isActive && views.dirty}<span
-								class="text-warning flex-none text-[9px]"
-								title="Modified since it was saved">●</span
-							>{/if}
+								class="bg-warning size-1.5 flex-none rounded-full"
+								title="Modified since it was saved"
+							></span>{/if}
 					</Button>
 					{#if isActive}
 						<Button

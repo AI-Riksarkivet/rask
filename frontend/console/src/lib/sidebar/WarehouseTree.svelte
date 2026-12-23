@@ -4,7 +4,6 @@
 	// lone warehouse.
 	import { Database, Folder, FolderOpen, Warehouse } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { FileTree, type FileTreeNode } from '@ui-kit/core/file-tree';
 	import { useSidebar } from '@ui-kit/core/sidebar';
@@ -22,6 +21,7 @@
 		rowOf,
 		type TreeKind,
 	} from './tree.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let {
 		scope,
@@ -181,13 +181,11 @@
 	{#if scope !== null && answer === undefined}
 		<Spinner class="px-2 py-1" size="sm" label="Loading warehouses…" showLabel />
 	{:else if answer?.ok === false}
-		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
 			<Alert.Title>The warehouses could not be listed: {failedRead(answer)}.</Alert.Title>
 		</Alert.Root>
 	{:else if tree.length === 0}
-		<Empty.Root size="sm" align="start" class="px-2 py-1">
-			<Empty.Title>No warehouse yet.</Empty.Title>
-		</Empty.Root>
+		<NothingHere class="px-2 py-1">No warehouse yet.</NothingHere>
 	{:else}
 		<FileTree
 			{tree}
@@ -199,6 +197,7 @@
 			onSelectedChange={picked}
 			icon={kindIcon}
 			indent={12}
+			class="font-sans"
 		/>
 	{/if}
 </div>

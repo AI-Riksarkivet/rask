@@ -5,21 +5,22 @@
 	//
 	// A section with an editor, a draft or a typed confirmation must sit under `{#key table}`, or it carries over when
 	// the reader goes to another table.
-	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
-	import { Database, RefreshCw, ShieldAlert } from '@lucide/svelte';
+	import ObjectAccess from '#lib/access/ObjectAccess.svelte';
+	import { RefreshCw, ShieldAlert } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatBytes } from '@ui-kit/core/utils';
-	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import { partErrored, type TableStats, type TableDetail, type TableTag } from './catalog';
 	import { fetchTableDetail } from './remote/catalog.api';
 	import { fetchWarehouse } from './remote/warehouses.api.ts';
 	import CatalogName from './CatalogName.svelte';
+	import { KIND_ICONS } from '#lib/kind-icons.ts';
 	import ConnectSnippets from './ConnectSnippets.svelte';
+	import { addressTab } from './address-tab.svelte.ts';
 	import DetailTabs from './DetailTabs.svelte';
 	import TableHistory from './TableHistory.svelte';
 	import TableLineage from './TableLineage.svelte';
@@ -38,24 +39,15 @@
 	import TableHealth from './table-detail/TableHealth.svelte';
 	import TableSettings from './table-detail/TableSettings.svelte';
 	import type { SchemaField } from './table-detail/type-name';
+	import Fact from '#lib/Fact.svelte';
 
 	let { table, scope }: { table: string; scope: Scope } = $props();
 
-	const TABS = ['overview', 'preview', 'versions', 'lineage', 'connect', 'access'];
+	const TABS = ['overview', 'preview', 'versions', 'lineage', 'connect', 'access'] as const;
 	/** The catalog answers these metadata keys and refuses to have one written. */
 	const RESERVED_PREFIX = 'rask.';
-	// Read from the URL. Kept in state and written to the URL by an effect, a `?tab=` link can be lost on load.
-	const tab = $derived.by(() => {
-		const wanted = page.url.searchParams.get('tab') ?? 'overview';
-		return TABS.includes(wanted) ? wanted : 'overview';
-	});
-	function selectTab(next: string): void {
-		const url = new URL(page.url.href);
-		if (next === 'overview') url.searchParams.delete('tab');
-		else url.searchParams.set('tab', next);
-		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the current page's own URL with a new tab parameter
-		goto(url, { replace: true, reset: false });
-	}
+	const address = addressTab(TABS);
+	const tab = $derived(address.active);
 
 	const detailRead = $derived(fetchTableDetail({ table }));
 	const answer = $derived(detailRead.current);
@@ -156,13 +148,13 @@
 {/snippet}
 
 <ScopeCheck {scope} kind="table" id={table} />
-<div class="flex w-full min-w-0 flex-col gap-6 px-6 py-6 md:px-8">
+<div class="flex w-full min-w-0 flex-col gap-6 px-6 py-6">
 	<header class="flex flex-col gap-1.5">
 		<div class="flex flex-wrap items-center gap-2.5">
-			<Database aria-hidden="true" class="text-muted-foreground size-4" />
+			<KIND_ICONS.table aria-hidden="true" class="text-muted-foreground size-4" />
 			<CatalogName id={table} kind="table" />
 			{#if detail?.describe.version != null}
-				<Badge variant="secondary" class="font-mono normal-case">v{detail.describe.version}</Badge>
+				<Badge variant="secondary">v{detail.describe.version}</Badge>
 			{/if}
 			{#if detail !== null && !detail.declared}
 				<div class="ml-auto">
@@ -227,7 +219,7 @@
 		{/key}
 	{:else}
 		<div class="flex flex-col gap-4">
-			<DetailTabs tabs={TABS} active={tab} onselect={selectTab} />
+			<DetailTabs tabs={[...TABS]} active={tab} onselect={address.select} />
 			{#if tab === 'preview'}
 				{#key table}
 					<TablePreview {table} {tags} fields={schemaFields} />
@@ -250,55 +242,28 @@
 				<ConnectSnippets id={table} kind="table" />
 			{:else if tab === 'access'}
 				<section aria-labelledby="access-heading" class="flex flex-col gap-2">
-					<h2
-						id="access-heading"
-						class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
-					>
-						Access
-					</h2>
+					<h2 id="access-heading" class="text-base">Access</h2>
 					{#key table}
-						<GrantsPanel kind="table" id={table} />
+						<ObjectAccess kind="table" id={table} />
 					{/key}
 				</section>
 			{:else}
 				<section aria-labelledby="stats-heading" class="flex flex-col gap-2">
-					<h2
-						id="stats-heading"
-						class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
-					>
-						Stats
-					</h2>
+					<h2 id="stats-heading" class="text-base">Stats</h2>
 					{#if partErrored(detail.stats)}
-						<p class="text-muted-foreground text-[0.8125rem]">
-							The stats could not be read right now.
-						</p>
+						<p class="text-muted-foreground text-sm">The stats could not be read right now.</p>
 					{:else}
 						<dl class="flex flex-wrap gap-x-8 gap-y-2 text-sm" data-testid="table-stats">
-							<div class="flex flex-col">
-								<dt class="text-muted-foreground text-[0.8125rem]">Rows</dt>
-								<dd class="font-mono">{stats?.num_rows ?? '—'}</dd>
-							</div>
-							<div class="flex flex-col">
-								<dt class="text-muted-foreground text-[0.8125rem]">Size</dt>
-								<dd class="font-mono">{formatBytes(stats?.total_bytes)}</dd>
-							</div>
-							<div class="flex flex-col">
-								<dt class="text-muted-foreground text-[0.8125rem]">Indexes</dt>
-								<dd class="font-mono">{stats?.num_indices ?? 0}</dd>
-							</div>
+							<Fact name="Rows">{stats?.num_rows ?? '—'}</Fact>
+							<Fact name="Size">{formatBytes(stats?.total_bytes)}</Fact>
+							<Fact name="Indexes">{stats?.num_indices ?? 0}</Fact>
 							{#if detail.format}
-								<div class="flex flex-col">
-									<dt class="text-muted-foreground text-[0.8125rem]">Format</dt>
-									<dd>{detail.format.name}, storage version {detail.format.storage_version}</dd>
-								</div>
+								<Fact name="Format"
+									>{detail.format.name}, storage version {detail.format.storage_version}</Fact
+								>
 							{/if}
 							{#if detail.describe.location}
-								<div class="flex min-w-0 flex-col">
-									<dt class="text-muted-foreground text-[0.8125rem]">Location</dt>
-									<dd class="font-mono text-[0.8125rem] [overflow-wrap:anywhere]">
-										{detail.describe.location}
-									</dd>
-								</div>
+								<Fact name="Location" code>{detail.describe.location}</Fact>
 							{/if}
 						</dl>
 					{/if}

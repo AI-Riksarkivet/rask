@@ -23,12 +23,13 @@ export function durationMs(text: string): number | null {
 const parameterOf = (params: Record<string, string>, type: string): string | undefined =>
 	Object.entries(params).find(([name, t]) => t === type && name !== 'current_time')?.[0];
 
-/** A condition's window in words ("for 1h, until 2026-11-11 21:30:26 UTC+01:00"), or `null` when the grant is
- *  permanent or its condition takes no duration. */
-export function timeBoxLabel(
-	condition: components['schemas']['TupleCondition'] | null | undefined,
+type Condition = components['schemas']['TupleCondition'] | null | undefined;
+
+/** How long a condition lets its grant last, and when that ends where the grant says when it began. */
+function windowOf(
+	condition: Condition,
 	conditions: ModelConditions,
-): string | null {
+): { duration: string; endsAt: number | null } | null {
 	if (!condition) return null;
 	const params = conditions[condition.name];
 	if (!params) return null;
@@ -39,7 +40,20 @@ export function timeBoxLabel(
 	const start = startParam === undefined ? undefined : condition.context?.[startParam];
 	const opened = typeof start === 'string' ? Date.parse(start) : Number.NaN;
 	const ms = durationMs(duration);
-	return Number.isNaN(opened) || ms === null
-		? `for ${duration}`
-		: `for ${duration}, until ${formatZoned(opened + ms)}`;
+	return { duration, endsAt: Number.isNaN(opened) || ms === null ? null : opened + ms };
+}
+
+/** When a time-boxed grant ends, or `null` when it is permanent or does not say. */
+export function endOf(condition: Condition, conditions: ModelConditions): string | null {
+	const endsAt = windowOf(condition, conditions)?.endsAt ?? null;
+	return endsAt === null ? null : new Date(endsAt).toISOString();
+}
+
+/** A condition's window in words ("for 1h, until 2026-11-11 21:30:26 UTC+01:00"), or `null` when the grant is
+ *  permanent or its condition takes no duration. */
+export function timeBoxLabel(condition: Condition, conditions: ModelConditions): string | null {
+	const window = windowOf(condition, conditions);
+	if (window === null) return null;
+	const { duration, endsAt } = window;
+	return endsAt === null ? `for ${duration}` : `for ${duration}, until ${formatZoned(endsAt)}`;
 }

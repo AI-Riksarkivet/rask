@@ -3,13 +3,13 @@
 	// bearer.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
-	import * as Empty from '@ui-kit/core/empty';
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
 	import { Select } from '@ui-kit/core/select';
-	import { requestBinary } from '#lib/http.ts';
+	import { requestBinary } from '#lib/api/client.ts';
 	import { CATALOG_API } from '#lib/upstreams.ts';
 	import { holdsFiles, type SchemaField } from './type-name';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { table, fields }: { table: string; fields: SchemaField[] } = $props();
 
@@ -51,42 +51,28 @@
 </script>
 
 <section class="mb-5" aria-labelledby="blob-heading">
-	<h2
-		id="blob-heading"
-		class="text-muted-foreground mb-2 text-[0.8125rem] tracking-wider uppercase"
-	>
-		Blob preview
-	</h2>
+	<h2 id="blob-heading" class="mb-2 text-base">Blob preview</h2>
 	{#if blobColumns.length === 0}
-		<Empty.Root size="sm" align="start" class="py-0">
-			<Empty.Description class="group-data-[size=sm]/empty:text-sm"
-				>No blob columns on this table.</Empty.Description
-			>
-		</Empty.Root>
+		<NothingHere>No blob columns on this table.</NothingHere>
 	{:else}
 		<div class="mb-1.5 flex flex-wrap items-end gap-1.5">
 			<Select
 				bind:value={blobCol}
 				ariaLabel="Blob column"
-				placeholder="column…"
+				placeholder="Pick a column"
 				options={blobColumns.map((c) => ({ value: c, label: c }))}
 			/>
 			<Field.Root label="Row number">
 				{#snippet children(control)}
-					<Input
-						{...control}
-						class="h-7 w-38 font-mono text-[0.8125rem]"
-						type="number"
-						min="0"
-						bind:value={blobRow}
-					/>
+					<Input {...control} class="w-38" type="number" min="0" bind:value={blobRow} />
 				{/snippet}
 			</Field.Root>
-			<Button size="sm" disabled={!blobCol || blobRow == null} onclick={previewBlob}>Preview</Button
+			<Button variant="secondary" disabled={!blobCol || blobRow == null} onclick={previewBlob}
+				>Preview</Button
 			>
 		</div>
 		{#if blobError}
-			<Alert.Root live="assertive" variant="destructive" size="sm" class="text-[0.8125rem]">
+			<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm">
 				<Alert.Title>Blob unavailable — {blobError}</Alert.Title>
 			</Alert.Root>
 		{/if}
@@ -98,7 +84,7 @@
 				</p>
 			{:else}
 				<img
-					class="border-border mt-2.5 block max-h-80 max-w-full border"
+					class="mt-2.5 block max-h-80 max-w-full rounded-lg border"
 					src={blobSrc}
 					alt="blob preview"
 					onerror={() => (blobFailed = true)}

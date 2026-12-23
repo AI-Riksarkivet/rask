@@ -1,6 +1,7 @@
 <script lang="ts">
 	// Updates or deletes the rows a SQL filter picks. Needs `can_write_data`. A delete, and an update with no filter,
 	// which changes every row, need the table's name typed.
+	import { Plus } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
@@ -111,29 +112,19 @@
 	</p>
 	<Field.Root label="Row filter" class="mb-1.5">
 		{#snippet children(control)}
-			<Input
-				{...control}
-				class="h-7 font-mono text-[0.8125rem]"
-				bind:value={rowPredicate}
-				placeholder="id > 3"
-			/>
+			<Input {...control} class="font-mono" bind:value={rowPredicate} placeholder="id > 3" />
 		{/snippet}
 	</Field.Root>
 	{#each rowSets as s, i (i)}
 		<div class="mb-1.5 flex items-end gap-2">
 			<Field.Root label="Column {i + 1}" class="w-44">
 				{#snippet children(control)}
-					<Input {...control} class="h-7 font-mono text-[0.8125rem]" bind:value={s.column} />
+					<Input {...control} class="font-mono" bind:value={s.column} />
 				{/snippet}
 			</Field.Root>
 			<Field.Root label="New value {i + 1}" class="flex-1">
 				{#snippet children(control)}
-					<Input
-						{...control}
-						class="h-7 font-mono text-[0.8125rem]"
-						bind:value={s.expression}
-						placeholder="price * 2"
-					/>
+					<Input {...control} class="font-mono" bind:value={s.expression} placeholder="price * 2" />
 				{/snippet}
 			</Field.Root>
 		</div>
@@ -143,10 +134,10 @@
 		size="sm"
 		onclick={() => (rowSets = [...rowSets, { column: '', expression: '' }])}
 	>
-		+ add a column
+		<Plus aria-hidden="true" /> Add a column
 	</Button>
 	{#if rowSetPartial}
-		<Alert.Root variant="warning" size="sm" role="status" class="text-[0.8125rem]">
+		<Alert.Root variant="warning" size="sm" role="status" class="text-sm">
 			<Alert.Title>
 				A column is missing its new value, or a new value its column. Fill in both or clear both; a
 				half-filled pair is never dropped silently.
@@ -174,7 +165,7 @@
 				live={rowMsg.ok ? 'polite' : 'assertive'}
 				variant={rowMsg.ok ? 'success' : 'destructive'}
 				size="sm"
-				class="w-auto text-[0.8125rem]"
+				class="w-auto text-sm"
 			>
 				<Alert.Title>{rowMsg.text}</Alert.Title>
 			</Alert.Root>

@@ -124,7 +124,7 @@ const PLACES: {
 		place: 'the Warehouses list',
 		path: '/projects/acme/warehouses',
 		refusals: [
-			{ deny: ['can_create_warehouse'], gone: buttons('deactivate', 'Provision') },
+			{ deny: ['can_create_warehouse'], gone: buttons('Deactivate', 'Provision') },
 			{ deny: ['can_administer'], gone: buttons('Delete warehouse acme') },
 		],
 	},

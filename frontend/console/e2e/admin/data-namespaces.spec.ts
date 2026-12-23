@@ -106,15 +106,15 @@ test('lists one sortable row per namespace with table counts and the labels each
 	const bronze = page.locator('tr', { has: nsLink(page, 'acme-wh$bronze') });
 	// The warehouse has a column of its own.
 	await expect(
-		await cellUnder(page, nsLink(page, 'acme-wh$bronze'), 'namespace'),
+		await cellUnder(page, nsLink(page, 'acme-wh$bronze'), 'Namespace'),
 	).not.toContainText('acme-wh ›');
 	await expect(bronze).toContainText('1');
 	await expect(bronze.locator('[data-slot="label-chips"]')).toHaveText('raw');
 	await expect(bronze).toContainText('acme-wh');
 	const gold = page.locator('tr', { has: nsLink(page, 'acme-wh$gold') });
 	// Two of its own, and two in the namespace `deep` beneath it.
-	await expect(await cellUnder(page, nsLink(page, 'acme-wh$gold'), 'tables')).toHaveText('4');
-	await expect(await cellUnder(page, nsLink(page, 'acme-wh$gold$deep'), 'tables')).toHaveText('2');
+	await expect(await cellUnder(page, nsLink(page, 'acme-wh$gold'), 'Tables')).toHaveText('4');
+	await expect(await cellUnder(page, nsLink(page, 'acme-wh$gold$deep'), 'Tables')).toHaveText('2');
 	await expect(gold.locator('[data-slot="label-chips"]')).toHaveText('owner=research');
 	const silver = page.locator('tr', { has: nsLink(page, 'acme-wh$silver') });
 	await expect(silver).toContainText('0');

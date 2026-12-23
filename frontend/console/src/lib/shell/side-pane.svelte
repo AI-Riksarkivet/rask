@@ -85,7 +85,7 @@
 	>
 		{#if column.open}
 			<!-- The landmark already has this name. -->
-			<span aria-hidden="true" class="text-muted-foreground truncate text-[0.6875rem] uppercase"
+			<span aria-hidden="true" class="text-muted-foreground truncate text-xs font-medium"
 				>{title}</span
 			>
 		{/if}

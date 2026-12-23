@@ -87,9 +87,9 @@
 	<AlertDialog.Content>
 		<AlertDialog.Title>Delete project {project}</AlertDialog.Title>
 		<AlertDialog.Description>
-			This revokes every grant on <span class="font-mono">project:{project}</span> and removes its record.
-			It touches no data — a project delete deliberately has no cascade, so its warehouses and their buckets
-			must be deleted one level at a time first.
+			This revokes every grant on the project and removes its record. It touches no data — a project
+			delete deliberately has no cascade, so its warehouses and their buckets must be deleted one
+			level at a time first.
 		</AlertDialog.Description>
 
 		{#if failure}
@@ -111,7 +111,7 @@
 							{#each blockers as id (id)}
 								<li>
 									<Link
-										class="bg-muted text-foreground inline-flex items-center gap-1 px-1.5 font-mono hover:underline"
+										class="bg-muted text-foreground inline-flex items-center gap-1 rounded-sm px-1.5 hover:underline"
 										href={warehouseHref(project, id)}
 									>
 										{id}<ExternalLink size={12} aria-hidden="true" />
@@ -128,7 +128,7 @@
 		<!-- Kept on screen while `force` is on: a forced retry can fail for another reason, and the person
 		     must still be able to turn it off. -->
 		{#if protectedRefusal || force}
-			<label class="text-muted-foreground flex items-start gap-2 text-[0.8125rem]">
+			<label class="text-muted-foreground flex items-start gap-2 text-sm">
 				<Checkbox
 					class="mt-px"
 					bind:checked={force}

@@ -6,12 +6,11 @@
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as Alert from '@ui-kit/core/alert';
-	import { Badge } from '@ui-kit/core/badge';
-	import * as Empty from '@ui-kit/core/empty';
+	import PolicyBadges from './PolicyBadges.svelte';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
-
+	import NothingHere from '#lib/NothingHere.svelte';
 	import {
 		policyDraftOf,
 		policyRequestFrom,
@@ -121,11 +120,23 @@
 	}
 </script>
 
-<section class="mb-6 flex flex-col gap-1.5 text-[0.8125rem]">
-	<h2 class="m-0 text-sm">Maintenance policy</h2>
+<section class="mb-6 flex flex-col gap-1.5 text-sm">
+	<div class="flex min-h-7 items-center gap-2">
+		<h2 class="m-0 text-base">Maintenance policy</h2>
+		{#if changeable && !editing && (part === 'none' || part === 'set')}
+			<Button variant="secondary" size="sm" class="ml-auto" onclick={startEdit}
+				>{part === 'none' ? 'Set policy' : 'Edit'}</Button
+			>
+			{#if policy}
+				<Button variant="destructive" size="sm" disabled={busy} onclick={() => (removing = policy)}>
+					<Trash2 size={12} /> Remove
+				</Button>
+			{/if}
+		{/if}
+	</div>
 	<p class="text-muted-foreground max-w-[78ch]">
-		This policy governs every table under <span class="font-mono">{ns}</span> that has none of its own
-		and none on a namespace nearer to it. A version that a tag names is never cleaned up.
+		This policy governs every table in {catalogPath(ns)} that has none of its own and none on a namespace
+		nearer to it. A version that a tag names is never cleaned up.
 	</p>
 	{#if editing}
 		<PolicyFields bind:draft {busy} onsave={save} oncancel={() => (editing = false)} />
@@ -136,45 +147,17 @@
 	{:else if part === 'unavailable'}
 		<Alert.Root variant="warning" size="sm">
 			<Alert.Title>
-				Policy unavailable right now — not shown to avoid an overwriting edit against a stale read.
+				The policy could not be read right now, so it is not offered for editing: a save from an old
+				read could overwrite it.
 			</Alert.Title>
 		</Alert.Root>
 	{:else if policy}
-		<div class="flex flex-wrap items-center gap-1.5">
-			{#if policy.retention_days}<Badge variant="secondary" class="font-mono normal-case"
-					>retention {policy.retention_days}d</Badge
-				>{/if}
-			{#if policy.retain_versions}<Badge variant="secondary" class="font-mono normal-case"
-					>keep last {policy.retain_versions}</Badge
-				>{/if}
-			{#if policy.compact_interval_hours}<Badge variant="secondary" class="font-mono normal-case"
-					>every {policy.compact_interval_hours}h</Badge
-				>{/if}
-			{#if policy.target_rows_per_fragment}<Badge variant="secondary" class="font-mono normal-case"
-					>target {policy.target_rows_per_fragment} rows/frag</Badge
-				>{/if}
-			{#if !policy.compact_enabled}<Badge variant="warning" class="font-mono normal-case"
-					>maintenance off</Badge
-				>{/if}
-			{#if changeable}
-				<Button variant="ghost" size="sm" onclick={startEdit}>Edit</Button>
-				<Button variant="destructive" size="sm" disabled={busy} onclick={() => (removing = policy)}>
-					<Trash2 size={12} /> Remove
-				</Button>
-			{/if}
-		</div>
+		<div class="flex flex-wrap items-center gap-1.5"><PolicyBadges {policy} /></div>
 	{:else}
-		<Empty.Root size="sm" align="start" layout="horizontal" class="py-1">
-			<Empty.Description
-				>No policy here. The nearest namespace above it that has one applies, then the project’s,
-				then the estate’s defaults.</Empty.Description
-			>
-			{#if changeable}
-				<Empty.Content>
-					<Button variant="ghost" size="sm" onclick={startEdit}>Set policy</Button>
-				</Empty.Content>
-			{/if}
-		</Empty.Root>
+		<NothingHere>
+			No policy here. The nearest namespace above it that has one applies, then the project’s, then
+			the estate’s defaults.
+		</NothingHere>
 	{/if}
 
 	{#if shownError}

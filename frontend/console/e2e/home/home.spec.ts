@@ -171,7 +171,7 @@ test('Home carries the wordmark alone, what needs attention, and the recently ch
 
 	const recent = page.getByTestId('recent-tables');
 	const pages = recent.getByRole('row').filter({ hasText: 'acme-wh › raw › pages' });
-	await expect(pages).toContainText('insert');
+	await expect(pages).toContainText('Insert');
 	await expect(pages).toContainText('Ada Lind');
 	await expect(recent.getByRole('row').filter({ hasText: 'notes' })).toContainText('Bo Ek');
 	await expect(recent.getByRole('link', { name: 'acme-wh › raw › pages' })).toHaveAttribute(
@@ -311,7 +311,7 @@ test('a table whose newest change ended it is not asked for its last pass, and i
 		.getByTestId('recent-tables')
 		.getByRole('row')
 		.filter({ hasText: 'acme-wh › raw › gone' });
-	await expect(gone).toContainText('drop table');
+	await expect(gone).toContainText('Drop table');
 	await expect(gone.getByRole('link')).toHaveCount(0);
 	expect(asked.filter((path) => path.includes('acme-wh%24raw%24gone'))).toEqual([]);
 });
@@ -331,7 +331,7 @@ test('Home and the Tables list are walked by keyboard alone', async ({ page }) =
 	const pagesLink = page.getByRole('link', { name: 'pages', exact: true });
 	await expect(pagesLink).toBeVisible();
 	// Enter on the table head reverses the order.
-	const head = page.getByRole('button', { name: 'table', exact: true });
+	const head = page.getByRole('button', { name: 'Table', exact: true });
 	await tabTo(page, head);
 	await page.keyboard.press('Enter');
 	await page.keyboard.press('Enter');

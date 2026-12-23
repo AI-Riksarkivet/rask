@@ -18,14 +18,12 @@
 <Popover.Root>
 	<Popover.Trigger
 		data-slot="badge"
-		class={cn(
-			badgeVariants({ variant: 'outline' }),
-			'hover:bg-accent cursor-pointer font-mono tracking-normal normal-case',
-		)}>{text}</Popover.Trigger
+		class={cn(badgeVariants({ variant: 'outline' }), 'hover:bg-accent cursor-pointer')}
+		>{text}</Popover.Trigger
 	>
 	<!-- Bits UI sets `aria-haspopup="dialog"` on the trigger but no role on the content. -->
 	<Popover.Content
-		class="w-auto max-w-[calc(100vw-2rem)] px-3 py-2 text-[0.8125rem]"
+		class="w-auto max-w-[calc(100vw-2rem)] px-3 py-2 text-sm"
 		align="start"
 		role="dialog"
 		aria-label="Label {text}"

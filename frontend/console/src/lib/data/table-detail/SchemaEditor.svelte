@@ -137,9 +137,7 @@
 
 <div class="flex flex-col gap-6">
 	{#if fields.length === 0}
-		<p class="text-muted-foreground text-[0.8125rem]">
-			The schema of this table could not be read.
-		</p>
+		<p class="text-muted-foreground text-sm">The schema of this table could not be read.</p>
 	{:else}
 		<div bind:this={rowsEl}>
 			<Table.Root aria-label="Columns of {table}">
@@ -173,13 +171,15 @@
 											<!-- The field opens on the reader's own click. -->
 											<!-- svelte-ignore a11y_autofocus -->
 											<Input
-												class="h-7 w-40 font-mono text-[0.8125rem]"
+												size="sm"
+												class="w-40 font-mono"
 												bind:value={renameTo}
 												aria-label="New name for {f.name}"
 												autofocus
 											/>
 										{:else}
 											<Select
+												size="sm"
 												bind:value={retypeTo}
 												ariaLabel="New type for {f.name}"
 												placeholder="Pick a type"
@@ -271,7 +271,7 @@
 		}}
 	>
 		<Field.Set>
-			<Field.Legend>Add a column</Field.Legend>
+			<Field.Legend class="mb-2">Add a column</Field.Legend>
 			<Field.Group>
 				<Field.Root label="Column name">
 					{#snippet children(control)}

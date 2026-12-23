@@ -5,8 +5,8 @@
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
 	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
-	import * as Empty from '@ui-kit/core/empty';
 	import { dropTableIndex } from '../remote/catalog.api';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	interface IndexRow {
 		index_name?: string;
@@ -65,18 +65,12 @@
 	{#if !indexes}
 		<p class="text-muted-foreground text-sm">The indexes could not be read right now.</p>
 	{:else if indexes.length === 0}
-		<Empty.Root size="sm" align="start" class="py-0">
-			<Empty.Description class="group-data-[size=sm]/empty:text-sm"
-				>No indexes on this table.</Empty.Description
-			>
-		</Empty.Root>
+		<NothingHere>No indexes on this table.</NothingHere>
 	{:else}
 		<ul class="mb-1.5 flex flex-wrap items-center gap-1.5" aria-label="Indexes on this table">
 			{#each indexes as ix (ix.index_name)}
 				<li>
-					<Badge
-						variant="outline"
-						class="h-auto gap-1 py-0.5 pr-0.5 font-mono tracking-normal normal-case"
+					<Badge variant="outline" class="h-auto gap-1 py-0.5 pr-0.5 font-mono"
 						>{ix.index_name}<span class="text-muted-foreground">
 							· {(ix.columns ?? []).join(', ')}{ix.index_type ? ` · ${ix.index_type}` : ''}</span
 						>
@@ -84,7 +78,7 @@
 							variant="ghost"
 							size="icon-xs"
 							class="size-4"
-							aria-label="drop index {ix.index_name}"
+							aria-label="Drop index {ix.index_name}"
 							disabled={ixBusy}
 							onclick={() => askDrop(ix.index_name)}>×</Button
 						></Badge
@@ -97,7 +91,7 @@
 		Indexes are built on your own compute against this table; the catalog does not build them.
 	</p>
 	{#if ixError && !confirmOpen}
-		<Alert.Root live="assertive" variant="destructive" size="sm" class="mt-2 text-[0.8125rem]">
+		<Alert.Root live="assertive" variant="destructive" size="sm" class="mt-2 text-sm">
 			<Alert.Title>{ixError}</Alert.Title>
 		</Alert.Root>
 	{/if}

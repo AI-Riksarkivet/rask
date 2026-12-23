@@ -55,21 +55,23 @@ function ask(key: string): void {
 
 export type PrincipalLabel = { text: string; title: string | null };
 
-/** A principal's name, or the key itself until a name is known and when there is none. Reactive. It may be called while
- *  rendering, because nothing reactive is written before the answer. */
+/** A principal's display name, else its email, else the key, which is also shown until the answer is there. Reactive. It
+ *  may be called while rendering, because nothing reactive is written before the answer. */
 export function principalLabel(key: string): PrincipalLabel {
 	const machine = machineOf(key);
 	if (machine !== null) return { text: machineName(machine), title: machineDescription(machine) };
 	if (!isPrincipalKey(key)) return { text: key, title: null };
 	ask(key);
 	const name = answered.get(key);
-	if (!name?.display_name) return { text: key, title: null };
-	return { text: name.display_name, title: name.email ? `${name.email} · ${key}` : key };
+	if (name?.display_name)
+		return { text: name.display_name, title: name.email ? `${name.email} · ${key}` : key };
+	return name?.email ? { text: name.email, title: key } : { text: key, title: null };
 }
 
-/** A principal's name if it is already known, else the key. It asks for nothing. */
+/** As `principalLabel`'s text, from what is already known. It asks for nothing. */
 export function principalWords(key: string): string {
 	const machine = machineOf(key);
 	if (machine !== null) return machineName(machine);
-	return answered.get(key)?.display_name || key;
+	const name = answered.get(key);
+	return name?.display_name || name?.email || key;
 }

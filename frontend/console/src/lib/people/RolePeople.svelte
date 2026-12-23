@@ -4,7 +4,6 @@
 	import { Button } from '@ui-kit/core/button';
 	import { Select } from '@ui-kit/core/select';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import { Subject } from '#lib/access/identity/index.ts';
@@ -26,6 +25,7 @@
 	import PrincipalField from './PrincipalField.svelte';
 	import { roleRefusedInWords } from './refused.ts';
 	import RoleOwners from './RoleOwners.svelte';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let {
 		project,
@@ -63,10 +63,10 @@
 	let busy = $state(false);
 	let message = $state<{ ok: boolean; text: string } | null>(null);
 	const roleOptions = $derived([
-		{ value: OTHER, label: 'a principal…' },
+		{ value: OTHER, label: 'A person' },
 		...roles
 			.filter((r) => r.id !== role.id && !assignees.some((a) => a.user === roleSubject(r)))
-			.map((r) => ({ value: roleSubject(r), label: `role ${r.name}` })),
+			.map((r) => ({ value: roleSubject(r), label: `Role ${r.name}` })),
 	]);
 	const chosen = $derived(pick === OTHER ? typed.trim() : pick);
 
@@ -117,9 +117,7 @@
 	aria-label={`People in role ${role.name}`}
 	data-testid="role-assignees"
 >
-	<h2 class="text-muted-foreground m-0 text-[0.6875rem] tracking-[0.05em] uppercase">
-		In this role
-	</h2>
+	<h2 class="m-0 text-sm">In this role</h2>
 	{#if answer === undefined}
 		<Spinner label="Reading who owns it and who is in it…" showLabel />
 	{:else if !answer.ok}
@@ -132,14 +130,12 @@
 			</Alert.Title>
 		</Alert.Root>
 	{:else if assignees.length === 0}
-		<Empty.Root size="sm" align="start" class="py-1">
-			<Empty.Description>No one is in this role.</Empty.Description>
-		</Empty.Root>
+		<NothingHere>No one is in this role.</NothingHere>
 	{:else}
 		<ul class="m-0 flex list-none flex-col gap-1 p-0" aria-label={`Assignees of role ${role.name}`}>
 			{#each assignees as { user, since } (user)}
 				{@const nested = roleIdOf(user)}
-				<li class="flex flex-wrap items-center gap-2 text-[0.8125rem]" data-testid="assignee">
+				<li class="flex flex-wrap items-center gap-2 text-sm" data-testid="assignee">
 					{#if nested !== null}<span>role {roleName(nested)}</span>{/if}
 					<Subject value={user} />
 					<span class="text-muted-foreground">since <Since at={since} /></span>
@@ -152,7 +148,7 @@
 							aria-label={`Remove ${principalKey(user)} from role ${role.name}`}
 							onclick={() => (leaving = user)}
 						>
-							<Trash2 size={12} /> remove
+							<Trash2 size={12} /> Remove
 						</Button>
 					{/if}
 				</li>
@@ -174,12 +170,13 @@
 			{/if}
 			{#if pick === OTHER}
 				<PrincipalField
+					class="flex-[1_1_260px]"
 					bind:value={typed}
 					label={`Principal to add to role ${role.name}`}
 					searchable={managed}
 				/>
 			{/if}
-			<Button size="sm" type="submit" disabled={busy || !chosen}>Add</Button>
+			<Button type="submit" disabled={busy || !chosen}>Add</Button>
 		</form>
 	{/if}
 

@@ -77,13 +77,13 @@
 	aria-label={`Owners of role ${role.name}`}
 	data-testid="role-owners"
 >
-	<h2 class="text-muted-foreground m-0 text-[0.6875rem] tracking-[0.05em] uppercase">Owners</h2>
+	<h2 class="m-0 text-sm">Owners</h2>
 	{#if owners.length === 0}
 		<p class="text-muted-foreground">No one owns this role.</p>
 	{:else}
 		<ul class="m-0 flex list-none flex-col gap-1 p-0">
 			{#each owners as { user, since } (user)}
-				<li class="flex flex-wrap items-center gap-2 text-[0.8125rem]" data-testid="role-owner">
+				<li class="flex flex-wrap items-center gap-2 text-sm" data-testid="role-owner">
 					<Subject value={user} />
 					<span class="text-muted-foreground">since <Since at={since} /></span>
 					{#if writable}
@@ -95,7 +95,7 @@
 							aria-label={`Remove ${principalKey(user)} as owner of role ${role.name}`}
 							onclick={() => (leaving = user)}
 						>
-							<Trash2 size={12} /> remove
+							<Trash2 size={12} /> Remove
 						</Button>
 					{/if}
 				</li>
@@ -112,8 +112,13 @@
 				void add();
 			}}
 		>
-			<PrincipalField bind:value={typed} label={`Owner to add to role ${role.name}`} searchable />
-			<Button size="sm" type="submit" disabled={busy || !typed.trim()}>Add owner</Button>
+			<PrincipalField
+				class="flex-[1_1_260px]"
+				bind:value={typed}
+				label={`Owner to add to role ${role.name}`}
+				searchable
+			/>
+			<Button type="submit" disabled={busy || !typed.trim()}>Add owner</Button>
 		</form>
 		<p class="text-muted-foreground">
 			An owner adds and removes the people in this role, and changes nothing else about it.

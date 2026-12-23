@@ -278,20 +278,20 @@
 		{
 			id: 'table',
 			accessorKey: 'id',
-			header: sortableHeader('table'),
+			header: sortableHeader('Table'),
 			cell: ({ row }) => renderSnippet(tableCell, row.original),
 		},
 		{
 			id: 'project',
 			accessorFn: (r) => r.project ?? '',
-			header: sortableHeader('project'),
+			header: sortableHeader('Project'),
 			cell: ({ row }) => renderSnippet(projectCell, row.original),
 			meta: { headerClass: 'w-32' },
 		},
 		{
 			id: 'namespace',
 			accessorKey: 'namespace',
-			header: sortableHeader('namespace'),
+			header: sortableHeader('Namespace'),
 			cell: ({ row }) => renderSnippet(nsCell, row.original),
 			meta: { headerClass: 'w-48' },
 		},
@@ -300,7 +300,7 @@
 			accessorKey: 'rows',
 			sortUndefined: 'last',
 			sortDescFirst: false,
-			header: sortableHeader('rows'),
+			header: sortableHeader('Rows'),
 			cell: ({ row }) => renderSnippet(figureCell, { row: row.original, figure: 'rows' as const }),
 			meta: { headerClass: FIGURE_HEAD, cellClass: FIGURE_CELL },
 		},
@@ -309,7 +309,7 @@
 			accessorKey: 'bytes',
 			sortUndefined: 'last',
 			sortDescFirst: false,
-			header: sortableHeader('size'),
+			header: sortableHeader('Size'),
 			cell: ({ row }) => renderSnippet(figureCell, { row: row.original, figure: 'bytes' as const }),
 			meta: { headerClass: FIGURE_HEAD, cellClass: FIGURE_CELL },
 		},
@@ -318,7 +318,7 @@
 			accessorKey: 'modified',
 			sortUndefined: 'last',
 			sortDescFirst: false,
-			header: sortableHeader('last modified'),
+			header: sortableHeader('Last modified'),
 			cell: ({ row }) =>
 				renderSnippet(figureCell, { row: row.original, figure: 'modified' as const }),
 			meta: { headerClass: 'w-56 px-2 text-right', cellClass: FIGURE_CELL },
@@ -326,7 +326,7 @@
 		{
 			id: 'labels',
 			accessorFn: (r) => labelChips(r.labels).join(' '),
-			header: sortableHeader('labels'),
+			header: sortableHeader('Labels'),
 			cell: ({ row }) => renderSnippet(labelsCell, row.original),
 			meta: { headerClass: 'w-40' },
 		},
@@ -400,30 +400,27 @@
 </script>
 
 {#snippet tableCell(row: Row)}
-	<Link
-		class="text-foreground font-mono no-underline hover:underline"
-		href={tableHref(row.project, row.id)}>{leafSegment(row.id)}</Link
+	<Link class="text-foreground underline underline-offset-2" href={tableHref(row.project, row.id)}
+		>{leafSegment(row.id)}</Link
 	>
 	{#if row.protected}<Badge variant="secondary" class="ml-1.5 align-middle">Protected</Badge>{/if}
 {/snippet}
 {#snippet projectCell(row: Row)}
-	{#if row.project}<span class="font-mono">{row.project}</span>{:else}<span
-			class="text-muted-foreground font-mono">—</span
-		>{/if}
+	{#if row.project}{row.project}{:else}<span class="text-muted-foreground">—</span>{/if}
 {/snippet}
 {#snippet labelsCell(row: Row)}
 	<LabelChips labels={row.labels} attachments={row.attachments} />
 {/snippet}
 {#snippet nsCell(row: Row)}
 	<Link
-		class="text-muted-foreground hover:text-foreground font-mono no-underline"
+		class="text-muted-foreground hover:text-foreground no-underline hover:underline"
 		href={namespaceHref(row.project, row.namespace)}>{namespaceLabel(row.namespace)}</Link
 	>
 {/snippet}
 {#snippet figureCell({ row, figure }: { row: Row; figure: 'rows' | 'bytes' | 'modified' })}
 	{@const answer = figures.get(row.id)}
 	{#if answer === undefined && !read.has(row.id)}
-		<span class="text-muted-foreground">not read</span>
+		<span class="text-muted-foreground">Not read</span>
 	{:else if answer === undefined || answer === 'reading'}
 		<Skeleton class="ml-auto h-3.5 w-14" aria-hidden="true" /><span class="sr-only">Reading</span>
 	{:else if !answer.ok}
@@ -452,7 +449,7 @@
 				: 'The tables you may see, each with its project.'}</span
 		>
 		{#if declarable.length > 0}
-			<Button variant="outline" size="sm" class="ml-auto" onclick={() => (declaring = true)}>
+			<Button class="ml-auto" onclick={() => (declaring = true)}>
 				<Plus size={12} /> Declare table
 			</Button>
 		{/if}
@@ -499,7 +496,7 @@
 			/>
 			{#if sharedWarehouse !== null}
 				<span class="text-muted-foreground ml-auto text-sm" data-testid="tables-warehouse"
-					>In warehouse <span class="text-foreground font-mono">{sharedWarehouse}</span></span
+					>In warehouse <span class="text-foreground">{sharedWarehouse}</span></span
 				>
 			{/if}
 		</div>
@@ -555,32 +552,34 @@
 >
 	{#if drawerRow}
 		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-1.5 text-sm">
-			<dt class="text-muted-foreground">table id</dt>
+			<dt class="text-muted-foreground">Table id</dt>
 			<dd class="m-0 font-mono break-all">
 				{drawerRow.id}<CopyButton value={drawerRow.id} label="table id" />
 			</dd>
-			<dt class="text-muted-foreground">namespace</dt>
+			<dt class="text-muted-foreground">Namespace</dt>
 			<dd class="m-0 break-all">
-				<Link class="font-mono" href={namespaceHref(drawerRow.project, drawerRow.namespace)}
+				<Link
+					class="underline underline-offset-2"
+					href={namespaceHref(drawerRow.project, drawerRow.namespace)}
 					>{catalogPath(drawerRow.namespace)}</Link
 				>
 			</dd>
-			<dt class="text-muted-foreground">labels</dt>
+			<dt class="text-muted-foreground">Labels</dt>
 			<dd class="m-0">
 				<LabelChips labels={drawerRow.labels} attachments={drawerRow.attachments} />
 			</dd>
 		</dl>
 		<div class="flex gap-2">
-			<Button variant="outline" size="sm" href={tableHref(drawerRow.project, drawerRow.id)}
+			<Button variant="secondary" size="sm" href={tableHref(drawerRow.project, drawerRow.id)}
 				>Open detail</Button
 			>
 			<Button
-				variant="outline"
+				variant="secondary"
 				size="sm"
 				href={tableHref(drawerRow.project, drawerRow.id, 'tab=preview')}>Preview</Button
 			>
 			<Button
-				variant="outline"
+				variant="secondary"
 				size="sm"
 				href={tableHref(drawerRow.project, drawerRow.id, 'tab=access')}>Access</Button
 			>

@@ -45,17 +45,10 @@
 			busy = false;
 		}
 	}
-
-	const FIELD = 'w-44 font-mono';
 </script>
 
 <section aria-labelledby="provision-heading">
-	<h2
-		id="provision-heading"
-		class="text-muted-foreground mt-5 mb-2 text-xs tracking-[0.06em] uppercase"
-	>
-		Provision
-	</h2>
+	<h2 id="provision-heading" class="mt-5 mb-2 text-base">Provision</h2>
 	<form
 		class="flex flex-wrap items-start gap-3"
 		onsubmit={(e) => {
@@ -65,12 +58,12 @@
 	>
 		<Field.Root label="Warehouse id">
 			{#snippet children(control)}
-				<Input {...control} class={FIELD} bind:value={draft.id} placeholder="acme-wh" />
+				<Input {...control} class="w-44" bind:value={draft.id} placeholder="acme-wh" />
 			{/snippet}
 		</Field.Root>
 		<Field.Root label="Bucket" description="Defaults to the id.">
 			{#snippet children(control)}
-				<Input {...control} class={FIELD} bind:value={draft.bucket} placeholder="acme-bucket" />
+				<Input {...control} class="w-44" bind:value={draft.bucket} placeholder="acme-bucket" />
 			{/snippet}
 		</Field.Root>
 		<Button

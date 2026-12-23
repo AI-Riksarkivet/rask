@@ -205,7 +205,7 @@ test('label chips, muted text and primary fills clear WCAG AA contrast in light 
 		for (const hovered of [false, true]) {
 			if (hovered) await count.hover();
 			else await page.mouse.move(0, 0);
-			const [card] = await ratios('a[href="/projects/acme"] [data-slot="card"] > div:last-child');
+			const [card] = await ratios('a[href="/projects/acme"] > div:last-child');
 			expect(card?.ratio, `card count, dark=${dark}, hovered=${hovered}`).toBeGreaterThanOrEqual(
 				4.5,
 			);
@@ -268,12 +268,12 @@ test('the label filter narrows the tables to those carrying it, in the URL, and 
 	const row = (name: string) => page.getByRole('link', { name, exact: true });
 	// The table column shows the table's own name, the namespace column its path inside the warehouse. All rows share the
 	// warehouse, so it stands once above them.
-	await expect(await cellUnder(page, row('a'), 'table')).not.toContainText('›');
-	await expect(await cellUnder(page, row('a'), 'namespace')).toHaveText('raw');
+	await expect(await cellUnder(page, row('a'), 'Table')).not.toContainText('›');
+	await expect(await cellUnder(page, row('a'), 'Namespace')).toHaveText('raw');
 	await expect(page.getByTestId('tables-warehouse')).toHaveText('In warehouse acme');
 	await expect(page.locator('tbody')).not.toContainText('acme ›');
-	await expect(await cellUnder(page, row('a'), 'labels')).toHaveText(/owner=data-eng\s*pii/);
-	await expect(await cellUnder(page, row('c'), 'labels')).toHaveText('owner=research');
+	await expect(await cellUnder(page, row('a'), 'Labels')).toHaveText(/owner=data-eng\s*pii/);
+	await expect(await cellUnder(page, row('c'), 'Labels')).toHaveText('owner=research');
 
 	await page.getByLabel('Label filter').click();
 	await page.getByRole('option', { name: 'pii' }).click();
@@ -336,9 +336,9 @@ test('the list shows each table’s rows, size and last change, 25 a page, read 
 	await seed(page, { 'GET /management/v1/tables': { tables: ids }, ...figureRoutes(30) });
 	await page.goto('/projects/acme/tables');
 	const first = page.getByRole('link', { name: 't01', exact: true });
-	await expect(await cellUnder(page, first, 'rows')).toHaveText('10');
-	await expect(await cellUnder(page, first, 'size')).toHaveText('1 KiB');
-	await expect(await cellUnder(page, first, 'last modified')).toContainText('2026-12-01');
+	await expect(await cellUnder(page, first, 'Rows')).toHaveText('10');
+	await expect(await cellUnder(page, first, 'Size')).toHaveText('1 KiB');
+	await expect(await cellUnder(page, first, 'Last modified')).toContainText('2026-12-01');
 	// Only the sizes of the 25 tables on this page are read.
 	await expect(page.locator('tbody tr')).toHaveCount(25);
 	await expect(page.getByText('Page 1 of 2')).toBeVisible();
@@ -348,8 +348,8 @@ test('the list shows each table’s rows, size and last change, 25 a page, read 
 	expect(await statsRead()).not.toContain('/v1/table/db1%24t26/stats');
 
 	// To sort by size the page must read the sizes of the other tables too.
-	await page.getByRole('button', { name: 'size', exact: true }).click();
-	await page.getByRole('button', { name: 'size', exact: true }).click();
+	await page.getByRole('button', { name: 'Size', exact: true }).click();
+	await page.getByRole('button', { name: 'Size', exact: true }).click();
 	await expect(page.locator('tbody tr').first()).toContainText('t30');
 	await expect(page.locator('tbody tr').first()).toContainText('30 KiB');
 	expect(new Set(await statsRead()).size).toBe(30);
@@ -379,7 +379,7 @@ test('a figure sort over more tables than it reads says so, and the tables it di
 		await route.continue();
 	});
 	await page.goto('/projects/acme/tables');
-	await page.getByRole('button', { name: 'size', exact: true }).click();
+	await page.getByRole('button', { name: 'Size', exact: true }).click();
 	await expect(page.getByTestId('figure-sort-bound')).toContainText(
 		'Sorted by the figures of the first 200 of 230 tables, in name order',
 	);
@@ -392,8 +392,8 @@ test('a figure sort over more tables than it reads says so, and the tables it di
 	await expect(page.getByTestId('figure-sort-reading')).toHaveCount(0);
 	await expect(page.getByText('Page 10 of 10')).toBeVisible();
 	const last = page.getByRole('link', { name: 't230', exact: true });
-	await expect(await cellUnder(page, last, 'size')).toHaveText('not read');
-	await expect(await cellUnder(page, last, 'rows')).toHaveText('not read');
+	await expect(await cellUnder(page, last, 'Size')).toHaveText('Not read');
+	await expect(await cellUnder(page, last, 'Rows')).toHaveText('Not read');
 	expect((await calls(page)).map((c) => c.path)).not.toContain('/v1/table/db1%24t230/stats');
 });
 
@@ -405,5 +405,5 @@ test('a search from a later page shows what it found, on its first page', async 
 	await expect(page.getByText('Page 2 of 2')).toBeVisible();
 	await page.getByPlaceholder('Search tables…').fill('t01');
 	await expect(page.getByRole('link', { name: 't01', exact: true })).toBeVisible();
-	await expect(page.getByText('Page 1 of 1')).toBeVisible();
+	await expect(page.locator('tbody tr')).toHaveCount(1);
 });

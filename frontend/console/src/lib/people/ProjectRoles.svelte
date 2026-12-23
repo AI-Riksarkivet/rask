@@ -8,7 +8,6 @@
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
@@ -26,6 +25,7 @@
 	import { refusedInWords, roleRefusedInWords } from './refused.ts';
 	import RolePeople from './RolePeople.svelte';
 	import WriteGateNote from './WriteGateNote.svelte';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { project }: { project: string } = $props();
 
@@ -121,27 +121,25 @@
 	}
 </script>
 
-<section class="flex flex-col gap-3 text-[0.8125rem]" data-testid="project-roles">
+<section class="flex flex-col gap-3 text-sm" data-testid="project-roles">
 	{#if answer === undefined}
 		<Spinner label="Reading the roles…" showLabel />
 	{:else if !answer.ok}
 		<Alert.Root variant="warning" size="sm" data-testid="roles-unread">
 			<Alert.Title>
-				The roles of project <span class="font-mono">{project}</span> could not be listed: {refusalReason(
+				The roles of project <strong>{project}</strong> could not be listed: {refusalReason(
 					answer.status,
 					answer.detail,
 				)}.
 			</Alert.Title>
 		</Alert.Root>
 	{:else if roles.length === 0}
-		<Empty.Root size="sm" align="start">
-			<Empty.Description>This project has no role yet.</Empty.Description>
-		</Empty.Root>
+		<NothingHere>This project has no role yet.</NothingHere>
 	{:else}
 		<ul class="m-0 flex list-none flex-col gap-2 p-0">
 			{#each roles as role (role.id)}
 				{@const git = managedByGit(role)}
-				<li class="border-border rounded-sm border px-3 py-2" data-testid="role-row">
+				<li class="rounded-lg border px-3 py-2" data-testid="role-row">
 					<Collapsible.Root>
 						<div class="flex flex-wrap items-center gap-2">
 							<Collapsible.Trigger
@@ -166,7 +164,7 @@
 									aria-label={`Describe role ${role.name}`}
 									onclick={() => (describing = role)}
 								>
-									<Pencil size={12} /> describe
+									<Pencil size={12} /> Describe
 								</Button>
 								<Button
 									variant="ghost"
@@ -176,7 +174,7 @@
 									aria-label={`Delete role ${role.name}`}
 									onclick={() => askDelete(role)}
 								>
-									<Trash2 size={12} /> delete
+									<Trash2 size={12} /> Delete
 								</Button>
 							{/if}
 						</div>
@@ -202,15 +200,15 @@
 		>
 			<Field.Root label="Role name" class="w-48">
 				{#snippet children(control)}
-					<Input {...control} class="text-[0.8125rem]" placeholder="stewards" bind:value={name} />
+					<Input {...control} class="text-sm" placeholder="stewards" bind:value={name} />
 				{/snippet}
 			</Field.Root>
 			<Field.Root label="What it is for (optional)" class="min-w-0 flex-[1_1_220px]">
 				{#snippet children(control)}
-					<Input {...control} class="text-[0.8125rem]" bind:value={description} />
+					<Input {...control} class="text-sm" bind:value={description} />
 				{/snippet}
 			</Field.Root>
-			<Button size="sm" type="submit" disabled={busy || !name.trim()}>Create role</Button>
+			<Button type="submit" disabled={busy || !name.trim()}>Create role</Button>
 		</form>
 	{/if}
 

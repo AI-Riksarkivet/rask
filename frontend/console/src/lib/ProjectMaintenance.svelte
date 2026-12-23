@@ -11,13 +11,13 @@
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Empty from '@ui-kit/core/empty';
 	import * as Table from '@ui-kit/core/table';
-	import { Badge } from '@ui-kit/core/badge';
-	import { Chip } from '@ui-kit/core/chip';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import { namespaceHref, tableHref } from '#lib/scope.ts';
+	import { capitalised } from '#lib/capitalised.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
-
+	import PolicyBadges from '#lib/data/PolicyBadges.svelte';
 	import PolicyFields from '#lib/data/PolicyFields.svelte';
+	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import {
 		policyDraftOf,
 		policyRequestFrom,
@@ -29,6 +29,7 @@
 		fetchProjectPolicies,
 		setProjectPolicy,
 	} from '#lib/remote/policies.api.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let {
 		project,
@@ -53,22 +54,13 @@
 	const denied = $derived(
 		answer?.ok === false && answer.status === 401
 			? 'Sign in to view this project’s maintenance policies.'
-			: 'Denied: maintenance policies need project-admin access.',
+			: 'Only an admin of this project may see its maintenance policies.',
 	);
 
 	const ownPolicy = $derived(
 		policies?.policies.find((p) => p.kind === 'project' && p.id === project) ?? null,
 	);
 	const scopedPolicies = $derived((policies?.policies ?? []).filter((p) => p.kind !== 'project'));
-
-	/** What bounds a policy's old versions, in words; a dash where it names neither bound. */
-	function retentionOf(p: Policy): string {
-		const bounds = [
-			p.retention_days ? `${p.retention_days}d` : null,
-			p.retain_versions ? `keep last ${p.retain_versions}` : null,
-		].filter((bound) => bound !== null);
-		return bounds.length > 0 ? bounds.join(', ') : '—';
-	}
 
 	let editing = $state(false);
 	let busy = $state(false);
@@ -92,7 +84,7 @@
 	function fail(status: number, detailText: string): void {
 		if (status === 401) writeError = 'Sign in to edit the maintenance policy.';
 		else if (status === 403)
-			writeError = 'Denied: a project policy needs project-admin access (can_administer).';
+			writeError = 'You may not change this policy: only an admin of the project may.';
 		else writeError = detailText;
 	}
 
@@ -138,8 +130,8 @@
 </script>
 
 <section class="mb-6 flex flex-col gap-2">
-	<h2 class="text-sm">Maintenance</h2>
-	<p class="text-muted-foreground max-w-[78ch] text-[0.8125rem]">
+	<h2 class="text-base">Maintenance</h2>
+	<p class="text-muted-foreground max-w-[78ch] text-sm">
 		The project’s policy covers every table in all its warehouses, those added later included,
 		unless the table or a namespace above it has a policy. <strong
 			>One policy governs a table</strong
@@ -151,14 +143,14 @@
 	{#if part === 'loading'}
 		<Spinner label="Loading policies…" showLabel />
 	{:else if part === 'denied'}
-		<Alert.Root variant="info" size="sm" class="text-[0.8125rem]"
+		<Alert.Root variant="info" size="sm" class="text-sm"
 			><Alert.Title>{denied}</Alert.Title></Alert.Root
 		>
 	{:else if part === 'unavailable'}
-		<Alert.Root variant="warning" size="sm" class="text-[0.8125rem]">
+		<Alert.Root variant="warning" size="sm" class="text-sm">
 			<Alert.Title>
-				Policies unavailable right now — not shown, to avoid an overwriting edit against a stale
-				read.
+				The policies could not be read right now, so none is offered for editing: a save from an old
+				read could overwrite one.
 			</Alert.Title>
 		</Alert.Root>
 	{:else if policies}
@@ -166,23 +158,7 @@
 			<PolicyFields bind:draft {busy} onsave={save} oncancel={() => (editing = false)} />
 		{:else if ownPolicy}
 			<div class="flex flex-wrap items-center gap-1.5">
-				{#if ownPolicy.retention_days}<Chip
-						class="font-mono"
-						label="retention {ownPolicy.retention_days}d"
-					/>{/if}
-				{#if ownPolicy.retain_versions}<Chip
-						class="font-mono"
-						label="keep last {ownPolicy.retain_versions}"
-					/>{/if}
-				{#if ownPolicy.compact_interval_hours}<Chip
-						class="font-mono"
-						label="every {ownPolicy.compact_interval_hours}h"
-					/>{/if}
-				{#if ownPolicy.target_rows_per_fragment}<Chip
-						class="font-mono"
-						label="target {ownPolicy.target_rows_per_fragment} rows/frag"
-					/>{/if}
-				{#if !ownPolicy.compact_enabled}<Badge variant="warning">maintenance off</Badge>{/if}
+				<PolicyBadges policy={ownPolicy} />
 				{#if !declared}
 					<Button variant="ghost" size="sm" onclick={startEdit}>Edit</Button>
 					<Button
@@ -209,53 +185,47 @@
 			</Empty.Root>
 		{/if}
 		{#if declared}
-			<p class="text-muted-foreground text-[0.8125rem]">
+			<p class="text-muted-foreground text-sm">
 				Git declares this project, so the catalog takes a change of its policy only from the
 				identity that applies it.
 			</p>
 		{/if}
 		{#if shownError}
-			<Alert.Root live="assertive" variant="destructive" size="sm" class="text-[0.8125rem]"
+			<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm"
 				><Alert.Title>{shownError}</Alert.Title></Alert.Root
 			>
 		{/if}
 
 		<h3 class="text-muted-foreground mt-3 text-xs">Table and namespace policies in this project</h3>
 		{#if scopedPolicies.length === 0}
-			<Empty.Root size="sm" align="start" class="py-1">
-				<Empty.Title>
-					No table or namespace policy in this project{policies.warehouses.length === 0
-						? ' (it has no warehouses yet)'
-						: ''}.
-				</Empty.Title>
-			</Empty.Root>
+			<NothingHere>
+				No table or namespace policy in this project{policies.warehouses.length === 0
+					? ' (it has no warehouses yet)'
+					: ''}.
+			</NothingHere>
 		{:else}
 			<Table.Root>
 				<Table.Header>
 					<Table.Row>
 						<Table.Head>Kind</Table.Head>
-						<Table.Head>Object</Table.Head>
-						<Table.Head>Retention</Table.Head>
-						<Table.Head>State</Table.Head>
+						<Table.Head>Name</Table.Head>
+						<Table.Head>What it sets</Table.Head>
 					</Table.Row>
 				</Table.Header>
 				<Table.Body>
 					{#each scopedPolicies as p (`${p.kind}:${p.id}`)}
 						<Table.Row>
-							<Table.Cell class="font-mono">{p.kind}</Table.Cell>
+							<Table.Cell>{capitalised(p.kind)}</Table.Cell>
 							<Table.Cell>
 								<Link
-									class="text-foreground font-mono hover:underline"
+									class="text-foreground underline underline-offset-2"
 									href={p.kind === 'table'
 										? tableHref(project, p.id)
-										: namespaceHref(project, p.id)}>{p.id}</Link
+										: namespaceHref(project, p.id)}>{catalogPath(p.id)}</Link
 								>
 							</Table.Cell>
-							<Table.Cell class="font-mono">{retentionOf(p)}</Table.Cell>
 							<Table.Cell>
-								<Badge variant={p.compact_enabled ? 'success' : 'warning'}
-									>{p.compact_enabled ? 'on' : 'off'}</Badge
-								>
+								<span class="flex flex-wrap gap-1.5"><PolicyBadges policy={p} /></span>
 							</Table.Cell>
 						</Table.Row>
 					{/each}

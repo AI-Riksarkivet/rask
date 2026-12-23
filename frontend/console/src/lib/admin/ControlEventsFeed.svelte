@@ -10,11 +10,11 @@
 	import { principalKey } from '#lib/access/principal.ts';
 	import { ShieldAlert } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
-	import { Input } from '@ui-kit/core/input';
+	import { SearchInput } from '@ui-kit/core/search-input';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { Select } from '@ui-kit/core/select';
 	import ControlEventLine from './ControlEventLine.svelte';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	const feed = controlFeed();
 
@@ -70,41 +70,34 @@
 		{@const shown = events.filter(matches)}
 
 		{#if events.length === 0}
-			<Empty.Root size="sm" align="start">
-				<Empty.Title>
-					No governance changes to show. The feed keeps a change for a limited time, which the
-					estate’s operator sets, and it stays empty where the catalog publishes no events.
-				</Empty.Title>
-			</Empty.Root>
+			<NothingHere>
+				No governance changes to show. The feed keeps a change for a limited time, which the
+				estate’s operator sets, and it stays empty where the catalog publishes no events.
+			</NothingHere>
 		{:else}
 			<div class="flex items-center gap-2">
-				<Input
-					class="max-w-85 flex-1 font-mono"
-					type="search"
-					placeholder="filter by action, object, subject or actor…"
-					aria-label="Filter events"
+				<SearchInput
+					class="w-85"
+					label="Filter events"
+					placeholder="Action, object, subject or actor…"
 					bind:value={q}
 				/>
 				<Select
 					bind:value={typeFilter}
 					ariaLabel="Filter by object type"
 					options={[
-						{ value: '', label: 'all types' },
+						{ value: '', label: 'All types' },
 						...typesIn(events).map((t) => ({ value: t, label: t })),
 					]}
 				/>
 				{#if q || typeFilter}
-					<span class="text-muted-foreground text-[0.8125rem]"
-						>{shown.length} of {events.length}</span
-					>
+					<span class="text-muted-foreground text-sm">{shown.length} of {events.length}</span>
 				{/if}
 			</div>
 			{#if shown.length === 0}
-				<Empty.Root size="sm" align="start">
-					<Empty.Title>
-						Nothing in the window matches — the feed is still live underneath.
-					</Empty.Title>
-				</Empty.Root>
+				<NothingHere>
+					Nothing in the window matches — the feed is still live underneath.
+				</NothingHere>
 			{:else}
 				<ul class="m-0 list-none p-0">
 					{#each shown as entry (entry.key)}
@@ -112,7 +105,7 @@
 							<ControlEventLine event={entry.event} />
 						{:else}
 							<li
-								class="text-muted-foreground py-1.5 text-[0.8125rem]"
+								class="text-muted-foreground py-1.5 text-sm"
 								data-testid="control-event-unreadable"
 							>
 								An event the console could not read: it {entry.reason}.

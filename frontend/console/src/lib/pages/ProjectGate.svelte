@@ -54,8 +54,8 @@
 	<!-- The same words for both, so that they do not tell that the project exists. -->
 	<Empty.Root size="sm" align="start" data-testid="project-not-visible">
 		<Empty.Title>
-			No project <code class="font-mono">{project}</code> that you can see: it does not exist, or you
-			hold no grant on it.
+			No project <strong>{project}</strong> that you can see: it does not exist, or you hold no grant
+			on it.
 		</Empty.Title>
 	</Empty.Root>
 {:else}

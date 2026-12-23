@@ -1,17 +1,18 @@
 <script lang="ts">
-	// The access explorer, which covers every project, and what one person holds. Each keeps its own state in the address,
+	// What one person holds, and the access explorer, which covers every project. Each keeps its own state in the address,
 	// so a change of tab starts from an empty one.
-	import { ShieldCheck } from '@lucide/svelte';
+	import { Users } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Explorer from '#lib/access/Explorer.svelte';
 	import PersonAccess from '#lib/access/PersonAccess.svelte';
 	import DetailTabs from '#lib/data/DetailTabs.svelte';
+	import PageHead from '#lib/PageHead.svelte';
 
-	const tab = $derived(page.url.searchParams.get('tab') === 'person' ? 'person' : 'explorer');
+	const tab = $derived(page.url.searchParams.get('tab') === 'explorer' ? 'explorer' : 'person');
 	const selectTab = (next: string) =>
-		goto(resolve(next === 'person' ? 'settings/access?tab=person' : 'settings/access'), {
+		goto(resolve(next === 'explorer' ? 'settings/access?tab=explorer' : 'settings/access'), {
 			reset: false,
 		});
 </script>
@@ -19,16 +20,12 @@
 <svelte:head><title>Users &amp; roles · rask</title></svelte:head>
 
 <div class="flex w-full flex-col gap-3 px-6 py-6">
-	<header class="flex items-baseline gap-2.5">
-		<ShieldCheck size={16} />
-		<h1 class="text-xl">Users &amp; roles</h1>
-		<span class="text-muted-foreground text-[0.8125rem]">
-			{tab === 'person'
-				? 'everything granted to one person or account, and one way to take it all back'
-				: 'the live authorization graph — ask what a subject can reach, who holds a permission, or why they hold it'}
-		</span>
-	</header>
+	<PageHead icon={Users} name="Users & roles">
+		{tab === 'person'
+			? 'Everything one person or account holds, in every project.'
+			: 'Ask who can do what, and why, in every project. The answers come from the stored grants.'}
+	</PageHead>
 
-	<DetailTabs tabs={['explorer', 'person']} active={tab} onselect={selectTab} />
+	<DetailTabs tabs={['person', 'explorer']} active={tab} onselect={selectTab} />
 	{#if tab === 'person'}<PersonAccess />{:else}<Explorer />{/if}
 </div>

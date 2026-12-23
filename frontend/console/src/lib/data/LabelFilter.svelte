@@ -19,7 +19,7 @@
 	<Select
 		{value}
 		ariaLabel="Label filter"
-		placeholder="any label"
+		placeholder="Any label"
 		options={labelOptions(names, value)}
 		onValueChange={choose}
 	/>

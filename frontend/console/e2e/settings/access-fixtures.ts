@@ -14,22 +14,23 @@ export const TABLE = 'table:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d01';
 export const OTHER_TABLE = 'table:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d02';
 const NAMESPACE = 'namespace:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d03';
 export const NAMES: Readonly<Record<string, string>> = {
-	[TABLE]: 'db1$t',
-	[OTHER_TABLE]: 'db1$u',
-	[NAMESPACE]: 'db1',
+	[TABLE]: 'acme$gold$orders',
+	[OTHER_TABLE]: 'acme$gold$returns',
+	[NAMESPACE]: 'acme$gold',
 };
 
-/** `TABLE` for `table:db1$t`. An object without a uuid here stays as it is written. */
+/** `TABLE` for `table:acme$gold$orders`. An object without a uuid here stays as it is written. */
 export const held = (obj: string): string => {
 	const type = obj.slice(0, obj.indexOf(':'));
 	const id = obj.slice(obj.indexOf(':') + 1);
 	return Object.keys(NAMES).find((o) => o.startsWith(`${type}:`) && NAMES[o] === id) ?? obj;
 };
 
-/** The tuple as the catalog answers it, with the object's name added. */
+/** The tuple as the catalog answers it: a bare id is a person, and the object's name is added. */
 export const answered = (t: FixtureTuple): FixtureTuple => {
 	const object = held(t.object);
-	return { ...t, user: held(t.user), object, name: NAMES[object] ?? null };
+	const user = t.user.includes(':') ? held(t.user) : `user:${t.user}`;
+	return { ...t, user, object, name: NAMES[object] ?? null };
 };
 
 export const TUPLES: FixtureTuple[] = [
@@ -53,17 +54,36 @@ export const DSL = `model
 
 type user
 
+type role
+  relations
+    define project: [project]
+    define assignee: [user, role#assignee]
+
+type project
+  relations
+    define admin: [user, role#assignee]
+
+type warehouse
+  relations
+    define owner: [user, role#assignee]
+    define writer: [user, role#assignee, user with non_expired_grant] or owner
+
 type namespace
   relations
     define parent: [warehouse, namespace]
+    define child: [namespace, table]
     define owner: [user, role#assignee] or owner from parent
     define reader: [user, role#assignee] or owner
+    define tagger: [user, role#assignee] or owner
+    define can_get_metadata: reader or can_get_metadata from child
 
 type table
   relations
     define parent: [namespace]
     define owner: [user, role#assignee] or owner from parent
-    define reader: [user, role#assignee] or owner
+    define reader: [user, role#assignee, user with non_expired_grant] or owner
+    define tagger: [user, role#assignee] or owner
+    define can_get_metadata: reader
     define can_read_data: reader
 `;
 
@@ -75,35 +95,21 @@ export const MODEL_CONDITIONS = {
 	},
 };
 
-const leaf = (over: Record<string, unknown> = {}) => ({
-	users: null,
-	computed: null,
-	tuple_to_userset: null,
-	expanded: null,
-	continues: null,
-	...over,
-});
-
-const node = (name: string, over: Record<string, unknown> = {}) => ({
-	name,
-	leaf: null,
-	union: null,
-	intersection: null,
-	difference: null,
-	truncated: null,
-	cycle: null,
-	...over,
-});
-
-// The catalog's answer at a depth of 2 or more: the `expanded` child of a `tuple_to_userset` leaf is the tree of the parent
-// object.
-export const EXPAND_TREE = node(`${TABLE}#can_read_data`, {
-	union: [
-		node('from-parent', {
-			leaf: leaf({
-				tuple_to_userset: { tupleset: `${TABLE}#parent`, computed: ['owner'] },
-				expanded: [node(`${NAMESPACE}#owner`, { leaf: leaf({ users: ['user:alice'] }) })],
-			}),
-		}),
-	],
-});
+/** Whether these grants alone let someone do it, by the model in `DSL`. The timed grants of the tests have all ended. */
+export function allows(
+	tuples: readonly FixtureTuple[],
+	{ user, relation, object }: Pick<FixtureTuple, 'user' | 'relation' | 'object'>,
+): boolean {
+	const holds = (level: string, on: string): boolean =>
+		tuples.some((t) => t.user === user && t.relation === level && t.object === on && !t.condition);
+	const owns = (on: string): boolean =>
+		holds('owner', on) ||
+		tuples.some((t) => t.relation === 'parent' && t.object === on && owns(t.user));
+	const reads = (on: string): boolean => holds('reader', on) || owns(on);
+	/** The model reads what is in a container from its `child` tuples; the tests store only the `parent` of each. */
+	const sees = (on: string): boolean =>
+		reads(on) || tuples.some((t) => t.relation === 'parent' && t.user === on && sees(t.object));
+	if (relation === 'can_get_metadata') return sees(object);
+	if (relation === 'reader' || relation === 'can_read_data') return reads(object);
+	return holds(relation, object) || owns(object);
+}

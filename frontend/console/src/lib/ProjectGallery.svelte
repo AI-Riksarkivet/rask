@@ -1,24 +1,25 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	// The projects the reader can reach, as cards or a table, and the way to create one.
+	import { resolve } from '$app/paths';
 	import { enter, stagger } from '@ui-kit/core/motion';
 	import { LayoutGrid, List, Plus } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
 	import { Button } from '@ui-kit/core/button';
-	import { Card } from '@ui-kit/core/card';
+	import { cardVariants } from '@ui-kit/core/card';
+	import * as ToggleGroup from '@ui-kit/core/toggle-group';
+	import { capitalised } from '#lib/capitalised.ts';
 	import { GatedAction } from '@ui-kit/core/gated-action';
 	import * as Table from '@ui-kit/core/table';
 	import { refreshAll } from '$app/navigation';
 	import ProjectCreateDialog from '#lib/ProjectCreateDialog.svelte';
 	import { Skeleton } from '@ui-kit/core/skeleton';
+	import { KIND_ICONS } from '#lib/kind-icons.ts';
+	import PageHead from '#lib/PageHead.svelte';
 	import { page } from '$app/state';
 	import { galleryOf } from '#lib/gallery.ts';
 	import { readReachable } from '#lib/projects.ts';
-
-	/** The page's h1. */
-	let { heading }: { heading: string } = $props();
 
 	const me = $derived(page.data.me ?? null);
 	const reach = $derived(me === null ? null : readReachable(me));
@@ -67,51 +68,33 @@
 
 <div class="px-6 py-6">
 	<div class="flex w-full flex-col gap-6">
-		<header class="flex flex-col gap-1">
-			<div class="flex items-center justify-between gap-3">
-				<h1 class="text-xl">{heading}</h1>
-				<div class="flex items-center gap-2">
-					{#if projects.length > 0}
-						<div
-							role="radiogroup"
-							aria-label="Project list view"
-							class="border-border flex items-center gap-0.5 rounded-md border p-0.5"
-						>
-							{#each [{ id: 'gallery', label: 'Gallery', icon: LayoutGrid }, { id: 'table', label: 'Table', icon: List }] as const as option (option.id)}
-								<Button
-									variant="ghost"
-									size="icon-sm"
-									role="radio"
-									aria-checked={view === option.id}
-									aria-label={option.label}
-									title={option.label}
-									data-slot="projects-view-{option.id}"
-									class={[
-										'text-muted-foreground hover:text-foreground',
-										view === option.id && 'bg-accent text-foreground',
-									]}
-									onclick={() => choose(option.id)}
-								>
-									<option.icon class="size-4" aria-hidden="true" />
-								</Button>
-							{/each}
-						</div>
-					{/if}
-					<GatedAction
-						allowed={canCreateProject}
-						action="New project"
-						reason="needs estate-admin access"
+		<PageHead icon={KIND_ICONS.project} name="Projects">
+			{#snippet actions()}
+				{#if projects.length > 0}
+					<ToggleGroup.Root
+						size="sm"
+						label="Project list view"
+						bind:value={() => view, (next) => choose(next === 'table' ? 'table' : 'gallery')}
 					>
-						<Button variant="outline" size="sm" onclick={() => (creating = true)}>
-							<Plus /> New project
-						</Button>
-					</GatedAction>
-				</div>
-			</div>
-			<p class="text-muted-foreground">
-				Governed Lance lakehouse — {estateAdmin ? 'every project in the estate' : 'your projects'}.
-			</p>
-		</header>
+						{#each [{ id: 'gallery', label: 'Gallery', icon: LayoutGrid }, { id: 'table', label: 'Table', icon: List }] as const as option (option.id)}
+							<ToggleGroup.Item value={option.id} aria-label={option.label} title={option.label}>
+								<option.icon aria-hidden="true" />
+							</ToggleGroup.Item>
+						{/each}
+					</ToggleGroup.Root>
+				{/if}
+				<GatedAction
+					allowed={canCreateProject}
+					action="New project"
+					reason="needs estate-admin access"
+				>
+					<Button size="sm" onclick={() => (creating = true)}>
+						<Plus /> New project
+					</Button>
+				</GatedAction>
+			{/snippet}
+			{estateAdmin ? 'Every project in the estate.' : 'The projects you can reach.'}
+		</PageHead>
 
 		{#if failed.length > 0}
 			<Alert.Root variant="destructive" data-testid="projects-failed">
@@ -122,7 +105,7 @@
 					The projects shown may not be all you can reach.
 				</Alert.Title>
 				<Alert.Description>
-					<Button size="sm" variant="outline" onclick={() => reach?.retry()}>Retry</Button>
+					<Button size="sm" variant="secondary" onclick={() => reach?.retry()}>Retry</Button>
 				</Alert.Description>
 			</Alert.Root>
 		{/if}
@@ -130,7 +113,7 @@
 		{#if listingLoads}
 			<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="gallery-loading">
 				{#each [0, 1, 2] as slot (slot)}
-					<Skeleton class="h-24 rounded-xl" />
+					<Skeleton class="h-24 rounded-lg" />
 				{/each}
 			</div>
 		{:else if projects.length > 0 && view === 'table'}
@@ -155,7 +138,9 @@
 							</Table.Cell>
 							<Table.Cell>
 								{#if p.role}
-									<Badge variant={p.role === 'admin' ? 'default' : 'secondary'}>{p.role}</Badge>
+									<Badge variant={p.role === 'admin' ? 'default' : 'secondary'}
+										>{capitalised(p.role)}</Badge
+									>
 								{:else}
 									<span class="text-muted-foreground">—</span>
 								{/if}
@@ -172,26 +157,24 @@
 				{#each projects as p (p.project)}
 					<a
 						href={resolve('/projects/[project]', { project: encodeURIComponent(p.project) })}
-						class="group block"
+						class={cardVariants({ interactive: true, class: 'flex h-full flex-col gap-2 p-5' })}
 					>
-						<Card
-							class="hover:border-ring/40 hover:bg-accent flex h-full flex-col gap-2 p-5 transition-colors"
-						>
-							<div class="flex items-start justify-between gap-2">
-								<div class="truncate text-lg">{p.project}</div>
-								{#if p.role}
-									<Badge variant={p.role === 'admin' ? 'default' : 'secondary'}>{p.role}</Badge>
-								{/if}
-							</div>
-							<div class="text-muted-foreground text-sm">
-								{#if p.warehouses !== null}
-									{p.warehouses}
-									{p.warehouses === 1 ? 'warehouse' : 'warehouses'}
-								{:else}
-									project
-								{/if}
-							</div>
-						</Card>
+						<div class="flex items-start justify-between gap-2">
+							<div class="truncate text-lg">{p.project}</div>
+							{#if p.role}
+								<Badge variant={p.role === 'admin' ? 'default' : 'secondary'}
+									>{capitalised(p.role)}</Badge
+								>
+							{/if}
+						</div>
+						<div class="text-muted-foreground text-sm">
+							{#if p.warehouses !== null}
+								{p.warehouses}
+								{p.warehouses === 1 ? 'warehouse' : 'warehouses'}
+							{:else}
+								project
+							{/if}
+						</div>
 					</a>
 				{/each}
 			</div>

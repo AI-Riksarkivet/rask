@@ -169,8 +169,7 @@
 							<Collapsible.Trigger
 								{...mergeProps(props, {
 									'data-active': marked,
-									class:
-										'data-[active=true]:text-sidebar-accent-foreground data-[active=true]:font-semibold',
+									class: 'data-[active=true]:text-sidebar-accent-foreground',
 								})}
 							>
 								{label}

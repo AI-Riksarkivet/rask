@@ -1,7 +1,6 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
 	// A warehouse's page. `scope` is its project, or null for the estate's own warehouse, which has no record.
-	import { Warehouse as WarehouseIcon } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
@@ -20,12 +19,17 @@
 	import DeclaredInGit, { declaredInGit } from '#lib/data/DeclaredInGit.svelte';
 	import WarehouseTrash from '#lib/data/WarehouseTrash.svelte';
 	import { childId, leafSegment } from '#lib/api/identifiers.ts';
-	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
+	import ObjectAccess from '#lib/access/ObjectAccess.svelte';
 	import { namespaceHref, projectHref, type Scope } from '#lib/scope.ts';
 	import DeactivatedWarehouse from './DeactivatedWarehouse.svelte';
 	import ScopeCheck from './ScopeCheck.svelte';
 	import ExistingAncestors from './ExistingAncestors.svelte';
 	import { markMissing } from './missing-object.svelte.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
+	import Fact from '#lib/Fact.svelte';
+	import { capitalised } from '#lib/capitalised.ts';
+	import PageHead from '#lib/PageHead.svelte';
+	import { KIND_ICONS } from '#lib/kind-icons.ts';
 
 	let { scope, id }: { scope: Scope; id: string } = $props();
 
@@ -98,7 +102,7 @@
 
 {#snippet namespaceList()}
 	<section class="mb-7">
-		<h2 class="mb-2 text-sm">Namespaces</h2>
+		<h2 class="mb-2 text-base">Namespaces</h2>
 		<p class="text-muted-foreground my-1 max-w-[78ch] text-sm">
 			Directly under this warehouse, as the catalog lists them: what a delete of the warehouse would
 			have to drop. Each counts the tables you can see in it and in the namespaces beneath it.
@@ -108,15 +112,13 @@
 				<Alert.Title>This warehouse’s namespaces could not be listed right now.</Alert.Title>
 			</Alert.Root>
 		{:else if namespaces.length === 0}
-			<Empty.Root size="sm" align="start">
-				<Empty.Title>No namespaces in this warehouse that you can see.</Empty.Title>
-			</Empty.Root>
+			<NothingHere>No namespaces in this warehouse that you can see.</NothingHere>
 		{:else}
 			<Table.Root class="text-sm" aria-label="Namespaces in this warehouse">
 				<Table.Header>
 					<Table.Row>
-						<Table.Head>namespace</Table.Head>
-						<Table.Head class="text-right">tables, nested included</Table.Head>
+						<Table.Head>Namespace</Table.Head>
+						<Table.Head class="text-right">Tables, nested included</Table.Head>
 					</Table.Row>
 				</Table.Header>
 				<Table.Body>
@@ -124,7 +126,7 @@
 						<Table.Row>
 							<Table.Cell
 								><Link
-									class="text-foreground font-mono no-underline hover:underline"
+									class="text-foreground underline underline-offset-2"
 									href={namespaceHref(scope, ns)}>{leafSegment(ns)}</Link
 								></Table.Cell
 							>
@@ -143,14 +145,14 @@
 <ScopeCheck {scope} kind="warehouse" {id} />
 
 <div class="min-w-0 px-6 py-6">
-	<header class="text-muted-foreground mb-4 flex items-center gap-2">
-		<WarehouseIcon size={15} />
-		<h1 class="text-foreground font-mono text-xl">{id}</h1>
-		{#if wh}
-			<Badge variant={deactivated ? 'warning' : 'success'}>{wh.status}</Badge>
-			{#if declaredInGit(wh)}<DeclaredInGit />{/if}
-		{/if}
-	</header>
+	<PageHead class="mb-4" icon={KIND_ICONS.warehouse} name={id}>
+		{#snippet beside()}
+			{#if wh}
+				<Badge variant={deactivated ? 'warning' : 'success'}>{capitalised(wh.status)}</Badge>
+				{#if declaredInGit(wh)}<DeclaredInGit />{/if}
+			{/if}
+		{/snippet}
+	</PageHead>
 
 	{#if unauthorized}
 		{@render signedOut('this warehouse')}
@@ -168,7 +170,7 @@
 		</Alert.Root>
 	{:else if estate}
 		<section class="mb-7">
-			<h2 class="mb-2 text-sm">The estate’s own warehouse</h2>
+			<h2 class="mb-2 text-base">The estate’s own warehouse</h2>
 			<p class="text-muted-foreground my-1 max-w-[78ch] text-sm" data-testid="estate-warehouse">
 				It lies on the catalog’s own root and belongs to no project. It has no entry of its own, so
 				it has no bucket, status or lifecycle, and it cannot be deactivated or deleted.
@@ -179,17 +181,16 @@
 		<Spinner label="Reading the warehouse…" showLabel />
 	{:else}
 		<section class="mb-7">
-			<h2 class="mb-2 text-sm">Details</h2>
-			<div class="text-muted-foreground flex flex-wrap gap-3.5 font-mono text-sm">
-				<span
-					>project <Link
-						class="text-foreground no-underline hover:underline"
-						href={projectHref(wh.project)}>{wh.project}</Link
-					></span
+			<h2 class="mb-2 text-base">Details</h2>
+			<dl class="flex flex-wrap gap-x-8 gap-y-2 text-sm">
+				<Fact name="Project"
+					><Link class="underline underline-offset-2" href={projectHref(wh.project)}
+						>{wh.project}</Link
+					></Fact
 				>
-				<span>bucket {wh.bucket}</span>
-				<span>{wh.root_uri}</span>
-			</div>
+				<Fact name="Bucket">{wh.bucket}</Fact>
+				<Fact name="Address" code>{wh.root_uri}</Fact>
+			</dl>
 		</section>
 
 		{#if deactivated}
@@ -201,9 +202,9 @@
 		<WarehouseTrash warehouse={id} {deactivated} onrestored={load} />
 
 		<section class="mb-7">
-			<h2 class="mb-2 text-sm">Access</h2>
+			<h2 class="mb-2 text-base">Access</h2>
 			{#key id}
-				<GrantsPanel kind="warehouse" {id} />
+				<ObjectAccess kind="warehouse" {id} />
 			{/key}
 		</section>
 	{/if}

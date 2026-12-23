@@ -1,214 +1,182 @@
 <script lang="ts">
-	// The panel beside the access graph: the verdict, the selected node's stored tuples with grant and revoke,
-	// and the model's text.
-	import { Badge } from '@ui-kit/core/badge';
-	import { Button, buttonVariants } from '@ui-kit/core/button';
-	import * as Collapsible from '@ui-kit/core/collapsible';
+	// The panel beside the graph of grants: who is granted what on the node opened, and the controls that give and take
+	// back a grant there. Mount it afresh for each node.
+	import { X } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as CodeBlock from '@ui-kit/core/code-block';
-	import * as Empty from '@ui-kit/core/empty';
+	import { Button } from '@ui-kit/core/button';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import { cn } from '@ui-kit/core/utils';
-	import { Plus, ShieldAlert, Trash2 } from '@lucide/svelte';
-	import { Subject } from './identity/index.ts';
-	import { timeBoxLabel } from './time-box.ts';
-	import { BOOKKEEPING_RELATIONS, type Tuple } from '../access';
-	import { fetchObjectTuples } from '../remote/access.api';
-	import { idType } from './graph';
-	import { isGrantee } from './principal.ts';
+	import Link, { TEXT_LINK } from '#lib/Link.svelte';
+	import { fetchObjectTuples, fetchStoredRole } from '#lib/remote/access.api.ts';
+	import { accessHref, projectHref } from '#lib/scope.ts';
+	import { MANAGED_SWITCH, type Tuple } from '../access.ts';
+	import { kindWords } from './asked-words.ts';
+	import { idType } from './graph.ts';
+	import HolderName from './HolderName.svelte';
 	import GrantDialog from './InspectorGrantDialog.svelte';
 	import RevokeDialog from './InspectorRevokeDialog.svelte';
-	import Verdict from './InspectorVerdict.svelte';
-
-	type Props = {
-		/** The node's id in the store: a table or a namespace by its uuid. */
-		selected: string | null;
-		/** The table's or namespace's current name. */
-		selectedName: string | null;
-		verdict: { allowed: boolean; user: string; relation: string; object: string } | null;
-		/** The derivation in words, one hop each. */
-		chain: readonly string[];
-		dsl: string | null;
-		/** The relations a tuple on the selected object's type may name. */
-		assignableRelations: readonly string[];
-		/** The signed-in person's principal key. */
-		mySub: string | null;
-		/** The stored tuples the verdict rests on. */
-		supportingTuples: readonly Tuple[];
-		/** `{condition: {parameter: type}}` from the model. */
-		modelConditions: Record<string, Record<string, string>>;
-		onchanged: () => void;
-	};
+	import { refusalReason } from './levels.ts';
+	import { grantableLevels } from './model-graph.ts';
+	import ObjectChip from './ObjectChip.svelte';
+	import { isGrantee, principalKey } from './principal.ts';
+	import { askHref, personHref } from './question.ts';
+	import { rungNoun } from './rungs.ts';
+	import { timeBoxLabel, type ModelConditions } from './time-box.ts';
+	import { switchedOnWords } from './way-words.ts';
 
 	let {
-		selected,
-		selectedName,
-		verdict,
-		chain,
+		node,
+		kind,
+		name,
+		note = null,
+		title,
+		catalogName,
 		dsl,
-		assignableRelations,
-		mySub,
-		supportingTuples,
-		modelConditions,
+		conditions,
+		onclose,
 		onchanged,
-	}: Props = $props();
+	}: {
+		/** The node as the store names it. */
+		node: string;
+		/** As the graph draws it. */
+		kind: string;
+		name: string;
+		note?: string | null;
+		title: string;
+		/** What the catalog calls a table or a namespace, which the store holds by uuid. */
+		catalogName: string | null;
+		dsl: string;
+		conditions: ModelConditions;
+		onclose: () => void;
+		/** Called after a grant was written or taken back. */
+		onchanged: () => void;
+	} = $props();
 
-	const tuplesRead = $derived(selected ? fetchObjectTuples(selected) : null);
-	const tuplesResult = $derived(tuplesRead?.current);
-	const tuples = $derived(tuplesResult?.ok ? tuplesResult.data.tuples : null);
-	const truncated = $derived(tuplesResult?.ok ? tuplesResult.data.truncated : false);
-	/** Where the grants of the selected person or role are stored; null for a node that grants are stored on. */
-	const holder = $derived.by(() => {
-		const type = selected === null ? '' : idType(selected);
-		if (type === 'user')
-			return 'What this person is granted is stored on each object it opens, and the graph draws it.';
-		if (type === 'role')
-			return 'What this role is granted is stored on each object it opens, and the graph draws it. Only its members are stored here.';
-		return null;
-	});
-	/** 0 while the first answer is out, else the answer's status. */
-	const status = $derived(
-		tuplesResult === undefined ? 0 : tuplesResult.ok ? 200 : tuplesResult.status,
+	const type = $derived(idType(node));
+	const id = $derived(catalogName ?? node.slice(type.length + 1));
+	const levels = $derived(grantableLevels(dsl, type));
+
+	const read = $derived(type === 'user' ? null : fetchObjectTuples(node));
+	const answer = $derived(read?.current);
+	const held = $derived(answer?.ok ? answer.data.tuples.filter((t) => isGrantee(t.user)) : []);
+	// The switch is stored as a grant to everyone, and gives nobody anything.
+	const grants = $derived(held.filter((t) => t.relation !== MANAGED_SWITCH));
+
+	const roleRead = $derived(type === 'role' ? fetchStoredRole(id) : null);
+	const project = $derived(roleRead?.current?.project ?? null);
+	const href = $derived(
+		project === null ? accessHref(null, kind, id) : projectHref(project, 'roles'),
 	);
 
-	let message = $state<{ ok: boolean; text: string } | null>(null);
-	let grantOpen = $state(false);
-	let showModel = $state(false);
-	let revokeTarget = $state<Tuple | null>(null);
+	let outcome = $state<{ ok: boolean; text: string } | null>(null);
+	let leaving = $state.raw<Tuple | null>(null);
 
-	async function written(outcome: { ok: boolean; text: string }): Promise<void> {
-		message = outcome;
-		if (!outcome.ok) return;
-		await tuplesRead?.refresh();
-		onchanged();
+	function written(done: { ok: boolean; text: string }): void {
+		outcome = done;
+		if (done.ok) onchanged();
 	}
 </script>
 
 <aside
-	class="flex shrink-0 flex-col gap-4 sm:w-96 sm:overflow-y-auto sm:border-l sm:border-border sm:pl-4"
+	class="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto"
+	aria-label="About {kind} {name}"
+	data-testid="node-panel"
 >
-	<Verdict {verdict} {chain} {supportingTuples} />
+	<div class="flex items-start gap-2">
+		<ObjectChip {kind} {name} {note} {title} strong class="flex-1" />
+		<Button variant="ghost" size="icon-xs" aria-label="Close" onclick={onclose}>
+			<X aria-hidden="true" />
+		</Button>
+	</div>
+	<div class="flex flex-wrap gap-x-4 gap-y-1.5">
+		{#if type === 'user'}
+			<Link class={TEXT_LINK} href={personHref(principalKey(node))}>Everything {name} holds</Link>
+		{:else if href}
+			<Link class={TEXT_LINK} {href}>
+				{type === 'role' ? 'The project’s roles' : 'Its Access page'}
+			</Link>
+		{/if}
+		{#if type === 'table'}
+			<Link
+				class={TEXT_LINK}
+				href={askHref({ ask: 'who', relation: 'can_read_data', object: `table:${id}` })}
+			>
+				Who can read it?
+			</Link>
+		{/if}
+	</div>
 
-	<section class="flex flex-col gap-2">
-		<div class="flex items-center justify-between gap-2">
-			<h2 class="text-[0.6875rem] tracking-wider uppercase">Tuples</h2>
-			{#if selected && assignableRelations.length > 0}
-				<Button size="sm" variant="outline" onclick={() => (grantOpen = true)}>
-					<Plus size={12} /> Grant
-				</Button>
-			{/if}
-		</div>
-
-		{#if !selected}
-			<Empty.Root size="sm" align="start" class="py-1">
-				<Empty.Description
-					>Select a node on the canvas to see the tuples stored on it.</Empty.Description
-				>
-			</Empty.Root>
-		{:else}
-			{#if selectedName}
-				<p class="truncate font-mono text-[0.8125rem]" title={selectedName}>{selectedName}</p>
-			{/if}
-			<p class="text-muted-foreground truncate font-mono text-[0.8125rem]" title={selected}>
-				{selected}
-			</p>
-			{#if holder !== null}
-				<p class="text-muted-foreground text-[0.8125rem]">{holder}</p>
-			{/if}
-			{#if status === 0 && tuples === null}
-				<Spinner label="Reading the tuples stored here…" showLabel />
-			{:else if status === 401 || status === 403}
-				<Alert.Root variant="info" size="sm">
-					<ShieldAlert aria-hidden="true" />
-					<Alert.Title>The tuple store is estate-admin only.</Alert.Title>
-				</Alert.Root>
-			{:else if tuples === null}
-				<Alert.Root variant="destructive" size="sm">
-					<Alert.Title>Tuple store unreachable (HTTP {status}).</Alert.Title>
-				</Alert.Root>
-			{:else if tuples.length === 0}
-				{#if holder === null}
-					<Empty.Root size="sm" align="start" class="py-1">
-						<Empty.Description>
-							No tuples stored on this object — any access it has is derived.
-						</Empty.Description>
-					</Empty.Root>
+	{#if type === 'user'}
+		<p class="text-muted-foreground m-0">
+			A person’s grants are kept on each object they open, which the graph draws.
+		</p>
+	{:else}
+		<section class="flex flex-col gap-2">
+			<div class="flex items-center justify-between gap-2">
+				<h2 class="m-0 text-sm">
+					{type === 'role' ? 'Who is in it' : 'Granted on it'}
+				</h2>
+				{#if levels.length > 0}
+					<GrantDialog
+						object={node}
+						{catalogName}
+						where="{kindWords(kind)} {title}"
+						{levels}
+						{conditions}
+						ondone={written}
+					/>
 				{/if}
+			</div>
+			{#if outcome}
+				<Alert.Root
+					live={outcome.ok ? 'polite' : 'assertive'}
+					variant={outcome.ok ? 'success' : 'destructive'}
+					size="sm"
+				>
+					<Alert.Title>{outcome.text}</Alert.Title>
+				</Alert.Root>
+			{/if}
+			{#if answer === undefined}
+				<Spinner label="Reading the grants on it…" showLabel />
+			{:else if !answer.ok}
+				<Alert.Root variant="destructive" size="sm">
+					<Alert.Title>
+						The grants on it could not be read: {refusalReason(answer.status, answer.detail)}.
+					</Alert.Title>
+				</Alert.Root>
+			{:else if grants.length === 0}
+				<p class="text-muted-foreground m-0">
+					{type === 'role'
+						? 'Nobody.'
+						: 'Nothing is granted on it. Whoever reaches it does so through what contains it, or what is in it.'}
+				</p>
 			{:else}
-				<ul class="flex flex-col gap-1">
-					{#each tuples as t (`${t.user}|${t.relation}|${t.object}`)}
-						{@const grantWindow = timeBoxLabel(t.condition, modelConditions)}
-						<li class="flex items-center gap-2 rounded border border-border px-2 py-1">
-							<div class="min-w-0 flex-1">
-								<div class="text-[0.8125rem]"><Subject value={t.user} /></div>
-								<Badge variant="secondary" class="mt-0.5 font-mono normal-case">{t.relation}</Badge>
-								{#if grantWindow !== null}
-									<p class="text-muted-foreground mt-0.5 text-[0.8125rem]">
-										Time-boxed {grantWindow}
-									</p>
-								{/if}
+				<ul class="m-0 flex list-none flex-col gap-1 p-0">
+					{#each grants as grant (`${grant.user} ${grant.relation}`)}
+						{@const window = timeBoxLabel(grant.condition, conditions)}
+						<li class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5">
+							<div class="min-w-0">
+								<HolderName user={grant.user} />
+								<span class="text-muted-foreground block">
+									{grant.relation === 'assignee' ? 'member' : rungNoun(grant.relation)}{window
+										? ` ${window}`
+										: ''}
+								</span>
 							</div>
-							{#if isGrantee(t.user) && !BOOKKEEPING_RELATIONS.has(t.relation)}
-								<Button
-									size="sm"
-									variant="ghost"
-									aria-label="Revoke {t.user} {t.relation} {t.object}"
-									onclick={() => (revokeTarget = t)}
-								>
-									<Trash2 size={12} />
-								</Button>
-							{/if}
+							<Button size="xs" variant="secondary" onclick={() => (leaving = grant)}>
+								Take back
+							</Button>
 						</li>
 					{/each}
 				</ul>
-				{#if truncated}
-					<Alert.Root variant="info" size="sm" class="mt-1">
-						<Alert.Title>
-							Showing the first pages only: this object holds more tuples than the inspector reads.
-						</Alert.Title>
-					</Alert.Root>
+				{#if answer.data.truncated}
+					<p class="text-muted-foreground m-0">It holds more grants than are shown here.</p>
 				{/if}
 			{/if}
-		{/if}
-
-		{#if message}
-			<Alert.Root
-				live={message.ok ? 'polite' : 'assertive'}
-				variant={message.ok ? 'success' : 'destructive'}
-				size="sm"
-			>
-				<Alert.Title>{message.text}</Alert.Title>
-			</Alert.Root>
-		{/if}
-	</section>
-
-	{#if dsl}
-		<Collapsible.Root bind:open={showModel} class="flex flex-col gap-2">
-			<Collapsible.Trigger
-				class={cn(
-					buttonVariants({ variant: 'ghost', size: 'sm' }),
-					'text-muted-foreground justify-between',
-				)}
-			>
-				Model DSL {showModel ? '−' : '+'}
-			</Collapsible.Trigger>
-			<Collapsible.Content>
-				<CodeBlock.Root size="sm">
-					<CodeBlock.Content code={dsl} class="max-h-72" aria-label="The authorization model" />
-				</CodeBlock.Root>
-			</Collapsible.Content>
-		</Collapsible.Root>
+			{#if held.length > grants.length}
+				<p class="text-muted-foreground m-0">{switchedOnWords(type)}</p>
+			{/if}
+		</section>
 	{/if}
 </aside>
 
-<GrantDialog
-	bind:open={grantOpen}
-	{selected}
-	{selectedName}
-	{assignableRelations}
-	{mySub}
-	{modelConditions}
-	ondone={written}
-/>
-
-<RevokeDialog target={revokeTarget} onclose={() => (revokeTarget = null)} ondone={written} />
+<RevokeDialog target={leaving} onclose={() => (leaving = null)} ondone={written} />

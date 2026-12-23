@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
 
 // A namespace's page: its tables, its maintenance policy and its grants. The writes must reach the namespace's paths and
 // never a table's.
@@ -20,13 +21,19 @@ const POLICY = {
 	retain_versions: 5,
 };
 
-const ACL = {
+const GOLD_ACCESS = '/management/v1/namespace/gold/access';
+
+/** What the catalog lists for the namespace: alice, who owns it, and those who read it. */
+const acl = (...readers: string[]): Body => ({
 	object: 'namespace:gold',
 	grants: [
-		{ relation: 'can_read_data', users: ['user:alice'] },
+		{ relation: 'can_get_metadata', users: ['user:alice', ...readers] },
+		{ relation: 'can_be_notified', users: ['user:alice', ...readers] },
+		{ relation: 'can_create_materialized_view', users: ['user:alice'] },
 		{ relation: 'can_delete', users: ['user:alice'] },
+		{ relation: 'can_grant_reader', users: ['user:alice'] },
 	],
-};
+});
 
 /** What the signed-in person may do. The page shows its actions from this. */
 const MY_PERMISSIONS = {
@@ -68,15 +75,8 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			status: 200,
 			body: { status: 'deleted', kind: 'namespace', id: 'gold' },
 		},
-		'POST /management/v1/namespace/gold/access/list': ACL,
-		'POST /management/v1/namespace/gold/access/my-permissions': MY_PERMISSIONS,
-		'POST /management/v1/namespace/gold/access/grant': {
-			object: 'namespace:gold',
-			user: 'user:bob',
-			relation: 'reader',
-			granted: true,
-			changed: true,
-		},
+		[`POST ${GOLD_ACCESS}/list`]: acl(),
+		[`POST ${GOLD_ACCESS}/my-permissions`]: MY_PERMISSIONS,
 	});
 });
 
@@ -96,28 +96,54 @@ test('renders the header, table roster, and policy chips from the mocked list + 
 	);
 	// `events` is a table of `bronze`.
 	await expect(main.getByRole('link', { name: 'events', exact: true })).toHaveCount(0);
-	await expect(page.getByText('retention 14d', { exact: true })).toBeVisible();
-	await expect(page.getByText('keep last 5', { exact: true })).toBeVisible();
+	await expect(page.getByText('Keep 14 days', { exact: true })).toBeVisible();
+	await expect(page.getByText('Keep the newest 5', { exact: true })).toBeVisible();
 });
 
-test('a grant posts the exact {user, relation} body to the NAMESPACE access route', async ({
+test('a namespace offers only the levels the reader may give, and gives one at its own door', async ({
 	page,
 }) => {
+	await seed(page, {
+		// `classifier` is given together with `describer`, which this reader may not give.
+		[`POST ${GOLD_ACCESS}/my-permissions`]: {
+			...MY_PERMISSIONS,
+			permissions: { ...MY_PERMISSIONS.permissions, can_grant_classifier: true },
+		},
+		[`POST ${GOLD_ACCESS}/grant`]: {
+			object: 'namespace:gold',
+			user: 'user:dex~bob',
+			relation: 'reader',
+			granted: true,
+			changed: true,
+		},
+	});
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	const effective = page.getByTestId('grants-effective');
-	await effective.getByRole('button').first().click();
-	await expect(effective.getByRole('table')).toContainText('can_delete');
-	// The namespace is in no project the reader can see, so the picker has nobody to offer and is a text field.
-	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
-	await page.getByLabel('Access level to grant').click();
-	await page.getByRole('option', { name: 'reader', exact: true }).click();
-	await page.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(page.getByTestId('grant-result')).toContainText('granted to');
-	await expect
-		.poll(async () => await callTo(page, '/management/v1/namespace/gold/access/grant'))
-		.toMatchObject({ method: 'POST', body: { user: 'bob', relation: 'reader' } });
-	expect(await callTo(page, '/management/v1/table/gold/access/grant')).toBeUndefined();
+	await page.getByRole('button', { name: 'Give access', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Give access to namespace gold' });
+	await expect(dialog.locator('[data-slot="radio-group"] label')).toHaveText([/^\s*Reader/]);
+	await expect(dialog.getByRole('button', { name: /more levels?$/ })).toHaveCount(0);
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(dialog).toHaveCount(0);
+
+	await seed(page, {
+		[`POST ${GOLD_ACCESS}/list`]: acl('user:dex~bob'),
+		[`POST ${GOLD_ACCESS}/graph`]: accessGraph('namespace:gold', [
+			{ source: 'user:dex~bob', target: 'namespace:gold', relation: 'reader' },
+		]),
+	});
+	await giveAccess(page, { who: 'dex~bob', level: 'Reader' });
+	await expect(page.getByTestId('access-outcome')).toHaveText(
+		'dex~bob is now a reader of this namespace.',
+	);
+	await expectPerson(peopleOn(page, 'namespace'), 'dex~bob', {
+		can: ['See', 'Read'],
+		through: 'Reader of this namespace',
+	});
+	const given = (await calls(page)).filter((c) => String(c['path']).endsWith('/access/grant'));
+	expect(given).toMatchObject([
+		{ path: `${GOLD_ACCESS}/grant`, body: { user: 'dex~bob', relation: 'reader' } },
+	]);
 });
 
 test('editing the policy posts the drafted bounds to the namespace policy route', async ({
@@ -129,7 +155,7 @@ test('editing the policy posts the drafted bounds to the namespace policy route'
 	await seed(page, {
 		'POST /management/v1/namespace/gold/policy/describe': { ...POLICY, retention_days: 30 },
 	});
-	await page.getByLabel('retention days').fill('30');
+	await page.getByLabel('Keep old versions for (days)').fill('30');
 	await page.getByRole('button', { name: 'Save policy' }).click();
 	await expect
 		.poll(async () => await callTo(page, '/management/v1/namespace/gold/policy/set'))
@@ -138,7 +164,7 @@ test('editing the policy posts the drafted bounds to the namespace policy route'
 			body: { compact_enabled: true, retention_days: 30, retain_versions: 5 },
 		});
 	// Longer than the default 5 s, because this waits for the write and for the read after it.
-	await expect(page.getByText('retention 30d', { exact: true })).toBeVisible({
+	await expect(page.getByText('Keep 30 days', { exact: true })).toBeVisible({
 		timeout: 15_000,
 	});
 });
@@ -147,7 +173,7 @@ test('a person removes a namespace’s policy, and reads whose policy applies th
 	page,
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
-	await expect(page.getByText('retention 14d', { exact: true })).toBeVisible();
+	await expect(page.getByText('Keep 14 days', { exact: true })).toBeVisible();
 	// Without a policy the catalog answers `set: false`, which is no error.
 	await seed(page, {
 		'POST /management/v1/namespace/gold/policy/describe': {
@@ -171,25 +197,6 @@ test('a person removes a namespace’s policy, and reads whose policy applies th
 	});
 });
 
-test('a 403 access review renders the denial state, never the ACL', async ({ page }) => {
-	// What the catalog answers someone without `can_delete` on the namespace.
-	await seed(page, {
-		'POST /management/v1/namespace/gold/access/list': {
-			status: 403,
-			body: { detail: 'forbidden' },
-		},
-	});
-	await page.goto('/projects/acme/namespaces/gold');
-	await page.getByRole('tab', { name: 'access' }).click();
-	// The refusal shows while the section is closed.
-	await expect(
-		page.getByRole('button', {
-			name: 'Who can do each action, inherited access included: not visible to you',
-		}),
-	).toBeVisible();
-	await expect(page.locator('#main-content').getByRole('table')).toHaveCount(0);
-});
-
 test('a 403 policy write surfaces the owner-rung denial on the card', async ({ page }) => {
 	await seed(page, {
 		'POST /management/v1/namespace/gold/policy/set': { status: 403, body: { detail: 'forbidden' } },
@@ -203,11 +210,14 @@ test('a 403 policy write surfaces the owner-rung denial on the card', async ({ p
 });
 
 // A grant on one table also lets its holder see every namespace above that table, so such a reader can open this page.
-test('a caller who may only SEE the namespace is told that they cannot change access there', async ({
+test('someone who may only see the namespace is told what they can do there, and is offered no change', async ({
 	page,
 }) => {
+	const refused = { status: 403, body: { detail: 'forbidden' } };
 	await seed(page, {
-		'POST /management/v1/namespace/gold/access/my-permissions': {
+		[`POST ${GOLD_ACCESS}/list`]: refused,
+		[`POST ${GOLD_ACCESS}/graph`]: refused,
+		[`POST ${GOLD_ACCESS}/my-permissions`]: {
 			object: 'namespace:gold',
 			subject: 'user:ivan',
 			permissions: { can_get_metadata: true },
@@ -215,98 +225,33 @@ test('a caller who may only SEE the namespace is told that they cannot change ac
 	});
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await expect(page.getByTestId('grant-form-none')).toHaveText(
-		'You cannot change access on this namespace: granting and revoking here are for its grant managers.',
+	const access = page.getByTestId('access-grants');
+	await expect(access).toContainText(
+		'You can see this namespace. Who can reach it is for its owners and grant managers to see.',
 	);
-	await expect(page.getByRole('button', { name: /^(Grant|Revoke)$/ })).toHaveCount(0);
-	await expect(page.getByLabel('Access level to grant')).toHaveCount(0);
+	await expect(page.getByTestId('access-no-change')).toHaveText(
+		'You cannot change who can reach this namespace: its grant managers can.',
+	);
+	await expect(access.getByRole('table')).toHaveCount(0);
+	await expect(access.getByRole('button', { name: 'Give access' })).toHaveCount(0);
 });
 
-// Some levels let their holder grant access to others, so their labels must say so.
-test('the grant picker offers the grant-axis rungs, labelled for what they do', async ({
+test('a namespace under managed access says that owning what is in it gives nobody the right to give access', async ({
 	page,
 }) => {
-	await page.goto('/projects/acme/namespaces/gold');
-	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByLabel('Access level to grant').click();
-
-	await expect(page.getByRole('option', { name: 'reader', exact: true })).toBeVisible();
-	await expect(page.getByRole('option', { name: 'owner', exact: true })).toBeVisible();
-	await expect(
-		page.getByRole('option', { name: /manage_grants: may grant and revoke any level/ }),
-	).toBeVisible();
-	await expect(
-		page.getByRole('option', { name: /pass_grants: may grant the levels they hold/ }),
-	).toBeVisible();
-	await expect(
-		page.getByRole('option', { name: 'describer: may see it, reads no data', exact: true }),
-	).toBeVisible();
-	await expect(
-		page.getByRole('option', {
-			name: 'modifier: may read, write, change and drop it and everything in it, grants nothing',
-			exact: true,
-		}),
-	).toBeVisible();
-
-	// The holder of `classifier` alone cannot see the object, so one entry grants `describer` and then `classifier`.
-	await seed(page, {
-		'POST /management/v1/namespace/gold/access/my-permissions': {
-			...MY_PERMISSIONS,
-			permissions: {
-				...MY_PERMISSIONS.permissions,
-				can_grant_classifier: true,
-				can_grant_describer: true,
+	for (const managed of [true, false]) {
+		await seed(page, {
+			'POST /management/v1/namespace/gold/managed-access/describe': {
+				object: 'namespace:gold',
+				managed_access: managed,
 			},
-		},
-	});
-	await page.reload();
-	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
-	await page.getByLabel('Access level to grant').click();
-	await page
-		.getByRole('option', {
-			name: 'classifier + describer: may classify columns and see it, reads no data',
-			exact: true,
-		})
-		.click();
-	await page.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(page.getByTestId('grant-result')).toContainText('classifier + describer granted to');
-	const grants = (await calls(page)).filter(
-		(c) => c.path === '/management/v1/namespace/gold/access/grant',
-	);
-	expect(grants.map((c) => c.body)).toEqual([
-		{ user: 'bob', relation: 'describer' },
-		{ user: 'bob', relation: 'classifier' },
-	]);
-});
-
-// Under centralized granting an owner cannot grant, so the page must say why the controls are missing.
-test('a namespace with centralized granting says so, to the owner it constrains', async ({
-	page,
-}) => {
-	await seed(page, {
-		'POST /management/v1/namespace/gold/managed-access/describe': {
-			object: 'namespace:gold',
-			managed_access: true,
-		},
-	});
-	await page.goto('/projects/acme/namespaces/gold');
-	await page.getByRole('tab', { name: 'access' }).click();
-	await expect(page.getByText(/Granting here is/)).toBeVisible({ timeout: 15_000 });
-	await expect(page.getByText(/a grant manager on the warehouse above does that/)).toBeVisible();
-});
-
-test('an UNMANAGED namespace stays silent — no policy, no notice', async ({ page }) => {
-	await seed(page, {
-		'POST /management/v1/namespace/gold/managed-access/describe': {
-			object: 'namespace:gold',
-			managed_access: false,
-		},
-	});
-	await page.goto('/projects/acme/namespaces/gold');
-	await page.getByRole('tab', { name: 'access' }).click();
-	await expect(page.getByTestId('access-grants')).toBeVisible({ timeout: 15_000 });
-	await expect(page.getByText(/Granting here is/)).toHaveCount(0);
+		});
+		await page.goto('/projects/acme/namespaces/gold?tab=access');
+		await expect(peopleOn(page, 'namespace')).toBeVisible();
+		await expect(
+			page.getByText('owning something in this namespace does not let anybody give access to it.'),
+		).toHaveCount(managed ? 1 : 0);
+	}
 });
 
 test('a dropped namespace shows that it was dropped, with its deadline, and reads none of its governance', async ({

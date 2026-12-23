@@ -55,13 +55,13 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 | `/projects/[project]` | the project's Overview: its search, admins, hierarchy, labels, latest commits, policies and lifecycle |
 | `/projects/[project]/{warehouses,namespaces,tables}` | the project's own lists, each with its writes (`WarehouseAdmin`, `NamespaceRegistry`, `TableRegistry`). The route group `(lists)` holds what the three share, so it stays in place from one to the next: the heading, the title and the tab strip. A route id carries the group (`/projects/[project]/(lists)/tables`), an address does not |
 | `/projects/[project]/{members,roles}` | the project's members (`#lib/people/ProjectMembers.svelte`: add, change rung, remove through the members door) and roles (`ProjectRoles.svelte`: create, describe and delete; `RolePeople.svelte`: who owns a role and who is in it, each since when), each write gated on the batch self-view, which answers nothing about a role: a security admin of the project (`can_read_assignments`) has every control, and whoever the role's own read names as an owner fills it and nothing else |
-| `/projects/[project]/{access,activity}` | the project's grants (`GrantsPanel kind="project"`), and its commits with, for an estate admin, its governance changes |
+| `/projects/[project]/{access,activity}` | who can reach the project (`#lib/access/ObjectAccess.svelte`), and its commits with, for an estate admin, its governance changes |
 | `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`). A table's page reads first (tabs `overview`, `preview`, `versions`, `lineage`, `connect`, `access`); every write it offers is behind its one Settings menu (`#lib/data/table-detail/TableSettings.svelte`), each item a side panel (columns, properties, rows, indexes, maintenance, and last "Rename, protect or drop", where a drop, a deregister and clearing the protection each wait for the table's name, typed) |
 | `/estate/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | the same pages for what lies in the estate's own warehouse, which no project owns; no client guard (the catalog authorizes each read: a reader granted an object there opens it, one it refuses gets "No <kind> <name> that you can see"); only the sidebar's row for the warehouse is an estate admin's |
-| `/settings/access` | Users & roles, estate-admin only (`settings/+layout.ts`; `/settings` itself is no page, and its crumb is the Estate group's plain text), two tabs. `?tab=person&person=<key>` is what one person or account holds by a tuple of its own, by object (`#lib/access/PersonAccess.svelte`, over `fetchHop`), and one button, confirmed by typing the name, that revokes it all through `DELETE /management/v1/access/principals/{principal}` (`offboardPrincipal`). The default tab is the FGA explorer (`#lib/access/Explorer.svelte`: it starts from one node, the reader or a person, role or object named in `?from=`, with its first hop, `fetchHop`, the tuples stored on it and those naming it in each form the model's brackets let a tuple name it, `subjectForms`; each node clicked adds its own hop, a question's object joins the graph, and the store is never read whole) |
+| `/settings/access` | Users & roles, estate-admin only (`settings/+layout.ts`; `/settings` itself is no page, and its crumb is the Estate group's plain text), two tabs. The first is what one person or account holds, by a grant of their own or through a role (`#lib/access/PersonAccess.svelte` over `fetchHeld`; `?person=<key>`, without it the reader), and one button, confirmed by typing the name, that takes all of their own away through `DELETE /management/v1/access/principals/{principal}` (`offboardPrincipal`). `?tab=explorer` is the explorer (`#lib/access/Explorer.svelte`): three questions (can they, and why; who can; what can they do it to), each kept whole in the address (`question.ts`) and answered from the tuple store in sentences with the path drawn (`answer.api.ts`), above the graph of the grants around one node (`GrantGraph.svelte`, `?from=`, the reader without it), which each node opened adds to by its own first hop (`fetchHop`). The store is never read whole |
 | `/admin`, `/admin/events` | the estate's Events, estate-admin only (`admin/+layout.ts`): the events the bus refused, each with its reason, age and a Retry (`#lib/admin/RefusedEvents.svelte`; ending one is not offered), above the live governance changes |
 | `/workbench` | the dock (events, tables) |
-| `/auth/{login,callback}` | the sign-in round trip, client pages |
+| `/auth/{login,callback}` | the sign-in round trip, client pages. The root layout draws them without the shell, since every load passes them before anyone is signed in |
 
 There is no base path (the `sveltekit()` options set no `paths.base`), and SvelteKit soft-navigates every in-app link. Every `href` and
 `goto` still goes through `resolve()` from `$app/paths`, which fills a route id's parameters: oxlint's
@@ -78,7 +78,12 @@ with a query is written without the leading `/`, ``resolve(`auth/login?redirect=
 nav config it is handed, so the rule is off under `console/src/lib/shell/**`; its root paths are what `resolve()` gives
 in the console.
 
-**One name per page.** A page's sidebar row, breadcrumb crumb, `h1` and `<title>` say the same name (`#lib/nav.ts`'s
+**Desktop only** (the owner's ruling): a page is designed, tested and photographed at desktop widths, 1280 px and up. Below its
+breakpoint the shell's menu becomes the design system's own sheet, which is all a narrow window gets.
+
+**One name per page.** A page opens with `#lib/PageHead.svelte` (its icon, `h1`, state and actions, and a line on what it is
+for); a table's and a namespace's open with their path (`#lib/data/CatalogName.svelte`). Each kind of thing has one icon wherever
+it is drawn (`#lib/kind-icons.ts`). A page's sidebar row, breadcrumb crumb, `h1` and `<title>` say the same name (`#lib/nav.ts`'s
 `PAGE_NAMES` feeds the crumbs outside a project, `GROUP_NAMES` the plain crumbs of `/admin`, `/estate` and `/settings`, "Estate";
 `/` has the one crumb "No project yet"), and a longer description is the subtitle under the `h1`. A project's Overview
 is the exception the sidebar forces: its row says "Overview" while its crumb, `h1` and title name the project. Every `<title>` is that name
@@ -116,31 +121,34 @@ Lance has them: each tag with the version, and the branch, it names, and no tag 
 branches, the deleted ones the catalog still keeps, each with its deadline and a restore, `fetchDeletedBranches` and
 `restoreTableBranch`, ADR 0229), Lineage, Connect and
 Access; a namespace has Overview, Connect and Access; a project has its Access page and a warehouse's page carries an Access
-section. All four render `#lib/access/grants-panel` (`GrantsPanel kind id`, ADR 0236), open as it renders with nothing to
-click. **Grants held**: each grant at the level it is held, one table of who, rung and "held on", from the DIRECT
-tuples each level's `access/graph` answers (the edges into that level's object whose source is a grantee, `user:…` or
-a userset `…#…`: its `parent`/`project` container edge and the model's structural tuples, `child` and `admin_revision`,
-are no grant; a stored `user:` id is shown percent-decoded, as the principal key every door takes back; the grant's `since` as a day with the whole moment in its title, `#lib/access/Since.svelte`, as on every list of direct grants; a phone shows it as a line under another cell), on the object and each container (its namespaces, the id's prefixes by `$` segment; its warehouse, the first
-segment; its project, from `GET /management/v1/warehouses/{id}`), each ancestor linked to its page
-(`#lib/access/levels.ts`), a role named from the project's roles read. Never build this from `access/list`: that door is
-OpenFGA's ListUsers over every `can_*`, the EFFECTIVE holders after inheritance, so every level would repeat the people
-above it and "this table" would name people who hold nothing on the table. A level whose read is refused or fails is
-one line naming it and why ("not visible to you" for a 403 or a 404, else the status), never folded into empty. A grant with an end says until when, or that it ended. On a warehouse and a namespace, **Grants inside** (`grants-within.svelte`, `fetchScopedGrants`)
-pages through the grants made on what is in it, a dropped object's among them, each marked as dropped and revocable there with the entry's `?uuid=`. **Who
-can do each action** is that effective view, read from the object's own `access/list` alone, and drawn CLOSED under a
-one-line summary (`@ui-kit/core/collapsible`: "Who can do each action, inherited access included (N actions)", or
-the listing's refusal in words), since it repeats the same principals across every action; its read is made as the
-panel renders all the same, because Why offers its actions and is gated on it. Under them, **Why**: a principal and an action the reader picks, answered by the
-object's `access/check` (all four kinds have it) and drawn as the graph around the object (`#lib/data/AccessGraph.svelte`
-over `access/graph`), read one hop at a time: each container's grants and each role's assignees
-(`GET /management/v1/projects/{id}/roles/{role_id}`) on the reader's ask, drawing the same graph reads the grants table made; the check clears the listing's bar, so a
-refused listing says so instead. The principal is picked, never typed as a tuple, in the console's ONE person picker
-(`#lib/people/PrincipalField.svelte`, the design system's combobox, used by the grant form, Why, Members and Roles):
-the project's roles and members as the catalog names them (`#lib/remote/people.api.ts`), the principal directory
-(`principals/search`) where the page says the reader may grant, and whatever is typed offered as itself ("Use …"), so a
-pasted key always works; with no list asked for (no project and no directory) it is a plain field for the key; a
-refused members or roles read says why in one line. The grant form (`#lib/access/grant-form`)
-uses the same picker and renders only what the object's `my-permissions` allows: the rungs the reader may grant (every rung when they may revoke), Grant and Revoke only where allowed, and, where nothing is, one line saying they cannot change access there. A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the reader may undrop and the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
+section.
+
+**Access is one row per person**, on all four (`#lib/access/ObjectAccess.svelte`, mounted afresh for each object): what each can
+do, from see to give access, and through what. An open row says why in a sentence, draws the path and takes back a grant made on
+the object itself, after a question that says what they keep. `fetchReach` (`reach.api.ts`) needs two sources, and each answers
+half:
+
+- **What a person can do** is the object's own `access/list`: OpenFGA's ListUsers over every `can_*`, the holders after
+  inheritance with roles expanded. It says nothing of why, and read as a list of grants it would name people who hold nothing here.
+- **Through what** is read off the stored tuples: each level's `access/graph` (the object, its namespaces, its warehouse, and
+  its project from `GET /management/v1/warehouses/{id}`) and the members of every role they name. `ways.ts` turns them into reasons
+  by repeating what `model.fga` lets each relation give and what flows down, so **a change to `model.fga` is a change to `ways.ts`
+  and `ways.test.ts`**. A person whom the list names and no grant explains keeps the row, which says so. The sentences are in
+  `way-words.ts`, tested beside it, and never say more than the reads tell: what the reader may not see is named as a gap.
+
+A level or a role the reader may not read is a line above the list ("Not visible to you: …"), never read as nobody. The page
+calls a level by its noun (`rungNoun`) and a right by what it lets a person do (`way-words.ts`); the stored relation names, the
+grants made on what is inside (`GrantsInside.svelte`: a dropped object's among them, taken back with the entry's `?uuid=`) and
+the catalog's own actions stand behind one fold (`#lib/Fold.svelte`), `StoredGrants.svelte`. `GiveAccess.svelte` offers the levels of `rungs.ts` that
+the object's `my-permissions` lets the reader give. A refused write is worded by `notDone` (`levels.ts`). A grant's `since` is a
+day with the whole moment in its title (`Since.svelte`), as on every list of direct grants.
+
+**A person is picked, never typed as a tuple**, in the console's ONE person picker (`#lib/people/PrincipalField.svelte`): the
+project's roles and members as the catalog names them (`#lib/remote/people.api.ts`), the principal directory
+(`principals/search`) where the page says the reader may grant, and whatever is typed offered as itself ("Use …"), so a pasted key
+always works; a refused members or roles read says why in one line.
+
+**What else an object's page holds.** A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the reader may undrop and the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
 (`#lib/data/TableContract.svelte`, ADR 0212), read from `POST /management/v1/table/{id}/contract/describe`
 (`fetchTableContract`, `#lib/data/contract.ts`): the ODCS document's id, version and status, who set it and when, and its
 columns (a nested one by its dotted path, its physical type, required, primary key), or one line saying the table holds
@@ -197,11 +205,9 @@ design system's command palette through `AppShell`'s `headerActions`, also on �
 the bell and the account menu. A row the caller may not
 open (the Estate rows for anyone but an estate admin) renders DISABLED
 with a plain-words reason ("Only estate admins can open this.", or the sign-in reason when `me` is unresolved), printed
-once under its group and set as each row's `aria-describedby`, so a keyboard and a touch reach it (the icon rail's
-tooltip carries it too), and drops its children, so a disabled row hands out no link. A group the reader closed holds
-their choice, and marks its heading while it holds the current page. Below the shell breakpoint the sidebar is a sheet
-with a title row and a close button; picking a page (a tree leaf included) closes it, and its rows carry no tooltip, so
-Escape reaches it.
+once under its group and set as each row's `aria-describedby`, so a keyboard reaches it too (the icon rail's
+tooltip carries it as well), and drops its children, so a disabled row hands out no link. A group the reader closed holds
+their choice, and marks its heading while it holds the current page.
 
 **The warehouse tree stands in a column between the menu and the page** (ADR 0236), on every page `inCatalog(routeId)`
 (`#lib/catalog-trail.ts`) names: the three lists and each warehouse's, namespace's and table's page, the estate's own included.
@@ -406,8 +412,8 @@ userset as written), the form every access door takes back and what the copy con
 its key with no lookup (`kubernetes~system:serviceaccount:<ns>:<name>` is `<name>`, `<idp>-client~<client>` is
 `<client>`; `#lib/access/principal-names.ts`); a person's is what the catalog's `POST /management/v1/principals/names`
 answers the reader, every key a page renders batched into calls of at most 100, each key asked once and held for the
-page's life (`#lib/remote/principal-names.svelte.ts`); a `null` name, a failed call and anything that is no key show the
-key. A name authorizes nothing. A list that scans by row (the events feed) passes `truncate`, one line cut with an
+page's life (`#lib/remote/principal-names.svelte.ts`); a person without a display name is shown by their email, and one with
+neither, a failed call and anything that is no key by the key. A name authorizes nothing. A list that scans by row (the events feed) passes `truncate`, one line cut with an
 ellipsis, the whole key in its title.
 
 **A write control renders only where the reader may make it** (FE-025). A page asks the batch self-view
@@ -556,7 +562,10 @@ connects) until it reports clean.
 
 ## Staying on-stack
 
-Animation → **GSAP** via `{@attach}`. Charts → **LayerChart** (no page draws one yet, so it is not installed). Graph editors → **Svelte Flow** via `#lib/flow`.
+Animation → **GSAP** via `{@attach}`. Charts → **LayerChart** (no page draws one yet, so it is not installed). Graphs → **Svelte Flow** via `#lib/flow`
+(`GraphCanvas`, its one mount, which also keeps a node reached with the keyboard in sight). **dagre** places the access graphs
+through `arrange` (`#lib/flow/arrange.ts`), a table's lineage still goes through `#lib/flow/layout.ts`, and the project hierarchy
+computes its own rows.
 Components → `@ui-kit/core`. Validation → **valibot**. Sign-in → **oidc-client-ts**. A dependency that duplicates the stack is
 a no; extend the stack instead.
 

@@ -4,4 +4,4 @@
 
 <svelte:head><title>Projects · rask</title></svelte:head>
 
-<ProjectGallery heading="Projects" />
+<ProjectGallery />

@@ -4,6 +4,7 @@
 	import { Search } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as Command from '@ui-kit/core/command';
+	import { Kbd } from '@ui-kit/core/kbd';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
 	import { tableHref, type Scope } from '#lib/scope.ts';
@@ -47,16 +48,13 @@
 <Button
 	variant="ghost"
 	size="sm"
-	class="text-muted-foreground gap-2"
+	class="gap-2"
 	aria-keyshortcuts={isMac ? 'Meta+K' : 'Control+K'}
 	onclick={() => openChange(true)}
 >
 	<Search aria-hidden="true" />
-	<span class="max-sm:sr-only">Jump to a table</span>
-	<kbd
-		class="bg-muted text-muted-foreground hidden px-1.5 font-sans text-xs sm:inline"
-		aria-hidden="true">{isMac ? '⌘K' : 'Ctrl K'}</kbd
-	>
+	Jump to a table
+	<Kbd aria-hidden="true">{isMac ? '⌘K' : 'Ctrl K'}</Kbd>
 </Button>
 
 <Command.Dialog
@@ -90,7 +88,7 @@
 				href={tableHref(scope, table.name)}
 				onSelect={() => openChange(false)}
 			>
-				<span class="truncate font-mono">{catalogPath(table.name)}</span>
+				<span class="truncate">{catalogPath(table.name)}</span>
 			</Command.LinkItem>
 		{/each}
 	</Command.List>

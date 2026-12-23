@@ -2,8 +2,9 @@
 	// Picks a person, a machine or a role. It offers a project's roles and members, the people the directory finds, and
 	// always the text as typed, so that a key can be pasted. With nothing to offer it is a plain text field.
 	import { onDestroy } from 'svelte';
-	import * as Combobox from '@ui-kit/core/combobox';
+	import type { ClassValue } from 'svelte/elements';
 	import { Input } from '@ui-kit/core/input';
+	import PickField, { type PickGroup, type PickRow } from '#lib/PickField.svelte';
 	import {
 		fetchProjectMembers,
 		fetchProjectRoles,
@@ -11,24 +12,32 @@
 		searchPrincipals,
 	} from '#lib/remote/people.api.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
+	import { principalKey } from '#lib/access/principal.ts';
+	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
 
 	let {
 		value = $bindable(''),
 		label,
+		name = null,
 		searchable = false,
 		project,
+		id,
+		class: className,
 	}: {
 		/** As the catalog takes it: a principal key, `user:<key>` or `role:<id>#assignee`. */
 		value?: string;
 		label: string;
+		/** What to call the value, where the caller knows it: no key leads to a role's name. */
+		name?: string | null;
 		/** Offers the directory, which the catalog answers only to someone who may grant. */
 		searchable?: boolean;
 		/** Whose roles and members to offer: `null` when the reader cannot see the object's project, absent to offer
 		 *  none. */
 		project?: string | null;
+		/** The control's id, by which a visible label names it. */
+		id?: string;
+		class?: ClassValue;
 	} = $props();
-
-	type Row = { value: string; label: string; detail?: string };
 
 	const membersRead = $derived(project ? fetchProjectMembers(project) : null);
 	const rolesRead = $derived(project ? fetchProjectRoles(project) : null);
@@ -36,7 +45,7 @@
 	const roles = $derived(rolesRead?.current);
 
 	/** The project's roles, then its members, each once. */
-	const people = $derived.by((): Row[] => {
+	const people = $derived.by((): PickRow[] => {
 		const roleRows = (roles?.ok ? roles.data : []).map((r) => ({
 			value: roleSubject(r),
 			label: `role ${r.name}`,
@@ -45,7 +54,11 @@
 		for (const m of members?.ok ? members.data : []) (rungs[m.user] ??= []).push(m.relation);
 		const memberRows = Object.entries(rungs)
 			.filter(([user]) => !roleRows.some((r) => r.value === user))
-			.map(([user, held]) => ({ value: user, label: `${user} · ${held.join(', ')}` }));
+			.map(([user, held]) => ({
+				value: user,
+				label: principalLabel(principalKey(user)).text,
+				detail: held.join(', '),
+			}));
 		return [...roleRows, ...memberRows];
 	});
 
@@ -69,7 +82,6 @@
 
 	const offers = $derived(searchable || Boolean(project));
 
-	let open = $state(false);
 	let typed = $state('');
 	/** The text searched for: what was typed, once typing has stopped for a moment. */
 	let term = $state('');
@@ -79,7 +91,8 @@
 		typed = next;
 		clearTimeout(timer);
 		const text = next.trim();
-		timer = setTimeout(() => (term = text.length >= 2 ? text : ''), 250);
+		if (text === '') term = '';
+		else timer = setTimeout(() => (term = text.length >= 2 ? text : ''), 250);
 	}
 
 	onDestroy(() => clearTimeout(timer));
@@ -101,83 +114,53 @@
 			: people.filter((p) => `${p.label} ${p.value}`.toLowerCase().includes(text.toLowerCase())),
 	);
 
-	const shown = $derived(people.find((p) => p.value === value)?.label ?? value);
+	const shown = $derived(
+		people.find((p) => p.value === value)?.label ??
+			name ??
+			(value === '' ? '' : principalLabel(principalKey(value)).text),
+	);
 
-	function choose(next: string): void {
-		clearTimeout(timer);
-		value = next;
-		typed = '';
-		term = '';
-		open = false;
-	}
+	const groups = $derived<PickGroup[]>([
+		{ heading: `Project ${project}`, rows: shownPeople },
+		{
+			heading: 'Directory',
+			rows: hits.map((hit) => ({
+				value: hit.principal,
+				label: hit.display_name ?? hit.email ?? hit.principal,
+				detail: hit.display_name ? (hit.email ?? undefined) : undefined,
+				code: hit.principal,
+			})),
+		},
+	]);
 </script>
 
-<span class="flex min-w-0 flex-[1_1_260px] flex-col gap-1" data-slot="principal-field">
+<span class={['flex min-w-0 flex-col gap-1', className]} data-slot="principal-field">
 	{#if offers}
-		<Combobox.Root bind:open>
-			<Combobox.Trigger aria-label={label} class={['w-full', { 'font-mono': shown === value }]}>
-				{#if shown}{shown}{:else}<span class="text-muted-foreground"
-						>{searchable ? 'Find a person, or paste a key' : 'Pick a person or role'}</span
-					>{/if}
-			</Combobox.Trigger>
-			<Combobox.Content
-				shouldFilter={false}
-				label={`${label}: search`}
-				noun={{ one: 'principal', other: 'principals' }}
-				class="min-w-80"
-			>
-				<Combobox.Input
-					bind:value={() => typed, search}
-					placeholder={searchable ? 'name, email or principal key' : 'role, member or principal id'}
-				/>
-				{#if peopleLoading || searching}
-					<Combobox.Loading>Searching…</Combobox.Loading>
-				{:else if text === '' && shownPeople.length === 0}
-					<Combobox.Empty>Type a name, or paste a principal key.</Combobox.Empty>
-				{/if}
-				<Combobox.List>
-					{#if shownPeople.length > 0}
-						<Combobox.Group heading={`Project ${project}`}>
-							{#each shownPeople as person (person.value)}
-								<Combobox.Item value={person.value} onSelect={() => choose(person.value)}>
-									{person.label}
-								</Combobox.Item>
-							{/each}
-						</Combobox.Group>
-					{/if}
-					{#if hits.length > 0}
-						<Combobox.Group heading="Directory">
-							{#each hits as hit (hit.principal)}
-								<Combobox.Item
-									value={`directory:${hit.principal}`}
-									onSelect={() => choose(hit.principal)}
-								>
-									<span>{hit.display_name ?? hit.principal}</span>
-									{#if hit.email}<span class="text-muted-foreground">{hit.email}</span>{/if}
-									<span class="text-muted-foreground ms-auto font-mono text-xs"
-										>{hit.principal}</span
-									>
-								</Combobox.Item>
-							{/each}
-						</Combobox.Group>
-					{/if}
-					{#if text !== ''}
-						<Combobox.Item value={`typed:${text}`} onSelect={() => choose(text)}>
-							Use <span class="font-mono">{text}</span>
-						</Combobox.Item>
-					{/if}
-				</Combobox.List>
-			</Combobox.Content>
-		</Combobox.Root>
+		<PickField
+			{id}
+			bind:value
+			bind:typed={() => typed, search}
+			{label}
+			{shown}
+			{groups}
+			noun={{ one: 'principal', other: 'principals' }}
+			placeholder={searchable ? 'Find a person, or paste a key' : 'Pick a person or role'}
+			searchPlaceholder={searchable
+				? 'name, email or principal key'
+				: 'role, member or principal id'}
+			empty="Type a name, or paste a principal key."
+			loading={peopleLoading || searching}
+		/>
 	{:else}
 		<Input
-			class="font-mono text-[0.8125rem]"
-			placeholder="principal key, like dex~08a8684b…"
+			{id}
+			class="font-mono text-sm"
+			placeholder="Principal key, like dex~08a8684b…"
 			aria-label={label}
 			bind:value
 		/>
 	{/if}
 	{#if note}
-		<span class="text-muted-foreground text-[0.8125rem]">{note}</span>
+		<span class="text-muted-foreground text-sm">{note}</span>
 	{/if}
 </span>

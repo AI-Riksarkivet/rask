@@ -30,15 +30,15 @@
 <WriteGateNote gates={gates.all} />
 {#if gates.may('can_administer')}
 	<section class="border-border mb-6 flex flex-col items-start gap-2 border-t pt-4">
-		<h2 class="text-destructive-ink text-sm">Danger zone</h2>
-		<p class="text-muted-foreground max-w-[78ch] text-[0.8125rem]">
-			Retiring <code class="font-mono">{project}</code> revokes every grant on it and removes its
-			record. No data is touched: there is deliberately no cascade here, so its
+		<h2 class="text-destructive-ink text-base">Danger zone</h2>
+		<p class="text-muted-foreground max-w-[78ch] text-sm">
+			Retiring <strong>{project}</strong> revokes every grant on it and removes its record. No data
+			is touched: there is deliberately no cascade here, so its
 			{warehouses === 1 ? 'warehouse' : 'warehouses'} — and the buckets behind
 			{warehouses === 1 ? 'it' : 'them'} — have to be retired one level at a time first.
 		</p>
 		{#if declared}
-			<p class="text-muted-foreground text-[0.8125rem]" id="project-git-reason">
+			<p class="text-muted-foreground text-sm" id="project-git-reason">
 				{DECLARED_IN_GIT_REASON}
 			</p>
 		{/if}
@@ -59,7 +59,7 @@
 		bind:open={() => deletingFor === project, (open) => (deletingFor = open ? project : null)}
 		{project}
 		ondeleted={() => {
-			goto(resolve('/projects'), { refreshAll: true });
+			goto(resolve('/projects'), { replace: true, refreshAll: true });
 		}}
 	/>
 {/key}

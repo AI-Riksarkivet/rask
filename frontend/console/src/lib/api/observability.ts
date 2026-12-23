@@ -15,7 +15,7 @@ export interface ErrorReport {
 
 export type ErrorSink = (report: ErrorReport) => void;
 
-export const consoleSink: ErrorSink = (report) => {
+const consoleSink: ErrorSink = (report) => {
 	console.error(`[console-error] ${JSON.stringify(report)}`);
 };
 

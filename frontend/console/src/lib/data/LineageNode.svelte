@@ -34,7 +34,7 @@
 	data-slot="lineage-node"
 	data-focus={data.focus || undefined}
 	class={cn(
-		'flex w-[200px] items-center gap-2 rounded-lg border px-3 py-2 text-left shadow-sm',
+		'flex w-[200px] items-center gap-2 rounded-lg border px-3 py-2 text-left',
 		data.focus ? 'border-primary bg-primary/10 ring-primary/20 ring-2' : 'border-border bg-card',
 		!data.standing && 'border-dashed opacity-70',
 		data.viaHidden && 'border-dashed',
@@ -51,6 +51,14 @@
 		{/if}
 		{#if note}<div class="text-muted-foreground text-xs">{note}</div>{/if}
 	</div>
-	<Handle type="target" position={Position.Left} class="!opacity-0" />
-	<Handle type="source" position={Position.Right} class="!opacity-0" />
+	<Handle
+		type="target"
+		position={Position.Left}
+		class="size-0! min-h-0! min-w-0! border-0! opacity-0!"
+	/>
+	<Handle
+		type="source"
+		position={Position.Right}
+		class="size-0! min-h-0! min-w-0! border-0! opacity-0!"
+	/>
 </svelte:element>

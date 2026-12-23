@@ -3,32 +3,34 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
-	import * as Alert from '@ui-kit/core/alert';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { completeLogin } from '#lib/auth.svelte.ts';
+	import { AppError } from '#lib/shell/index.ts';
 
-	let failure = $state<string | null>(null);
+	let failed = $state<{ reason: string; again: string } | null>(null);
 
 	onMount(async () => {
-		try {
-			const returnTo = await completeLogin();
+		const signIn = await completeLogin();
+		if (signIn.ok) {
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- a return path read from the OIDC state, already a resolved pathname
-			await goto(returnTo, { replace: true, refreshAll: true });
-		} catch (err) {
-			failure = err instanceof Error ? err.message : String(err);
+			await goto(signIn.returnTo, { replace: true, refreshAll: true });
+			return;
 		}
+		failed = {
+			reason: signIn.reason,
+			again: resolve(`auth/login?redirect=${encodeURIComponent(signIn.returnTo)}`),
+		};
 	});
 </script>
 
 <svelte:head><title>Signing in · rask</title></svelte:head>
 
-<main class="flex flex-col items-start gap-2 p-8 text-sm">
-	{#if failure}
-		<Alert.Root variant="destructive">
-			<Alert.Title>Sign-in did not complete: {failure}</Alert.Title>
-		</Alert.Root>
-		<a class="underline" href={resolve('/auth/login')}>Try again</a>
-	{:else}
-		<Spinner label="Signing in…" showLabel />
-	{/if}
-</main>
+{#if failed}
+	<AppError
+		heading="Sign-in did not complete"
+		message={failed.reason}
+		action={{ label: 'Try again', href: failed.again }}
+	/>
+{:else}
+	<Spinner class="m-auto" label="Signing in…" showLabel />
+{/if}

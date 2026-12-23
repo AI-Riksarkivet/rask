@@ -43,7 +43,7 @@ export function failedInWords(failure: { status: number; detail: string }): stri
 }
 
 /** The projects `me` can reach, from the two listings as they stand (undefined: still out). */
-export function reachableProjects(
+function reachableProjects(
 	me: Me,
 	visible: Listing | undefined,
 	warehouses: ApiResult<readonly { project: string }[]> | undefined,

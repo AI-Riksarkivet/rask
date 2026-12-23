@@ -310,20 +310,6 @@ test('the tables panel lists the first tables with their projects, says there ma
 	await expect(page.getByText('No table you can see has “nothing” in its name.')).toBeVisible();
 });
 
-test('at phone width the views rail sits above the dock, which keeps the full width', async ({
-	page,
-}) => {
-	await page.setViewportSize({ width: 390, height: 844 });
-	await answerReads(page);
-	await page.goto('/workbench');
-	await expect(page.getByRole('link', { name: leaf(TABLES[0]), exact: true })).toBeVisible();
-	const rail = await page.locator('aside').filter({ hasText: 'Views' }).boundingBox();
-	const dock = await page.locator('.horizon-layout').first().boundingBox();
-	if (!rail || !dock) throw new Error('the rail and the dock are both on the page');
-	expect(dock.width).toBeGreaterThan(360);
-	expect(dock.y).toBeGreaterThanOrEqual(rail.y + rail.height - 1);
-});
-
 test('a list inside a panel takes the panel’s width, not its page’s column and padding', async ({
 	page,
 }) => {

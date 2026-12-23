@@ -4,11 +4,7 @@
 	// itself. `compact_interval_hours` is the least time between two passes.
 	import { Trash2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
-	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
-	import * as Field from '@ui-kit/core/field';
-	import { Checkbox } from '@ui-kit/core/checkbox';
-	import { Input } from '@ui-kit/core/input';
 	import {
 		governedBy,
 		policyDraftOf,
@@ -19,6 +15,8 @@
 	} from '#lib/policies.ts';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import { deleteTablePolicy, setTablePolicy } from '../remote/catalog.api';
+	import PolicyBadges from '../PolicyBadges.svelte';
+	import PolicyFields from '../PolicyFields.svelte';
 	import GarbageCollection from './GarbageCollection.svelte';
 
 	let {
@@ -35,8 +33,6 @@
 		policyUnavailable: boolean;
 		onchanged: () => Promise<void>;
 	} = $props();
-
-	const NUMBER = 'font-mono';
 
 	let busy = $state(false);
 	let policyError = $state<string | null>(null);
@@ -95,66 +91,7 @@
 
 <section class="flex flex-col gap-4">
 	{#if editingPolicy}
-		<form
-			class="flex flex-col gap-4"
-			onsubmit={(event) => {
-				event.preventDefault();
-				void savePolicy();
-			}}
-		>
-			<Field.Group>
-				<Field.Root
-					label="Keep old versions for (days)"
-					description="Unless set: the estate’s default, or no age limit where only a number of versions is set."
-				>
-					{#snippet children(control)}
-						<Input
-							{...control}
-							class={NUMBER}
-							type="number"
-							min="1"
-							bind:value={draft.retention_days}
-						/>
-					{/snippet}
-				</Field.Root>
-				<Field.Root
-					label="Keep at least this many versions"
-					description="Unless set: only the days count. Set without days: only this many of the newest are kept, however recent the others are."
-				>
-					{#snippet children(control)}
-						<Input
-							{...control}
-							class={NUMBER}
-							type="number"
-							min="1"
-							bind:value={draft.retain_versions}
-						/>
-					{/snippet}
-				</Field.Root>
-				<Field.Root label="Maintain at most every (hours)" description="Unless set: on every pass.">
-					{#snippet children(control)}
-						<Input {...control} class={NUMBER} type="number" min="1" bind:value={draft.interval} />
-					{/snippet}
-				</Field.Root>
-				<Field.Root label="Rows per fragment" description="Unless set: Lance’s default.">
-					{#snippet children(control)}
-						<Input {...control} class={NUMBER} type="number" min="1024" bind:value={draft.target} />
-					{/snippet}
-				</Field.Root>
-			</Field.Group>
-			<label class="flex items-center gap-2 text-[0.8125rem]"
-				><Checkbox bind:checked={draft.enabled} /> Maintenance on</label
-			>
-			<p class="text-muted-foreground text-[0.8125rem]">
-				Empty a field to take its value out of the policy.
-			</p>
-			<div class="flex gap-2">
-				<Button size="sm" type="submit" disabled={busy}>Save policy</Button>
-				<Button variant="ghost" size="sm" type="button" onclick={() => (editingPolicy = false)}
-					>Cancel</Button
-				>
-			</div>
-		</form>
+		<PolicyFields bind:draft {busy} onsave={savePolicy} oncancel={() => (editingPolicy = false)} />
 	{:else if policyUnavailable}
 		<Alert.Root variant="warning" size="sm">
 			<Alert.Title>
@@ -164,30 +101,19 @@
 		</Alert.Root>
 	{:else if policy}
 		<div class="flex flex-wrap items-center gap-2">
-			{#if policy.retention_days}<Badge variant="secondary">Keep {policy.retention_days} days</Badge
-				>{/if}
-			{#if policy.retain_versions}<Badge variant="secondary"
-					>Keep the newest {policy.retain_versions}</Badge
-				>{/if}
-			{#if policy.compact_interval_hours}<Badge variant="secondary"
-					>Every {policy.compact_interval_hours} hours</Badge
-				>{/if}
-			{#if policy.target_rows_per_fragment}<Badge variant="secondary"
-					>{policy.target_rows_per_fragment} rows per fragment</Badge
-				>{/if}
-			{#if !policy.compact_enabled}<Badge variant="warning">Maintenance off</Badge>{/if}
-			<Button variant="outline" size="sm" onclick={startPolicyEdit}>Edit</Button>
+			<PolicyBadges {policy} />
+			<Button variant="secondary" size="sm" onclick={startPolicyEdit}>Edit</Button>
 			<Button variant="destructive" size="sm" disabled={busy} onclick={() => (removing = policy)}>
 				<Trash2 aria-hidden="true" /> Remove
 			</Button>
 		</div>
-		<p class="text-muted-foreground text-[0.8125rem]">
+		<p class="text-muted-foreground text-sm">
 			The maintenance sweep follows it; a version a tag names is never cleaned up.
 		</p>
 	{:else}
-		<p class="text-muted-foreground flex flex-wrap items-center gap-2 text-[0.8125rem]">
+		<p class="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
 			No policy of its own. {effectivePolicy ? governedBy(effectivePolicy) : ''}
-			<Button variant="outline" size="sm" onclick={startPolicyEdit}>Set a policy</Button>
+			<Button variant="secondary" size="sm" onclick={startPolicyEdit}>Set a policy</Button>
 		</p>
 	{/if}
 	{#if policyError}

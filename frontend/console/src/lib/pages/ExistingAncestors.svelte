@@ -17,7 +17,7 @@
 			{#each existing as a (a.href)}
 				<li>
 					<span class="text-muted-foreground">{a.label}</span>
-					<Link class="font-mono" href={a.href}>{a.name}</Link>
+					<Link class="underline underline-offset-2" href={a.href}>{a.name}</Link>
 				</li>
 			{/each}
 		</ul>

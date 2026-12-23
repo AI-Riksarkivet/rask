@@ -7,7 +7,6 @@
 	import { Select } from '@ui-kit/core/select';
 	import * as Table from '@ui-kit/core/table';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
@@ -30,6 +29,11 @@
 	import PrincipalField from './PrincipalField.svelte';
 	import { refusedInWords } from './refused.ts';
 	import WriteGateNote from './WriteGateNote.svelte';
+	import NothingHere from '#lib/NothingHere.svelte';
+	import { capitalised } from '#lib/capitalised.ts';
+	import { CopyButton } from '@ui-kit/core/copy-button';
+	import Link from '#lib/Link.svelte';
+	import { projectHref } from '#lib/scope.ts';
 
 	let { project }: { project: string } = $props();
 
@@ -133,35 +137,42 @@
 
 {#snippet who(user: string)}
 	{@const role = roleIdOf(user)}
-	{#if role !== null}<span class="mr-1">role {roleNames.get(role) ?? role}</span>{/if}
-	<Subject value={user} />
+	{#if role === null}
+		<Subject value={user} />
+	{:else}
+		<span class="inline-flex items-center gap-1">
+			Role
+			<Link class="underline underline-offset-2" href={projectHref(project, 'roles')}
+				>{roleNames.get(role) ?? role}</Link
+			>
+			<CopyButton value={principalKey(user)} label="role key" />
+		</span>
+	{/if}
 {/snippet}
 
-<section class="flex flex-col gap-3 text-[0.8125rem]" data-testid="project-members">
+<section class="flex flex-col gap-3 text-sm" data-testid="project-members">
 	{#if answer === undefined}
 		<Spinner label="Reading the members…" showLabel />
 	{:else if !answer.ok}
 		<Alert.Root variant="warning" size="sm" data-testid="members-unread">
 			<Alert.Title>
-				The members of project <span class="font-mono">{project}</span> could not be listed: {refusalReason(
+				The members of project <strong>{project}</strong> could not be listed: {refusalReason(
 					answer.status,
 					answer.detail,
 				)}. Listing them is a security admin's.
 			</Alert.Title>
 		</Alert.Root>
 	{:else if members.length === 0}
-		<Empty.Root size="sm" align="start">
-			<Empty.Description>No one holds access directly on this project.</Empty.Description>
-		</Empty.Root>
+		<NothingHere>No one holds access directly on this project.</NothingHere>
 	{:else}
-		<Table.Root class="text-[0.8125rem]">
+		<Table.Root class="text-sm">
 			<Table.Header>
 				<Table.Row>
-					<Table.Head>who</Table.Head>
-					<Table.Head>access level</Table.Head>
-					<Table.Head class="max-sm:hidden">since</Table.Head>
-					<Table.Head><span class="sr-only">managed by</span></Table.Head>
-					<Table.Head><span class="sr-only">actions</span></Table.Head>
+					<Table.Head>Who</Table.Head>
+					<Table.Head>Access level</Table.Head>
+					<Table.Head>Since</Table.Head>
+					<Table.Head><span class="sr-only">Managed by</span></Table.Head>
+					<Table.Head><span class="sr-only">Actions</span></Table.Head>
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
@@ -170,36 +181,36 @@
 					{@const to = other(m.relation)}
 					<Table.Row data-testid="member-row">
 						<Table.Cell>{@render who(m.user)}</Table.Cell>
-						<Table.Cell class="font-mono">{m.relation}<Since at={m.since} phone /></Table.Cell>
-						<Table.Cell class="text-muted-foreground max-sm:hidden"
-							><Since at={m.since} /></Table.Cell
-						>
+						<Table.Cell>{capitalised(m.relation)}</Table.Cell>
+						<Table.Cell class="text-muted-foreground"><Since at={m.since} /></Table.Cell>
 						<Table.Cell>
 							{#if git}<DeclaredInGit reason={DECLARED_GRANT_REASON} />{/if}
 						</Table.Cell>
-						<Table.Cell class="text-right">
+						<Table.Cell>
 							{#if !git}
-								{#if may(m.relation) && may(to) && !holds(m.user, to)}
-									<Button
-										variant="ghost"
-										size="xs"
-										disabled={busy}
-										aria-label={`Make ${principalKey(m.user)} ${to}`}
-										onclick={() => ask(m, to)}>Make {to}</Button
-									>
-								{/if}
-								{#if may(m.relation)}
-									<Button
-										variant="ghost"
-										size="xs"
-										class="text-muted-foreground hover:text-destructive"
-										disabled={busy}
-										aria-label={`Remove ${principalKey(m.user)} as ${m.relation}`}
-										onclick={() => ask(m, null)}
-									>
-										<Trash2 size={12} /> remove
-									</Button>
-								{/if}
+								<span class="flex items-center justify-end gap-1">
+									{#if may(m.relation) && may(to) && !holds(m.user, to)}
+										<Button
+											variant="ghost"
+											size="xs"
+											disabled={busy}
+											aria-label={`Make ${principalKey(m.user)} ${to}`}
+											onclick={() => ask(m, to)}>Make {to}</Button
+										>
+									{/if}
+									{#if may(m.relation)}
+										<Button
+											variant="ghost"
+											size="xs"
+											class="text-muted-foreground hover:text-destructive"
+											disabled={busy}
+											aria-label={`Remove ${principalKey(m.user)} as ${m.relation}`}
+											onclick={() => ask(m, null)}
+										>
+											<Trash2 size={12} /> Remove
+										</Button>
+									{/if}
+								</span>
 							{/if}
 						</Table.Cell>
 					</Table.Row>
@@ -219,13 +230,18 @@
 				void add();
 			}}
 		>
-			<PrincipalField bind:value={adding} label="Member to add" searchable />
+			<PrincipalField
+				class="flex-[1_1_260px]"
+				bind:value={adding}
+				label="Member to add"
+				searchable
+			/>
 			<Select
 				bind:value={addRung}
 				ariaLabel="Access level"
-				options={grantable.map((r) => ({ value: r, label: r }))}
+				options={grantable.map((r) => ({ value: r, label: capitalised(r) }))}
 			/>
-			<Button size="sm" type="submit" disabled={busy || !adding.trim()}>Add member</Button>
+			<Button type="submit" disabled={busy || !adding.trim()}>Add member</Button>
 		</form>
 	{/if}
 

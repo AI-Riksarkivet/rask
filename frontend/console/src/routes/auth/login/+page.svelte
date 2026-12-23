@@ -23,4 +23,4 @@
 
 <svelte:head><title>Sign in · rask</title></svelte:head>
 
-<main class="p-8"><Spinner label="Redirecting to sign in…" showLabel /></main>
+<Spinner class="m-auto" label="Redirecting to sign in…" showLabel />

@@ -1,25 +1,22 @@
-// The authorization model as a graph of types and relations, drawn from the DSL text the catalog serves
-// (`GET /management/v1/access/model`). It shows which relation can grant which, whatever tuples exist.
+// The authorization model as the catalog serves it, in OpenFGA's DSL (`GET /management/v1/access/model`): what it defines
+// on each type, and what gives a relation, whatever tuples exist.
 
-import type { BuiltGraph, GraphEdge, GraphNode } from './graph';
+import { countFacets, type BuiltGraph, type GraphEdge, type GraphNode } from './graph';
 
 /** How one relation is satisfied. */
 export type RelationEdgeKind =
-	| 'assignable' // `[user]`
 	| 'implies' // `or writer`
 	| 'from-parent' // `or owner from parent`
 	| 'requires' // `and member`
 	| 'excludes'; // `but not banned`
 
 const KIND_LABEL: Record<RelationEdgeKind, string> = {
-	assignable: 'assignable',
-	implies: 'implied by',
-	'from-parent': 'from',
+	// The arrow says it, and for the second the node it comes from.
+	implies: '',
+	'from-parent': '',
 	requires: 'and',
 	excludes: 'but not',
 };
-
-const relationEdgeLabel = (kind: RelationEdgeKind): string => KIND_LABEL[kind];
 
 export type ParsedRelation = {
 	name: string;
@@ -92,8 +89,9 @@ function parseModel(dsl: string): ParsedType[] {
 			}
 		}
 
-		// Everything after the bracket is the rewrite expression.
-		const rest = body.replace(/\[[^\]]*\]/, ' ');
+		// Everything after the bracket is the rewrite expression. Its parentheses go: which operands an `and` joins is not
+		// kept, but each of them is.
+		const rest = body.replace(/\[[^\]]*\]/, ' ').replace(/[()]/g, ' ');
 
 		// `but not X` goes first, or its operand would be read as one of the `or` or `and` before it.
 		for (const m of rest.matchAll(/\bbut\s+not\s+([A-Za-z0-9_]+)/g)) {
@@ -121,114 +119,115 @@ function parseModel(dsl: string): ParsedType[] {
 	return types;
 }
 
-const typeNodeId = (type: string): string => `type:${type}`;
-const relationNodeId = (type: string, relation: string): string => `rel:${type}.${relation}`;
+/** The node of a relation of a type. */
+export const relationNodeId = (type: string, relation: string): string => `${type}.${relation}`;
 
-/** The model as a graph: types in one column, their relations in the next, and each edge labelled with its
- *  operator. One column per type would be wider than `fitView` can show legibly. */
-export function buildModelGraph(dsl: string): BuiltGraph {
+/** A relation of what holds the object, apart from the object's own: a namespace may lie in a namespace. */
+const ABOVE = 'above:';
+export const isAbove = (node: string): boolean => node.startsWith(ABOVE);
+
+/** What gives one relation of a type: the relations of that type that lead to it, and those of what holds the object. */
+export function buildModelGraph(dsl: string, name: string, wanted: string): BuiltGraph {
 	const parsed = parseModel(dsl);
-	const nodes = new Map<string, GraphNode>();
-	const edges: GraphEdge[] = [];
-	const byType = new Map(parsed.map((t) => [t.name, t]));
-
-	parsed.forEach((type) => {
-		nodes.set(typeNodeId(type.name), {
-			id: typeNodeId(type.name),
-			fgaType: type.name,
-			label: type.name,
-			role: 'container',
-			depth: 0,
-			via: 'type',
-		});
-		for (const relation of type.relations) {
-			const id = relationNodeId(type.name, relation.name);
-			nodes.set(id, {
+	const relations = new Map(
+		parsed.flatMap((type) =>
+			type.relations.map((r) => [relationNodeId(type.name, r.name), { type: type.name, ...r }]),
+		),
+	);
+	const own = new Map(parsed.find((t) => t.name === name)?.relations.map((r) => [r.name, r]));
+	const edges = new Map<string, GraphEdge>();
+	const reached = new Set(own.has(wanted) ? [wanted] : []);
+	// A set is walked over what is added to it on the way.
+	for (const reading of reached) {
+		const relation = own.get(reading);
+		if (relation === undefined) continue;
+		const target = relationNodeId(name, reading);
+		const link = (source: string, kind: RelationEdgeKind) => {
+			const id = `${source}->${target}:${kind}`;
+			edges.set(id, {
 				id,
-				fgaType: type.name,
+				source,
+				target,
+				label: KIND_LABEL[kind],
+				kind: 'structural',
+				strong: kind === 'from-parent',
+				condition: kind === 'excludes' ? 'excludes' : null,
+			});
+		};
+		const linkOwn = (others: readonly string[], kind: RelationEdgeKind) => {
+			for (const other of others)
+				if (own.has(other)) {
+					link(relationNodeId(name, other), kind);
+					reached.add(other);
+				}
+		};
+		linkOwn(relation.implies, 'implies');
+		linkOwn(relation.requires, 'requires');
+		linkOwn(relation.excludes, 'excludes');
+		// `owner from parent` reads `owner` on the types this type's `parent` may point at.
+		for (const [read, via] of relation.fromParent)
+			for (const container of own.get(via)?.assignable ?? []) {
+				const source = relationNodeId(container.split('#')[0] ?? container, read);
+				if (relations.has(source)) link(ABOVE + source, 'from-parent');
+			}
+	}
+	const drawn = [...edges.values()];
+	const ids = new Set([
+		...[...reached].map((relation) => relationNodeId(name, relation)),
+		...drawn.map((e) => e.source),
+	]);
+	const nodes = [...ids].flatMap((id): GraphNode[] => {
+		const relation = relations.get(isAbove(id) ? id.slice(ABOVE.length) : id);
+		if (relation === undefined) return [];
+		return [
+			{
+				id,
+				fgaType: relation.type,
 				label: relation.name,
-				// A relation no tuple can name is computed by the model, and is drawn dimmed.
-				role: relation.assignable.length ? 'subject' : 'dim',
-				depth: 1,
-				via: relation.conditions.length ? `conditional (${relation.conditions.join(', ')})` : null,
-			});
-			edges.push({
-				id: `${typeNodeId(type.name)}->${id}`,
-				source: typeNodeId(type.name),
-				target: id,
-				label: '',
-				onPath: false,
-			});
-
-			const link = (target: string, kind: RelationEdgeKind) => {
-				const edgeId = `${id}->${target}:${kind}`;
-				if (edges.some((e) => e.id === edgeId)) return;
-				edges.push({
-					id: edgeId,
-					source: target,
-					target: id,
-					label: relationEdgeLabel(kind),
-					onPath: kind === 'from-parent',
-					condition: kind === 'excludes' ? 'excludes' : null,
-				});
-			};
-
-			for (const other of relation.implies) {
-				if (byType.get(type.name)?.relations.some((r) => r.name === other)) {
-					link(relationNodeId(type.name, other), 'implies');
-				}
-			}
-			for (const other of relation.requires) {
-				if (byType.get(type.name)?.relations.some((r) => r.name === other)) {
-					link(relationNodeId(type.name, other), 'requires');
-				}
-			}
-			for (const other of relation.excludes) {
-				if (byType.get(type.name)?.relations.some((r) => r.name === other)) {
-					link(relationNodeId(type.name, other), 'excludes');
-				}
-			}
-			// `owner from parent` reads `owner` on the types this type's `parent` may point at.
-			for (const [wanted, via] of relation.fromParent) {
-				const viaRelation = byType.get(type.name)?.relations.find((r) => r.name === via);
-				for (const targetType of viaRelation?.assignable ?? []) {
-					const bare = targetType.split('#')[0] ?? targetType;
-					if (byType.get(bare)?.relations.some((r) => r.name === wanted)) {
-						link(relationNodeId(bare, wanted), 'from-parent');
-					}
-				}
-			}
-		}
+				// A relation that no grant can name is worked out by the model.
+				role:
+					id === relationNodeId(name, wanted)
+						? 'focus'
+						: relation.assignable.length > 0
+							? 'plain'
+							: 'dim',
+				via:
+					relation.conditions.length > 0
+						? `a grant of it can end by itself (${relation.conditions.join(', ')})`
+						: null,
+			},
+		];
 	});
-
-	const nodeList = [...nodes.values()];
-	const typeCounts = new Map<string, number>();
-	for (const n of nodeList) typeCounts.set(n.fgaType, (typeCounts.get(n.fgaType) ?? 0) + 1);
-	const relationCounts = new Map<string, number>();
-	for (const e of edges) {
-		if (!e.label) continue;
-		relationCounts.set(e.label, (relationCounts.get(e.label) ?? 0) + 1);
-	}
-	return { nodes: nodeList, edges, typeCounts, relationCounts };
+	return { nodes, edges: drawn, ...countFacets(nodes, drawn) };
 }
 
-/** The relations the model defines on `type`, in the DSL's order. With `assignableOnly`, only those a tuple may
- *  name (`define x: [ ... ]`); the catalog refuses to write any other. */
-export function definedRelations(dsl: string, type: string, assignableOnly = false): string[] {
-	const lines = dsl.split('\n');
-	const start = lines.findIndex((line) => new RegExp(`^\\s*type\\s+${type}\\s*$`).test(line));
-	if (start < 0) return [];
-	const define = assignableOnly
-		? /^\s*define\s+([A-Za-z0-9_]+)\s*:\s*\[/
-		: /^\s*define\s+([A-Za-z0-9_]+)\s*:/;
-	const out: string[] = [];
-	for (const line of lines.slice(start + 1)) {
-		if (/^\s*type\s+\S+\s*$/.test(line)) break;
-		const match = define.exec(line);
-		if (match?.[1]) out.push(match[1]);
-	}
-	return out;
-}
+/** A relation's own line of the model. */
+export const definitionOf = (dsl: string, type: string, relation: string): string | null => {
+	const from = dsl
+		.split('\n')
+		.findIndex((line) => new RegExp(`^type\\s+${type}\\s*$`).test(line.trim()));
+	const line = dsl
+		.split('\n')
+		.slice(from + 1)
+		.find((l) => new RegExp(`^\\s*define\\s+${relation}\\s*:`).test(l));
+	return from < 0 ? null : (line?.trim() ?? null);
+};
+
+const relationsOf = (dsl: string, type: string): ParsedRelation[] =>
+	parseModel(dsl).find((t) => t.name === type)?.relations ?? [];
+
+/** The relations the model defines on a type, in the DSL's order. */
+export const definedRelations = (dsl: string, type: string): string[] =>
+	relationsOf(dsl, type).map((r) => r.name);
+
+/** The levels of a type that a person or a role can be granted, each with the conditions such a grant may carry. */
+export const grantableLevels = (
+	dsl: string,
+	type: string,
+): Pick<ParsedRelation, 'name' | 'conditions'>[] =>
+	relationsOf(dsl, type).filter((r) =>
+		r.assignable.some((subject) => subject === 'user' || subject === 'role#assignee'),
+	);
 
 /** One way a stored tuple may name a subject: as itself (`relation` null, `user:alice`) or as one of its
  *  usersets (`role:x#assignee`), on the object types whose relations admit that form. */

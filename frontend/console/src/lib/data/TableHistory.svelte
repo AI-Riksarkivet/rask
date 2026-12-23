@@ -3,8 +3,9 @@
 	// table's branches and tags. The commit selected is in the URL, as `?version=` and `?branch=`.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
+	import { cardVariants } from '@ui-kit/core/card';
 	import { Checkbox } from '@ui-kit/core/checkbox';
-	import { Input } from '@ui-kit/core/input';
+	import { SearchInput } from '@ui-kit/core/search-input';
 	import { StateStrip } from '@ui-kit/core/state-strip';
 	import { RefreshCw, X } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
@@ -186,18 +187,12 @@
 </script>
 
 <section class="flex flex-col gap-3" aria-labelledby="commit-log-heading">
-	<h2
-		id="commit-log-heading"
-		class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
-	>
-		Commit log
-	</h2>
-	<p class="text-muted-foreground text-[0.8125rem]">
+	<h2 id="commit-log-heading" class="text-base">Commit log</h2>
+	<p class="text-muted-foreground text-sm">
 		Every version of this table, newest first, as Lance’s transaction log records it.
 	</p>
-	<p class="flex flex-wrap gap-x-4 gap-y-1 text-[0.8125rem]" data-testid="versions-summary">
-		{#if currentVersion !== null}<span>Latest <span class="font-mono">v{currentVersion}</span></span
-			>{/if}
+	<p class="flex flex-wrap gap-x-4 gap-y-1 text-sm" data-testid="versions-summary">
+		{#if currentVersion !== null}<span>Latest v{currentVersion}</span>{/if}
 		{#if tags}<span>{plural(tags.length, 'tag')}</span>{/if}
 		{#if branches}<span>{plural(branches.length, 'branch', 'branches')}</span>{/if}
 	</p>
@@ -245,18 +240,18 @@
 	{/if}
 	<div class="flex flex-wrap items-center gap-2">
 		{#if history !== null}
-			<label class="text-muted-foreground flex items-center gap-1.5 text-[0.8125rem]">
+			<label class="text-muted-foreground flex items-center gap-1.5 text-sm">
 				<Checkbox bind:checked={schemaOnly} />
 				Schema changes only
 			</label>
 		{/if}
-		<Input
-			class="h-8 min-w-30 flex-[1_1_160px] font-mono text-[0.8125rem]"
+		<SearchInput
+			class="w-80"
 			bind:value={search}
-			placeholder="a predicate, a tag, an author…"
-			aria-label="Search the log"
+			label="Search the log"
+			placeholder="A predicate, a tag, an author…"
 		/>
-		<Button variant="ghost" size="sm" onclick={reloadLog} disabled={loading}>
+		<Button variant="ghost" onclick={reloadLog} disabled={loading}>
 			<RefreshCw aria-hidden="true" />
 			{loading ? 'Reading…' : 'Reload'}
 		</Button>
@@ -280,7 +275,7 @@
 		</Alert.Root>
 	{/if}
 	{#if nextToken !== null}
-		<Button variant="outline" size="sm" class="self-start" onclick={loadOlder} disabled={loading}>
+		<Button variant="secondary" size="sm" class="self-start" onclick={loadOlder} disabled={loading}>
 			Load {LOG_PAGE_SIZE} older commits
 		</Button>
 	{/if}
@@ -303,7 +298,10 @@
 		{/key}
 	{:else if unlisted && selectedVersion !== null}
 		{#key `${selectedVersion}@${selectedBranch ?? ''}`}
-			<div class="bg-card mt-3 flex flex-col gap-3 p-4" data-testid="commit-panel">
+			<div
+				class={cardVariants({ class: 'mt-3 flex flex-col gap-3 p-4' })}
+				data-testid="commit-panel"
+			>
 				<div class="flex items-center gap-2">
 					<span class="font-mono text-sm"
 						>v{selectedVersion}{selectedBranch ? ` @ ${selectedBranch}` : ''}</span
@@ -316,7 +314,7 @@
 						onclick={() => showVersion(null)}><X aria-hidden="true" /></Button
 					>
 				</div>
-				<p class="text-muted-foreground text-[0.8125rem]">
+				<p class="text-muted-foreground text-sm">
 					{selectedBranch
 						? `This commit is on branch ${selectedBranch}; the log lists main's commits.`
 						: `This commit is older than the newest ${rows.length} read; load older commits to list it.`}

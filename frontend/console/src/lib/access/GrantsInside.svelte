@@ -1,10 +1,11 @@
 <script lang="ts">
 	// The grants made on the namespaces and tables inside a warehouse or a namespace. A dropped object keeps its grants
-	// while it can be restored, and has no page of its own, so its grants are revoked here. Mount it afresh for each
-	// object, because it holds the pages read.
+	// while it can be restored, and it has no page of its own, nor has one in a deactivated warehouse, so all of them can
+	// be taken back here. Mount it afresh for each object, because it holds the pages read.
 	import type { Snippet } from 'svelte';
 	import { page } from '$app/state';
-	import Link from '#lib/Link.svelte';
+	import { mayHaveLanded } from '#lib/api/client.ts';
+	import Link, { TEXT_LINK } from '#lib/Link.svelte';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { objectHref, scopeOf } from '#lib/scope.ts';
 	import type { ScopedGrant } from '#lib/data/namespace.ts';
@@ -12,25 +13,28 @@
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import * as Table from '@ui-kit/core/table';
 	import { formatZoned } from '@ui-kit/core/utils';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
-	import { endsInWords, refusalReason } from '../levels.ts';
-	import { principalKey } from '../principal.ts';
-	import Since from '../Since.svelte';
+	import { endsInWords, notDone, refusalReason } from './levels.ts';
+	import { principalKey } from './principal.ts';
+	import { fetchReach } from './reach.api.ts';
+	import { rungNoun } from './rungs.ts';
+	import Since from './Since.svelte';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let {
 		kind,
 		id,
-		mayRevoke,
+		mayTakeBack,
 		who,
 	}: {
 		kind: 'warehouse' | 'namespace';
 		id: string;
-		/** Whether the caller may revoke on this object, and so on what stands in it. The catalog asks again on a dropped one. */
-		mayRevoke: boolean;
+		/** Whether the reader may take back a grant on this object, and so on what stands in it. The catalog asks again on
+		 *  a dropped one. */
+		mayTakeBack: boolean;
 		who: Snippet<[string]>;
 	} = $props();
 
@@ -47,7 +51,7 @@
 	const grants = $derived(
 		answers
 			.flatMap((a) => (a?.ok ? a.data.grants : []))
-			// The object's own grants are in the table of the grants held.
+			// The object's own grants are in the table above.
 			.filter((g) => g.trashed || g.kind !== kind || g.name !== id),
 	);
 	const last = $derived(answers.at(-1));
@@ -55,22 +59,21 @@
 
 	const rowKey = (g: ScopedGrant): string => `${g.object} ${g.relation} ${g.user}`;
 
-	/** The row whose revoke is out; one at a time. */
-	let revoking = $state<string | null>(null);
+	/** The row whose write is out; one at a time. */
+	let taking = $state<string | null>(null);
 	let problem = $state<string | null>(null);
 
-	/** The grant whose revoke is asked about. */
+	/** The grant asked about. */
 	let leaving = $state.raw<ScopedGrant | null>(null);
 
-	/** The door asks for the right to revoke, and answers the same for an object that is gone. */
-	const notRevoked = (status: number, detail: string): string =>
-		status === 403 || status === 404
-			? 'you may not revoke access on it, or it is no longer there'
-			: refusalReason(status, detail);
+	const offered = (g: ScopedGrant): boolean =>
+		mayTakeBack && (g.kind === 'table' || g.kind === 'namespace');
+	const named = (g: ScopedGrant): string =>
+		`${g.trashed ? 'dropped ' : ''}${g.kind} ${catalogPath(g.name)}`;
 
-	async function revoke(g: ScopedGrant): Promise<void> {
-		if (revoking !== null || !g.trashed || (g.kind !== 'table' && g.kind !== 'namespace')) return;
-		revoking = rowKey(g);
+	async function takeBack(g: ScopedGrant): Promise<void> {
+		if (taking !== null || (g.kind !== 'table' && g.kind !== 'namespace')) return;
+		taking = rowKey(g);
 		problem = null;
 		try {
 			const res = await revokeAccess({
@@ -78,33 +81,44 @@
 				id: g.name,
 				user: principalKey(g.user),
 				relation: g.relation,
-				uuid: g.trashed.uuid,
+				...(g.trashed ? { uuid: g.trashed.uuid } : {}),
 			});
-			if (res.ok) await Promise.all(reads.map((read) => read.refresh()));
-			else
-				problem = `${g.relation} on ${catalogPath(g.name)} was not revoked: ${notRevoked(res.status, res.detail)}.`;
+			// Who sees the object through what is in it can change with it.
+			if (mayHaveLanded(res))
+				await Promise.all([
+					...reads.map((read) => read.refresh()),
+					fetchReach({ kind, id }).refresh(),
+				]);
+			if (!res.ok)
+				problem = notDone(
+					`${rungNoun(g.relation)} on ${named(g)}`,
+					'taken back',
+					res,
+					// The catalog answers the same for an object that is gone.
+					'you may not take back access on it, or it is no longer there',
+				);
 		} finally {
-			revoking = null;
+			taking = null;
 		}
 	}
 </script>
 
-<p class="text-muted-foreground">
+<p class="text-muted-foreground m-0">
 	Each grant made on a namespace or table in this {kind}. A dropped one keeps its grants while it
-	can be restored, and restoring it brings back all but the ones you revoke here.
+	can be restored, and restoring it brings back all but the ones you take back here.
 	{#if kind === 'namespace'}
 		One on a dropped object whose access you may not review is left out.
 	{/if}
 </p>
 {#if grants.length > 0}
-	<Table.Root class="w-auto text-[0.8125rem]">
+	<Table.Root class="w-auto text-sm">
 		<Table.Header>
 			<Table.Row>
-				<Table.Head class="pl-0">who</Table.Head>
-				<Table.Head>access level</Table.Head>
-				<Table.Head>held on</Table.Head>
-				<Table.Head class="max-sm:hidden">since</Table.Head>
-				<Table.Head><span class="sr-only">revoke</span></Table.Head>
+				<Table.Head class="pl-0">Who</Table.Head>
+				<Table.Head>Access level</Table.Head>
+				<Table.Head class="min-w-52">Held on</Table.Head>
+				<Table.Head>Since</Table.Head>
+				<Table.Head><span class="sr-only">Take back</span></Table.Head>
 			</Table.Row>
 		</Table.Header>
 		<Table.Body>
@@ -125,35 +139,34 @@
 							{@const deadline = Date.parse(g.trashed.expires_at)}
 							{g.kind}
 							{catalogPath(g.name)}
-							<Badge variant="secondary">dropped</Badge>
+							<Badge variant="secondary">Dropped</Badge>
 							<span class="text-muted-foreground block">
 								{deadline <= Date.now() ? 'could' : 'can'} be restored until {formatZoned(deadline)}
 							</span>
 						{:else if g.kind === 'table' || g.kind === 'namespace'}
-							<Link href={objectHref(scopeOf(page.params), g.kind, g.name)}>
+							<Link class={TEXT_LINK} href={objectHref(scopeOf(page.params), g.kind, g.name)}>
 								{g.kind}
 								{catalogPath(g.name)}
 							</Link>
 						{:else}
 							{g.kind} {g.name}
 						{/if}
-						<Since at={g.since} phone />
 					</Table.Cell>
-					<Table.Cell class="text-muted-foreground align-baseline max-sm:hidden"
+					<Table.Cell class="text-muted-foreground align-baseline"
 						><Since at={g.since} /></Table.Cell
 					>
 					<Table.Cell class="align-baseline">
-						{#if g.trashed && mayRevoke}
+						{#if offered(g)}
 							<Button
-								variant="outline"
+								variant="secondary"
 								size="xs"
-								disabled={revoking !== null}
-								aria-label="Revoke {g.relation} on dropped {g.kind} {catalogPath(
-									g.name,
-								)} from {principalKey(g.user)}"
+								disabled={taking !== null}
+								aria-label="Take back {rungNoun(g.relation)} on {named(g)} from {principalKey(
+									g.user,
+								)}"
 								onclick={() => (leaving = g)}
 							>
-								{revoking === rowKey(g) ? 'Revoking…' : 'Revoke'}
+								{taking === rowKey(g) ? 'Taking back…' : 'Take back'}
 							</Button>
 						{/if}
 					</Table.Cell>
@@ -162,9 +175,7 @@
 		</Table.Body>
 	</Table.Root>
 {:else if !loading && !refused && nextToken === null}
-	<Empty.Root size="sm" align="start" class="py-1">
-		<Empty.Description>No grant to show on anything in this {kind}.</Empty.Description>
-	</Empty.Root>
+	<NothingHere>No grant to show on anything in this {kind}.</NothingHere>
 {/if}
 {#if problem}
 	<Alert.Root live="assertive" variant="destructive" size="sm">
@@ -182,7 +193,7 @@
 	<Spinner label="Reading the grants…" showLabel />
 {:else if nextToken !== null}
 	<div>
-		<Button variant="outline" size="sm" onclick={() => (tokens = [...tokens, nextToken])}>
+		<Button variant="secondary" size="sm" onclick={() => (tokens = [...tokens, nextToken])}>
 			Show more grants
 		</Button>
 	</div>
@@ -190,13 +201,14 @@
 
 <ConfirmWrite
 	bind:about={leaving}
-	title={(g) => `Revoke ${g.relation} on dropped ${g.kind} ${catalogPath(g.name)}?`}
-	actionLabel={() => 'Revoke'}
-	busy={revoking !== null}
-	onconfirm={revoke}
+	title={(g) => `Take back ${rungNoun(g.relation)} on ${named(g)}?`}
+	actionLabel={() => 'Take back'}
+	busy={taking !== null}
+	onconfirm={takeBack}
 >
 	{#snippet children(g)}
-		{@render who(principalKey(g.user))} loses this grant for good: restoring the {g.kind} does not bring
-		it back.
+		{@render who(principalKey(g.user))} loses this grant{g.trashed
+			? ` for good: restoring the ${g.kind} does not bring it back.`
+			: '. What another grant, a role or a level above gives them stays.'}
 	{/snippet}
 </ConfirmWrite>

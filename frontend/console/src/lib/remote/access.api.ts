@@ -1,14 +1,11 @@
 import { command, query } from '#lib/reads.svelte.ts';
 import * as v from 'valibot';
-import { fetchMe, type Me } from '#lib/api/index.ts';
-import { currentBearer, type ApiResult } from '#lib/api/client.ts';
+import { mayHaveLanded, type ApiResult } from '#lib/api/client.ts';
 import { catalogJSON, parsed } from '#lib/doors.ts';
-import { CATALOG_API } from '#lib/upstreams.ts';
 import {
 	AccessModelSchema,
 	AccessTupleSchema,
 	CheckVerdictSchema,
-	ExpandResultSchema,
 	ListObjectsResultSchema,
 	ListUsersResultSchema,
 	SimulateResultSchema,
@@ -18,7 +15,6 @@ import {
 	type AccessModel,
 	type AccessTuple,
 	type CheckVerdict,
-	type ExpandResult,
 	type ListObjectsResult,
 	type ListUsersResult,
 	type SimulateResult,
@@ -115,22 +111,48 @@ export const fetchHop = query(
 
 export const fetchObjectTuples = query(v.string(), async (object) => everyTuple({ object }));
 
-type RoleName = { ok: true; project: string; name: string } | { ok: false; reason: string };
+/** What the store and its project say of a role, whose id tells neither. */
+export type StoredRole = {
+	project: string | null;
+	name: string | null;
+	/** Why it has no name here; `null` when it has one. */
+	unnamed: string | null;
+	/** Who is in it, as a stored tuple names them; `null` when that could not be read. */
+	members: readonly string[] | null;
+};
 
-/** A role's project and name, which its id does not tell, or why either cannot be read. */
-export const fetchRoleName = query(v.string(), async (role): Promise<RoleName> => {
+export const fetchStoredRole = query(v.string(), async (role): Promise<StoredRole> => {
 	const stored = await everyTuple({ object: `role:${role}` });
-	if (!stored.ok) return { ok: false, reason: refusalReason(stored.status, stored.detail) };
-	const owner = stored.data.tuples.find((t) => t.relation === 'project')?.user;
+	if (!stored.ok)
+		return {
+			project: null,
+			name: null,
+			unnamed: refusalReason(stored.status, stored.detail),
+			members: null,
+		};
+	const { tuples } = stored.data;
+	const members = tuples.filter((t) => t.relation === 'assignee').map((t) => t.user);
+	const owner = tuples.find((t) => t.relation === 'project')?.user;
 	if (!owner?.startsWith('project:'))
-		return { ok: false, reason: 'no project is recorded for it, so it may be deleted' };
+		return {
+			project: null,
+			name: null,
+			unnamed: 'no project is recorded for it, so it may be deleted',
+			members,
+		};
 	const project = owner.slice('project:'.length);
 	const roles = await fetchProjectRoles(project);
-	if (!roles.ok) return { ok: false, reason: refusalReason(roles.status, roles.detail) };
-	const name = roles.data.find((r) => r.id === role)?.name;
-	return name === undefined
-		? { ok: false, reason: `project ${project} lists no such role` }
-		: { ok: true, project, name };
+	const name = roles.ok ? (roles.data.find((r) => r.id === role)?.name ?? null) : null;
+	return {
+		project,
+		name,
+		unnamed: !roles.ok
+			? refusalReason(roles.status, roles.detail)
+			: name === null
+				? `project ${project} lists no such role`
+				: null,
+		members,
+	};
 });
 
 const PrincipalDeletedSchema = mirrors<Wire['PrincipalDeleted']>()(
@@ -174,7 +196,7 @@ export const writeTuple = command(
 			}),
 			AccessTupleSchema,
 		);
-		if (result.ok) void fetchObjectTuples(tuple.object).refresh();
+		if (mayHaveLanded(result)) void fetchObjectTuples(tuple.object).refresh();
 		return result;
 	},
 );
@@ -191,7 +213,7 @@ export const deleteTuple = command(
 			}),
 			AccessTupleSchema,
 		);
-		if (result.ok) void fetchObjectTuples(tuple.object).refresh();
+		if (mayHaveLanded(result)) void fetchObjectTuples(tuple.object).refresh();
 		return result;
 	},
 );
@@ -220,11 +242,6 @@ export const checkAccess = query(
 export const fetchAccessModel = query(async (): Promise<ApiResult<AccessModel>> =>
 	parsed(await catalogJSON('/management/v1/access/model'), AccessModelSchema),
 );
-
-/** `null` when nobody is signed in or the catalog did not answer. */
-export const accessMe = query(async (): Promise<Me | null> => {
-	return fetchMe({ catalogUrl: CATALOG_API, accessToken: currentBearer() });
-});
 
 /** The objects of a type on which the user holds the relation, inherited ones included. */
 export const listObjects = query(
@@ -259,23 +276,6 @@ export const listUsers = query(
 				}),
 			}),
 			ListUsersResultSchema,
-		),
-);
-
-/** The tree of relations and tuples that give the relation on an object. */
-export const expand = query(
-	v.object({ object: v.string(), relation: v.string(), depth: v.optional(v.number()) }),
-	async (body): Promise<ApiResult<ExpandResult>> =>
-		parsed(
-			await catalogJSON('/management/v1/access/expand', {
-				method: 'POST',
-				body: JSON.stringify({
-					object: body.object,
-					relation: body.relation,
-					depth: body.depth ?? 1,
-				}),
-			}),
-			ExpandResultSchema,
 		),
 );
 

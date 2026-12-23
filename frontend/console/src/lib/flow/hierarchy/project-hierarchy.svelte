@@ -40,11 +40,11 @@
 	// A project's warehouses, namespaces and tables as a tree, left to right. A listing that could not be read is drawn as
 	// a node of its own.
 	import type { Edge, Node, NodeTypes } from '@xyflow/svelte';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { GraphCanvas } from '#lib/flow/index.ts';
 	import HierarchyNode, { type HierarchyData } from './hierarchy-node.svelte';
 	import { leafSegment } from '#lib/api/identifiers.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let {
 		project,
@@ -55,17 +55,19 @@
 		hrefFor,
 	}: ProjectHierarchyProps = $props();
 
-	/** A node is 176 px wide (`w-44`); the rest is room for the edges. */
-	const COL_W = 220;
-	const ROW_H = 56;
+	/** `w-52` in `hierarchy-node.svelte`. */
+	const NODE_W = 208;
+	/** The rest is room for the edges. */
+	const COL_W = 252;
+	const ROW_H = 64;
 	/** The height of a warehouse, the tallest node. */
-	const NODE_H = 64;
-	const CONTENT_W = 3 * COL_W + 176;
+	const NODE_H = 68;
+	const CONTENT_W = 3 * COL_W + NODE_W;
 	/** The same as in `FlowAutoFit`. */
 	const GUTTER = 16;
 	/** The smallest zoom at which a label can be read. */
 	const READABLE = 0.8;
-	const MAX_BOX_H = 840;
+	const MAX_BOX_H = 960;
 
 	let boxWidth = $state(0);
 
@@ -120,7 +122,8 @@
 		return { namespaces, tables };
 	}
 
-	/** Each leaf gets a row of its own, and each parent is centred beside its children. */
+	/** Each leaf gets a row of its own, and each parent is centred beside its children. A parent stands before its
+	 *  children in `nodes`, which is the order that the Tab key and a screen reader follow. */
 	function build(t: Tree): { nodes: Node[]; edges: Edge[]; height: number } {
 		const nodes: Node[] = [];
 		const edges: Edge[] = [];
@@ -136,8 +139,9 @@
 			level: 0 | 1 | 2 | 3,
 			y: number,
 			extra: Partial<HierarchyData> = {},
+			at = nodes.length,
 		): number => {
-			nodes.push({
+			nodes.splice(at, 0, {
 				id,
 				type: 'rung',
 				position: { x: level * COL_W, y },
@@ -152,10 +156,12 @@
 
 		const warehouseYs: number[] = [];
 		for (const w of warehouses) {
+			const warehouseAt = nodes.length;
 			const wid = `w:${w.id}`;
 			const namespaces = t.namespaces.get(w.id);
 			const nsYs: number[] = [];
 			for (const ns of namespaces ?? []) {
+				const namespaceAt = nodes.length;
 				const nid = `n:${ns}`;
 				const entry = t.tables.get(ns);
 				const tableYs: number[] = [];
@@ -176,7 +182,9 @@
 						edges.push({ id: `${nid}-more`, source: nid, target: `${nid}:more` });
 					}
 				}
-				nsYs.push(node(nid, leafSegment(ns), 2, centre(tableYs), link('namespace', ns, ns)));
+				nsYs.push(
+					node(nid, leafSegment(ns), 2, centre(tableYs), link('namespace', ns, ns), namespaceAt),
+				);
 				edges.push({ id: `${wid}-${ns}`, source: wid, target: nid });
 			}
 			if (namespaces === null) {
@@ -185,27 +193,27 @@
 				edges.push({ id: `${wid}-err`, source: wid, target: eid });
 			}
 			warehouseYs.push(
-				node(wid, w.id, 1, centre(nsYs), {
-					detail: `s3://${w.bucket}`,
-					...link('warehouse', w.id, w.id),
-				}),
+				node(
+					wid,
+					w.id,
+					1,
+					centre(nsYs),
+					{ detail: `s3://${w.bucket}`, ...link('warehouse', w.id, w.id) },
+					warehouseAt,
+				),
 			);
 			edges.push({ id: `p-${w.id}`, source: 'p', target: wid });
 			// Half a row between two warehouses, whose nodes are taller than a row.
 			slot += 0.5;
 		}
-		node('p', project, 0, centre(warehouseYs), link('project', project, project));
+		node('p', project, 0, centre(warehouseYs), link('project', project, project), 0);
 		const bottom = Math.max(...nodes.map((n) => n.position.y));
 		return { nodes, edges, height: bottom + NODE_H };
 	}
 </script>
 
 {#if warehouses.length === 0}
-	<Empty.Root size="sm" align="start" class="py-1">
-		<Empty.Title>
-			No warehouses yet — the hierarchy starts when the first one is created.
-		</Empty.Title>
-	</Empty.Root>
+	<NothingHere>No warehouses yet — the hierarchy starts when the first one is created.</NothingHere>
 {:else}
 	{#await walk}
 		<Spinner label="Loading the hierarchy…" showLabel />

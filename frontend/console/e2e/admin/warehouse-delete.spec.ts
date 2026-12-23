@@ -460,7 +460,7 @@ test('a warehouse git declares says so, and offers no lifecycle control its door
 
 	const marker = page.locator('#git-acme-wh');
 	await expect(marker).toContainText('Declared in git');
-	for (const name of ['Delete warehouse acme-wh', 'deactivate']) {
+	for (const name of ['Delete warehouse acme-wh', 'Deactivate']) {
 		const control = page.getByRole('button', { name, exact: true });
 		await expect(control).toBeDisabled();
 		await expect(control).toHaveAttribute('aria-describedby', 'git-acme-wh');

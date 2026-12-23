@@ -155,7 +155,7 @@
 			</Empty.Description>
 			<Empty.Content>
 				{#each closed as id (id)}
-					<Button variant="outline" size="sm" onclick={() => open(id)}>
+					<Button variant="secondary" size="sm" onclick={() => open(id)}>
 						<Plus />
 						{titleOf(id)}
 					</Button>

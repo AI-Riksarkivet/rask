@@ -17,7 +17,7 @@
 		variant="warning"
 		size="sm"
 		role="status"
-		class="mb-2 text-[0.8125rem]"
+		class="mb-2 text-sm"
 		data-testid="label-read-notice"
 	>
 		<Alert.Description class="text-foreground">
@@ -28,7 +28,7 @@
 							? ', so the filter cannot find what carries the label'
 							: ''}.
 					{:else}
-						The labels of project <code class="font-mono">{f.project}</code> could not be read ({f.reason}){filtering
+						The labels of project <strong>{f.project}</strong> could not be read ({f.reason}){filtering
 							? ', so an object there carrying the label may be missing'
 							: ''}.
 					{/if}

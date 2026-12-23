@@ -99,7 +99,7 @@
 <svelte:window onpagehide={() => autosave?.flush()} />
 
 <h1 class="sr-only">Workbench</h1>
-<div class="flex min-h-0 w-full flex-[1_1_0] max-md:flex-col">
+<div class="flex min-h-0 w-full flex-[1_1_0]">
 	{#if views}
 		<ViewSidebar {views} onselect={applyView} />
 	{/if}
@@ -107,17 +107,17 @@
 	     menus. -->
 	<div class="relative isolate z-0 flex min-h-0 min-w-0 flex-[1_1_0] flex-col">
 		{#if unreadable}
-			<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+			<Alert.Root variant="destructive" size="sm" class="text-sm">
 				<Alert.Title>
 					Your saved layout could not be read ({unreadable}). It has not been changed; the default
 					is shown and changes are not saved.
 				</Alert.Title>
 				<Alert.Description>
-					<Button variant="outline" size="xs" onclick={resetLayout}>Reset layout</Button>
+					<Button variant="secondary" size="xs" onclick={resetLayout}>Reset layout</Button>
 				</Alert.Description>
 			</Alert.Root>
 		{:else if store && !store.persistent}
-			<Alert.Root variant="info" size="sm" class="text-[0.8125rem]">
+			<Alert.Root variant="info" size="sm" class="text-sm">
 				<Alert.Title>
 					This browser keeps no storage for this site: the layout and views last until the tab
 					closes.

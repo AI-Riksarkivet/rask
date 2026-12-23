@@ -73,7 +73,7 @@ test('deactivating a warehouse asks first and says what stops, and activating on
 	});
 	await page.goto('/projects/acme/warehouses');
 	const row = page.locator('tbody tr').filter({ hasText: 'acme-bucket' });
-	await row.getByRole('button', { name: 'deactivate' }).click();
+	await row.getByRole('button', { name: 'Deactivate' }).click();
 	const question = page.getByRole('alertdialog', { name: 'Deactivate warehouse acme-wh?' });
 	await expect(question).toContainText(
 		'the catalog refuses every read and write of what is in it: 13 tables in 12 namespaces. A storage credential it has given out works until it expires.',
@@ -83,8 +83,8 @@ test('deactivating a warehouse asks first and says what stops, and activating on
 	// Read after the write.
 	await seed(page, { 'GET /management/v1/warehouses': { warehouses: [stopped, other] } });
 	await question.getByRole('button', { name: 'Deactivate' }).click();
-	await expect(row).toContainText('deactivated');
-	await row.getByRole('button', { name: 'activate', exact: true }).click();
+	await expect(row).toContainText('Deactivated');
+	await row.getByRole('button', { name: 'Activate', exact: true }).click();
 	await expect.poll(writes).toEqual(['deactivate', 'activate']);
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 });

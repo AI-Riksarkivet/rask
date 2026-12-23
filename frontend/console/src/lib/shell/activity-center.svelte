@@ -44,8 +44,8 @@
 	import { Bell, CircleCheck, CircleX } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as Popover from '@ui-kit/core/popover';
-	import * as Empty from '@ui-kit/core/empty';
 	import { cn, formatZoned } from '@ui-kit/core/utils';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	// The bell and its panel: the writes the reader made in this console and how each ended.
 	let {
@@ -125,15 +125,11 @@
 		</div>
 		<div class="max-h-[60svh] overflow-y-auto" data-slot="activity-list">
 			{#if entries.length === 0}
-				<Empty.Root size="sm" class="px-3">
-					<Empty.Title> Nothing yet. What you change here is listed with its outcome. </Empty.Title>
-				</Empty.Root>
+				<NothingHere> Nothing yet. What you change here is listed with its outcome. </NothingHere>
 			{:else}
 				{#each groups as group (group.key)}
 					<section aria-label={group.heading}>
-						<h3
-							class="text-muted-foreground bg-muted/40 px-3 py-1 text-[0.6875rem] font-semibold tracking-wide uppercase"
-						>
+						<h3 class="text-muted-foreground bg-muted/40 px-3 py-1 text-xs">
 							{group.heading}
 						</h3>
 						<ul class="divide-border/60 divide-y">

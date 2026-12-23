@@ -2,7 +2,7 @@ import { test, expect, type Page, type Route } from '@playwright/test';
 import { signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { cellUnder } from '../table-cell';
-import { pasteSubject } from '../principal-field';
+import { accessGraph, expectPerson, giveAccess, peopleOn, takeBack } from '../access-page';
 
 // The way from a warehouse to its namespaces and tables and back up, and the warehouse's trash.
 
@@ -73,52 +73,65 @@ const postsTo = async (page: Page, path: string): Promise<unknown[]> => {
 	return calls.filter((c) => c.method === 'POST' && c.path === path).map((c) => c.body);
 };
 
-test('a warehouse grant manager reviews, grants and revokes access on the warehouse', async ({
+test('a level on a warehouse that lets its holder do nothing with the data is listed, given and taken back', async ({
 	page,
 }) => {
-	const grant = { object: 'warehouse:acme-wh', user: 'dex~svc', relation: 'decider' };
+	const ACCESS = '/management/v1/warehouse/acme-wh/access';
+	const MANAGER = {
+		source: 'user:dex~alice',
+		target: 'warehouse:acme-wh',
+		relation: 'manage_grants',
+	};
+	const change = { object: 'warehouse:acme-wh', user: 'user:dex~svc', relation: 'decider' };
 	await seed(page, {
-		'POST /management/v1/warehouse/acme-wh/access/list': {
+		[`POST ${ACCESS}/list`]: {
 			object: 'warehouse:acme-wh',
-			grants: [{ relation: 'can_read_assignments', users: ['user:alice'] }],
+			grants: [
+				{ relation: 'can_get_metadata', users: [] },
+				{ relation: 'can_grant_decider', users: ['user:dex~alice'] },
+			],
 		},
-		'POST /management/v1/warehouse/acme-wh/access/my-permissions': {
+		[`POST ${ACCESS}/graph`]: accessGraph('warehouse:acme-wh', [MANAGER]),
+		[`POST ${ACCESS}/my-permissions`]: {
 			object: 'warehouse:acme-wh',
-			subject: 'user:alice',
+			subject: 'user:dex~alice',
 			permissions: { can_grant_decider: true, can_revoke_grant: true },
 		},
-		'POST /management/v1/warehouse/acme-wh/access/grant': {
-			...grant,
-			granted: true,
-			changed: true,
-		},
-		'POST /management/v1/warehouse/acme-wh/access/revoke': {
-			...grant,
-			granted: false,
-			changed: true,
-		},
+		[`POST ${ACCESS}/grant`]: { ...change, granted: true, changed: true },
+		[`POST ${ACCESS}/revoke`]: { ...change, granted: false, changed: true },
 	});
 	await page.goto('/projects/acme/warehouses/acme-wh');
-	const access = page.locator('section', { has: page.getByRole('heading', { name: 'Access' }) });
-	await access.getByRole('button', { name: /^Who can do each action/ }).click();
-	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
-		'alice',
-	);
-
-	await pasteSubject(page, access, 'Grant to', 'dex~svc');
-	await access.getByLabel('Access level to grant').click();
-	await page.getByRole('option', { name: /^decider/ }).click();
-	await access.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(access.getByTestId('grant-result')).toHaveText('decider granted to dex~svc.');
-	expect(await postsTo(page, '/management/v1/warehouse/acme-wh/access/grant')).toEqual([
+	const people = peopleOn(page, 'warehouse');
+	await expectPerson(people, 'dex~alice', {
+		can: ['Give access'],
+		through: 'Grant manager of this warehouse',
+	});
+	await seed(page, {
+		[`POST ${ACCESS}/graph`]: accessGraph('warehouse:acme-wh', [
+			MANAGER,
+			{ source: 'user:dex~svc', target: 'warehouse:acme-wh', relation: 'decider' },
+		]),
+	});
+	await giveAccess(page, { who: 'dex~svc', level: 'Decider' });
+	await expectPerson(people, 'dex~svc', {
+		name: 'dex~svc asks what others may do',
+		can: [],
+		through: 'Decider of this warehouse',
+	});
+	expect(await postsTo(page, `${ACCESS}/grant`)).toEqual([
 		{ user: 'dex~svc', relation: 'decider' },
 	]);
 
-	await access.getByRole('button', { name: 'Revoke', exact: true }).click();
-	const question = page.getByRole('alertdialog', { name: 'Revoke decider on warehouse acme-wh?' });
-	await question.getByRole('button', { name: 'Revoke' }).click();
-	await expect(access.getByTestId('grant-result')).toHaveText('decider revoked from dex~svc.');
-	expect(await postsTo(page, '/management/v1/warehouse/acme-wh/access/revoke')).toEqual([
+	await takeBack(page, people, {
+		who: 'dex~svc',
+		level: 'decider',
+		on: 'warehouse acme-wh',
+		says: 'They can no longer ask what others may do.',
+	});
+	await expect(page.getByTestId('access-outcome')).toHaveText(
+		'dex~svc is no longer a decider of this warehouse.',
+	);
+	expect(await postsTo(page, `${ACCESS}/revoke`)).toEqual([
 		{ user: 'dex~svc', relation: 'decider' },
 	]);
 });
@@ -172,11 +185,11 @@ test.describe('the warehouse trash', () => {
 		await page.goto('/projects/acme/warehouses/acme-wh');
 		const trash = page.locator('section', { has: page.getByRole('heading', { name: 'Trash' }) });
 		const namespaceRow = trash.getByRole('row').filter({ hasText: 'acme-wh › staging' });
-		await expect(namespaceRow).toContainText('namespace');
+		await expect(namespaceRow).toContainText('Namespace');
 		await expect(namespaceRow).toContainText('2026-11-20 08:00:00 UTC');
 		await expect(namespaceRow).toContainText('2026-11-27 08:00:00 UTC');
 		const tableRow = trash.getByRole('row').filter({ hasText: 'acme-wh › silver › old' });
-		await expect(tableRow).toContainText('table');
+		await expect(tableRow).toContainText('Table');
 		await expect(tableRow).toContainText('2026-11-28 09:30:00 UTC');
 		await expect(
 			page.getByRole('cell').getByRole('link', { name: 'staging', exact: true }),
@@ -253,9 +266,9 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 		page.getByRole('cell').getByRole('link', { name: 'gold', exact: true }),
 	).toBeVisible();
 	// Only the column's heading says that nested tables are counted.
-	await expect(await cellUnder(page, 'silver', 'tables, nested included')).toHaveText('2');
+	await expect(await cellUnder(page, 'silver', 'Tables, nested included')).toHaveText('2');
 	await expect(page.getByText('nested namespaces included')).toHaveCount(0);
-	await expect(await cellUnder(page, 'raw', 'tables, nested included')).toHaveText('0');
+	await expect(await cellUnder(page, 'raw', 'Tables, nested included')).toHaveText('0');
 	await expect(
 		page.getByRole('cell').getByRole('link', { name: 'bronze', exact: true }),
 	).toHaveCount(0);

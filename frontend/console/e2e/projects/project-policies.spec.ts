@@ -70,17 +70,17 @@ test('a project shows its own policy, that it covers later warehouses too, and t
 
 	// The project's own policy, which is not combined with the others: exactly one policy applies to a table.
 	await expect(page.getByRole('heading', { name: 'Maintenance' })).toBeVisible();
-	await expect(page.getByText('retention 90d', { exact: true })).toBeVisible();
+	await expect(page.getByText('Keep 90 days', { exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Edit' })).toBeVisible();
 	await expect(
 		page.getByText('covers every table in all its warehouses, those added later included'),
 	).toBeVisible();
 	await expect(page.getByText('is not covered until')).toHaveCount(0);
 
-	const ns = page.getByRole('row').filter({ hasText: 'acme-wh$gold$pages' });
-	await expect(ns.getByRole('cell').first()).toHaveText('table');
-	await expect(ns).toContainText('off');
-	await expect(ns).toContainText('keep last 5');
+	const table = page.getByRole('row').filter({ hasText: 'acme-wh › gold › pages' });
+	await expect(table.getByRole('cell').first()).toHaveText('Table');
+	await expect(table).toContainText('Maintenance off');
+	await expect(table).toContainText('Keep the newest 5');
 	for (const href of [
 		'/projects/acme/namespaces/acme-wh%24gold',
 		'/projects/acme/tables/acme-wh%24gold%24pages',
@@ -98,7 +98,7 @@ test('a reader who may not see the policies is told so, never that there are non
 	});
 	await page.goto('/projects/acme');
 	await expect(
-		page.getByText('Denied: maintenance policies need project-admin access.'),
+		page.getByText('Only an admin of this project may see its maintenance policies.'),
 	).toBeVisible();
 	// Without the button, nobody overwrites a policy that they could not read.
 	await expect(page.getByRole('button', { name: 'Set policy' })).toHaveCount(0);
@@ -114,11 +114,12 @@ test('saving a policy sends the fields the person changed, erases the one they e
 	});
 	await page.goto('/projects/acme');
 	await page.getByRole('button', { name: 'Edit' }).click();
-	await expect(page.getByLabel('retain versions')).toHaveAccessibleDescription(
-		/without retention days keeps only that many of the newest versions/,
+	const versions = page.getByLabel('Keep at least this many versions');
+	await expect(versions).toHaveAccessibleDescription(
+		/Set without days: only this many of the newest are kept/,
 	);
-	await page.getByLabel('retention days').fill('45');
-	await page.getByLabel('retain versions').fill('');
+	await page.getByLabel('Keep old versions for (days)').fill('45');
+	await versions.fill('');
 	await page.getByRole('button', { name: 'Save policy' }).click();
 
 	await expect

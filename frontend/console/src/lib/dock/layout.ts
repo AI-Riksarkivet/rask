@@ -44,7 +44,7 @@ function tabsOf(node: NodeConfig | undefined): Id[] {
 }
 
 /** Every panel that is docked or in a window of its own. */
-export function openPanels(config: LayoutConfig): Set<Id> {
+function openPanels(config: LayoutConfig): Set<Id> {
 	return new Set([...tabsOf(config.root), ...(config.popouts ?? [])]);
 }
 

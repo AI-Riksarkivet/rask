@@ -30,9 +30,12 @@ Owner: "should the layout really be home and project? Are you not inside a proje
   it, and the estate's own pages have none.
 - **Warehouses, Namespaces and Tables are pages of the project**, one tab strip across the three, opened from the menu's Warehouses.
 - **Breadcrumbs start at the project.**
-- **Access is a tab on every object, open by default**, listing each grant at the level it is held. Under it, for a person or role the
-  reader picks, whether they hold an action and why: the path through roles and parents that grants it. A person or role is chosen or
-  pasted as an id, never typed as a tuple.
+- **Access is a tab on every object, with one row per person** (owner, 2026-12-23): what they can do and through what, read from the
+  grants on the object and on everything above it, and from the roles in them. An open row says why in a sentence and draws the path
+  from the person to the object. The grants as they are stored, and the catalog's names for its actions, are behind a fold. A person or
+  role is chosen or pasted as an id, never typed as a tuple.
+- **Users & roles opens on a person**: everything they hold, in every project. The explorer beside it answers a question with its
+  reasons, and draws only what answers it.
 - **A project's members and roles have pages.**
 - **Every write is offered only to who may make it.** A write the catalog would refuse is disabled with the reason. A verdict that could
   not be read leaves the control live, and the refusal is shown in place.

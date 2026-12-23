@@ -9,7 +9,7 @@
 </script>
 
 {#if names.length === 0}
-	<span class="text-muted-foreground font-mono">—</span>
+	<span class="text-muted-foreground">—</span>
 {:else}
 	<span class="inline-flex flex-wrap gap-1" data-slot="label-chips">
 		{#each names as name (name)}

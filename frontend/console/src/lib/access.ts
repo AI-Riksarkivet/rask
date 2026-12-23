@@ -47,6 +47,12 @@ export const BOOKKEEPING_RELATIONS: ReadonlySet<string> = new Set([
 	'tuple_migration',
 ]);
 
+/** The relations that name, on an object, what contains it. */
+export const CONTAINED_BY: ReadonlySet<string> = new Set(['parent', 'project']);
+
+/** Takes the right to give access from the owners below it. It is granted to everyone and lets nobody in. */
+export const MANAGED_SWITCH = 'managed_access';
+
 /** An object as a person reads it: `<type>:<name>` when the catalog named it, else as written. */
 export const namedObject = (object: string, name: string | null | undefined): string =>
 	name ? `${object.slice(0, object.indexOf(':'))}:${name}` : object;
@@ -115,62 +121,6 @@ export const ListUsersResultSchema = mirrors<Wire['AccessListUsersResponse']>()(
 	}),
 );
 export type ListUsersResult = v.InferOutput<typeof ListUsersResultSchema>;
-
-/** A generated model as the parse answers it: every field present, an absent one read as null. */
-type Answered<T> = T extends readonly (infer U)[]
-	? Answered<U>[]
-	: T extends object
-		? { [K in keyof T]-?: Answered<Exclude<T[K], undefined>> }
-		: T;
-
-/** One node of OpenFGA's userset tree. A leaf's `continues` says the asked depth ended there. */
-export type ExpandNode = Answered<Wire['AccessExpandNode']>;
-type ExpandLeaf = Answered<Wire['AccessExpandLeaf']>;
-
-const nullish = <T>(schema: v.GenericSchema<unknown, T>) => v.optional(v.nullable(schema), null);
-
-const ExpandNodeSchema: v.GenericSchema<unknown, ExpandNode> = v.lazy(() =>
-	mirrors<Wire['AccessExpandNode']>()(
-		v.object({
-			name: nullish(v.string()),
-			leaf: nullish(ExpandLeafSchema),
-			union: nullish(v.array(ExpandNodeSchema)),
-			intersection: nullish(v.array(ExpandNodeSchema)),
-			difference: nullish(
-				v.object({ base: nullish(ExpandNodeSchema), subtract: nullish(ExpandNodeSchema) }),
-			),
-			truncated: nullish(v.boolean()),
-			cycle: nullish(v.boolean()),
-		}),
-	),
-);
-
-const ExpandLeafSchema: v.GenericSchema<unknown, ExpandLeaf> = v.lazy(() =>
-	mirrors<Wire['AccessExpandLeaf']>()(
-		v.object({
-			users: nullish(v.array(v.string())),
-			computed: nullish(v.string()),
-			tuple_to_userset: nullish(
-				v.object({ tupleset: nullish(v.string()), computed: v.optional(v.array(v.string()), []) }),
-			),
-			expanded: nullish(v.array(ExpandNodeSchema)),
-			continues: nullish(v.boolean()),
-		}),
-	),
-);
-
-export const ExpandResultSchema = mirrors<Wire['AccessExpandResponse']>()(
-	v.object({
-		/** `null` means the relation resolves to nobody. */
-		tree: v.optional(v.nullable(ExpandNodeSchema), null),
-		object: v.string(),
-		/** The current name of `object`, when it is a table or a namespace. */
-		name: v.optional(v.nullable(v.string()), null),
-		relation: v.string(),
-		depth: v.number(),
-	}),
-);
-export type ExpandResult = v.InferOutput<typeof ExpandResultSchema>;
 
 export const SimulateResultSchema = mirrors<Wire['AccessSimulateResult']>()(
 	v.object({

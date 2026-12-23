@@ -12,7 +12,7 @@ import {
 	requestBinary as requestBin,
 	requestBytes as requestBytesRaw,
 	requestJSON as request,
-} from '#lib/http.ts';
+} from '#lib/api/client.ts';
 import type { EffectivePolicy, Policy } from '#lib/policies.ts';
 import { command } from '#lib/reads.svelte.ts';
 import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';

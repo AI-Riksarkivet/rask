@@ -31,6 +31,20 @@ test('signed-in: the shared nav-user shows the session identity when auth is ena
 	await expect(page.getByText(SESSION_NAME)).toBeVisible();
 });
 
+test('Back from the page that a sign-in opened leaves the console, and signs nobody in again', async ({
+	context,
+	page,
+}) => {
+	await signIn(context);
+	await mockMe(page);
+	const before = '/oidc/.well-known/openid-configuration';
+	await page.goto(before);
+	await page.goto('/projects/acme/members');
+	await expect(page.getByRole('heading', { name: 'Members', level: 1 })).toBeVisible();
+	await page.goBack();
+	await expect(page).toHaveURL(before);
+});
+
 test('signed-in: the console API calls carry the issued token as their bearer', async ({
 	context,
 	page,
@@ -287,7 +301,7 @@ test('a popover open when the session ends gets no copy of the notice: only a mo
 	await expect(bell.getByTestId('session-ended')).toHaveCount(0);
 });
 
-test('a sign-in the issuer refuses says why and offers to try again, and exchanges nothing', async ({
+test('a sign-in the issuer refuses says why without the console’s frame, and Try again opens the page asked for', async ({
 	context,
 	page,
 }) => {
@@ -300,12 +314,13 @@ test('a sign-in the issuer refuses says why and offers to try again, and exchang
 
 	await page.goto('/projects/acme/tables');
 
-	await expect(
-		page.getByText('Sign-in did not complete: the issuer answered access_denied'),
-	).toBeVisible();
-	await expect(page.getByRole('link', { name: 'Try again' })).toHaveAttribute(
-		'href',
-		'/auth/login',
-	);
+	await expect(page.getByRole('heading', { name: 'Sign-in did not complete' })).toBeVisible();
+	await expect(page.getByText('the issuer answered access_denied')).toBeVisible();
+	await expect(page.getByRole('navigation')).toHaveCount(0);
 	expect(exchanges).toEqual([]);
+
+	await context.clearCookies({ name: 'mock_oidc_error' });
+	await page.getByRole('link', { name: 'Try again' }).click();
+	await expect(page).toHaveURL('/projects/acme/tables');
+	await expect(page.getByRole('navigation', { name: 'Pages' })).toBeVisible();
 });

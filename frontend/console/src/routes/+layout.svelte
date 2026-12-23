@@ -69,6 +69,9 @@
 	// have no height.
 	const canvasArea = $derived(areaOf(page.url.pathname) === 'workbench');
 
+	// Every load passes these pages. The frame would show there for a moment with nobody signed in and every row closed.
+	const signingIn = $derived(page.route.id?.startsWith('/auth/') === true);
+
 	// Tries once more when the token expires without having been renewed. If that fails, `renew` marks the session as
 	// ended and the notice below is shown. Do not redirect here: it would throw away what the person is typing.
 	$effect(() => {
@@ -147,35 +150,41 @@
 	<ProjectSwitcher me={data.me} {project} />
 {/snippet}
 
-<AppShell
-	pathname={page.url.pathname}
-	routeId={page.route.id}
-	user={data.user}
-	authEnabled={data.authEnabled}
-	{pageNav}
-	{pane}
-	pages={PAGE_NAMES}
-	groups={GROUP_NAMES}
-	{trail}
-	sidebarHeader={switcher}
-	headerActions={palette}
-	activity={activityFeed}
-	onsignout={signOut}
->
-	{#if auth.ended}
-		<!-- Above every layer, because a dialog may be open. `intoOpenModal` puts a copy inside the dialog for the
+{#if signingIn}
+	<main class="flex min-h-dvh flex-col">
+		{@render children()}
+	</main>
+{:else}
+	<AppShell
+		pathname={page.url.pathname}
+		routeId={page.route.id}
+		user={data.user}
+		authEnabled={data.authEnabled}
+		{pageNav}
+		{pane}
+		pages={PAGE_NAMES}
+		groups={GROUP_NAMES}
+		{trail}
+		sidebarHeader={switcher}
+		headerActions={palette}
+		activity={activityFeed}
+		onsignout={signOut}
+	>
+		{#if auth.ended}
+			<!-- Above every layer, because a dialog may be open. `intoOpenModal` puts a copy inside the dialog for the
 		     keyboard. -->
-		<div class="contents" {@attach intoOpenModal(signInAgain)}>
-			<SessionEndedNotice onsignin={signInAgain} floating />
-		</div>
-	{/if}
-	{#if canvasArea}
-		<div class="flex min-h-0 flex-[1_1_0] flex-col overflow-y-auto">
-			{@render children()}
-		</div>
-	{:else}
-		<div class="min-h-0 flex-1 overflow-y-auto">
-			{@render children()}
-		</div>
-	{/if}
-</AppShell>
+			<div class="contents" {@attach intoOpenModal(signInAgain)}>
+				<SessionEndedNotice onsignin={signInAgain} floating />
+			</div>
+		{/if}
+		{#if canvasArea}
+			<div class="flex min-h-0 flex-[1_1_0] flex-col overflow-y-auto">
+				{@render children()}
+			</div>
+		{:else}
+			<div class="min-h-0 flex-1 overflow-y-auto">
+				{@render children()}
+			</div>
+		{/if}
+	</AppShell>
+{/if}

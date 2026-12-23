@@ -159,7 +159,7 @@
 			accessorKey: 'ns',
 			header: ({ column }) =>
 				renderComponent(DataTableHeaderButton, {
-					label: 'namespace',
+					label: 'Namespace',
 					sorted: column.getIsSorted(),
 					onclick: column.getToggleSortingHandler(),
 				}),
@@ -170,7 +170,7 @@
 			accessorFn: (r) => labelChips(r.labels).join(' '),
 			header: ({ column }) =>
 				renderComponent(DataTableHeaderButton, {
-					label: 'labels',
+					label: 'Labels',
 					sorted: column.getIsSorted(),
 					onclick: column.getToggleSortingHandler(),
 				}),
@@ -182,7 +182,7 @@
 			accessorKey: 'warehouse',
 			header: ({ column }) =>
 				renderComponent(DataTableHeaderButton, {
-					label: 'warehouse',
+					label: 'Warehouse',
 					sorted: column.getIsSorted(),
 					onclick: column.getToggleSortingHandler(),
 				}),
@@ -194,7 +194,7 @@
 			accessorKey: 'count',
 			header: ({ column }) =>
 				renderComponent(DataTableHeaderButton, {
-					label: 'tables',
+					label: 'Tables',
 					sorted: column.getIsSorted(),
 					onclick: column.getToggleSortingHandler(),
 				}),
@@ -258,9 +258,8 @@
 </script>
 
 {#snippet nsCell(row: Row)}
-	<Link
-		class="text-foreground font-mono no-underline hover:underline"
-		href={namespaceHref(project, row.ns)}>{pathInWarehouse(row.ns)}</Link
+	<Link class="text-foreground underline underline-offset-2" href={namespaceHref(project, row.ns)}
+		>{pathInWarehouse(row.ns)}</Link
 	>
 {/snippet}
 {#snippet labelsCell(row: Row)}
@@ -268,7 +267,7 @@
 {/snippet}
 {#snippet warehouseCell(row: Row)}
 	<Link
-		class="text-foreground no-underline hover:underline"
+		class="text-foreground underline underline-offset-2"
 		href={warehouseHref(project, row.warehouse)}
 	>
 		{row.warehouse}
@@ -283,17 +282,15 @@
 			disabled={busy}
 			onclick={() => openDrop(row.ns)}
 		>
-			<Trash2 size={12} /> drop
+			<Trash2 size={12} /> Drop
 		</Button>{/if}
 {/snippet}
 
 <div class="min-w-0">
 	<header class="mb-4 flex flex-wrap items-baseline gap-3">
-		<span class="text-muted-foreground text-sm"
-			>The namespaces you may see in this project, each named warehouse$namespace.</span
-		>
+		<span class="text-muted-foreground text-sm">The namespaces you may see in this project.</span>
 		{#if creatable.length > 0}
-			<Button variant="outline" size="sm" class="ml-auto" onclick={() => (creating = true)}>
+			<Button class="ml-auto" onclick={() => (creating = true)}>
 				<Plus size={12} /> New namespace
 			</Button>
 		{/if}
@@ -312,8 +309,8 @@
 		<Alert.Root variant="warning" size="sm" class="mb-3 text-sm" data-testid="namespaces-partial">
 			{#each listing.unread as u (u.warehouse)}
 				<Alert.Description>
-					The namespaces of warehouse <span class="font-mono">{u.warehouse}</span> could not be
-					listed ({u.reason}), so an empty namespace in it may be missing here.
+					The namespaces of warehouse <strong>{u.warehouse}</strong> could not be listed ({u.reason}),
+					so an empty namespace in it may be missing here.
 				</Alert.Description>
 			{/each}
 		</Alert.Root>
@@ -372,21 +369,21 @@
 >
 	{#if drawerRow}
 		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-1.5 text-sm">
-			<dt class="text-muted-foreground">namespace id</dt>
+			<dt class="text-muted-foreground">Namespace id</dt>
 			<dd class="m-0 font-mono break-all">
 				{drawerRow.ns}<CopyButton value={drawerRow.ns} label="namespace id" />
 			</dd>
-			<dt class="text-muted-foreground">warehouse</dt>
-			<dd class="m-0 font-mono">{drawerRow.warehouse}</dd>
-			<dt class="text-muted-foreground">labels</dt>
+			<dt class="text-muted-foreground">Warehouse</dt>
+			<dd class="m-0">{drawerRow.warehouse}</dd>
+			<dt class="text-muted-foreground">Labels</dt>
 			<dd class="m-0">
 				<LabelChips labels={drawerRow.labels} attachments={drawerRow.attachments} />
 			</dd>
-			<dt class="text-muted-foreground">tables</dt>
+			<dt class="text-muted-foreground">Tables</dt>
 			<dd class="m-0 tabular-nums">{drawerRow.count}</dd>
 		</dl>
 		<div class="flex gap-2">
-			<Button variant="outline" size="sm" href={namespaceHref(project, drawerRow.ns)}
+			<Button variant="secondary" size="sm" href={namespaceHref(project, drawerRow.ns)}
 				>Open detail</Button
 			>
 		</div>

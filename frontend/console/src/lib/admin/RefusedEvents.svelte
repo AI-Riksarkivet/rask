@@ -112,7 +112,7 @@
 					<Table.Row>
 						<Table.Cell class="align-top whitespace-normal">
 							{event.type?.replaceAll('_', ' ') ?? 'an unreadable event'}
-							<div class="text-muted-foreground text-[0.8125rem]">
+							<div class="text-muted-foreground text-sm">
 								{#if event.subject}
 									<span class="block font-mono [overflow-wrap:anywhere]">{event.subject}</span>
 								{/if}
@@ -126,7 +126,7 @@
 						<Table.Cell class="text-right align-top">
 							{@const act = retrying.has(event.event_id) ? 'Asking…' : 'Retry'}
 							<Button
-								variant="outline"
+								variant="secondary"
 								size="sm"
 								aria-label="{act} {nameOf(event)}"
 								disabled={retrying.has(event.event_id)}
@@ -139,7 +139,7 @@
 		</Table.Root>
 		{#if next !== null}
 			<Button
-				variant="outline"
+				variant="secondary"
 				size="sm"
 				class="self-start"
 				disabled={reading}

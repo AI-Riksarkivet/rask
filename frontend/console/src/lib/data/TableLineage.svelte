@@ -15,7 +15,6 @@
 	import { scopeOf, tableHref } from '#lib/scope.ts';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { Select } from '@ui-kit/core/select';
 	import { GraphCanvas } from '#lib/flow/index.ts';
@@ -29,6 +28,7 @@
 	} from './lineage.ts';
 	import { versionSearch } from './provenance.ts';
 	import { fetchTableLineage } from './remote/catalog.api.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { table }: { table: string } = $props();
 
@@ -86,27 +86,22 @@
 
 <section class="mb-5" aria-labelledby="lineage-heading" data-testid="table-lineage">
 	<div class="mb-2 flex flex-wrap items-center justify-between gap-3">
-		<h2
-			id="lineage-heading"
-			class="text-muted-foreground m-0 text-[0.8125rem] tracking-wider uppercase"
-		>
-			Lineage
-		</h2>
+		<h2 id="lineage-heading" class="m-0 text-base">Lineage</h2>
 		<div class="text-muted-foreground flex items-center gap-2 text-xs">
 			<span aria-hidden="true">Steps away</span>
 			<Select bind:value={depthChoice} ariaLabel="Steps away" options={DEPTHS} />
 		</div>
 	</div>
 
-	<dl class="mb-2 grid grid-cols-[max-content_1fr] items-center gap-x-3 gap-y-1 text-[0.8125rem]">
+	<dl class="mb-2 grid grid-cols-[max-content_1fr] items-center gap-x-3 gap-y-1 text-sm">
 		{#each SIDES as side (side.direction)}
 			{@const result = answerOf(side.direction)}
 			<dt class="text-muted-foreground">{side.title}</dt>
 			<dd class="m-0" data-testid="lineage-{side.direction}">
 				{#if result === undefined}
-					<Spinner size="sm" class="text-[0.8125rem]" label="Loading…" showLabel />
+					<Spinner size="sm" class="text-sm" label="Loading…" showLabel />
 				{:else if !result.ok}
-					<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+					<Alert.Root variant="destructive" size="sm" class="text-sm">
 						<Alert.Title class="flex flex-wrap items-center gap-2"
 							>{failure(result)}
 							<Button variant="ghost" size="xs" onclick={() => readAgain(side.direction)}
@@ -129,7 +124,7 @@
 			variant="info"
 			size="sm"
 			role="note"
-			class="text-[0.8125rem]"
+			class="text-sm"
 			data-testid="lineage-incomplete"
 		>
 			<Alert.Title>
@@ -140,7 +135,7 @@
 	{/if}
 
 	{#if drawn}
-		<div class="border-border bg-card mt-2 h-[440px] overflow-hidden rounded-sm border">
+		<div class="border-border bg-card mt-2 h-[440px] overflow-hidden rounded-lg border">
 			<GraphCanvas
 				bind:nodes
 				bind:edges
@@ -157,10 +152,8 @@
 			run. A dashed edge passes through a table you cannot see.
 		</p>
 	{:else if bothAnswered && !incomplete}
-		<Empty.Root size="sm" align="start" data-testid="lineage-empty">
-			<Empty.Description class="group-data-[size=sm]/empty:text-sm"
-				>The catalog records no table this one was written from and none written from it.</Empty.Description
-			>
-		</Empty.Root>
+		<NothingHere data-testid="lineage-empty"
+			>The catalog records no table this one was written from and none written from it.</NothingHere
+		>
 	{/if}
 </section>

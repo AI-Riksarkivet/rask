@@ -4,10 +4,10 @@
 	// whole estate, so a busy estate can push this project's changes out of it, and the page says so.
 	import { resolve } from '$app/paths';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import ControlEventLine from '#lib/admin/ControlEventLine.svelte';
 	import type { projectEvents } from '#lib/remote/warehouses.api.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { read }: { read: ReturnType<typeof projectEvents> | null } = $props();
 
@@ -19,9 +19,9 @@
 </script>
 
 <section class="mb-6 flex flex-col gap-2">
-	<h2 class="text-sm">Governance changes</h2>
+	<h2 class="text-base">Governance changes</h2>
 	{#if denied}
-		<Alert.Root variant="info" size="sm" class="text-[0.8125rem]">
+		<Alert.Root variant="info" size="sm" class="text-sm">
 			<Alert.Title>
 				Only an estate admin can read the event feed — ask one, or check
 				<a class="underline underline-offset-2" href={resolve('/admin/events')}>the estate stream</a
@@ -31,27 +31,25 @@
 	{:else if answer === undefined}
 		<Spinner label="Loading governance changes…" showLabel />
 	{:else if events === null}
-		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
 			<Alert.Title>Events unavailable right now.</Alert.Title>
 		</Alert.Root>
 	{:else if events.length === 0}
-		<Empty.Root size="sm" align="start" class="py-1">
-			<Empty.Title>
-				None of the estate’s newest 512 changes is on this project or anything in it. Older ones are
-				not read here.
-			</Empty.Title>
-		</Empty.Root>
+		<NothingHere>
+			None of the estate’s newest 512 changes is on this project or anything in it. Older ones are
+			not read here.
+		</NothingHere>
 	{:else}
-		<ul class="m-0 list-none p-0 text-[0.8125rem]">
+		<ul class="m-0 list-none p-0 text-sm">
 			{#each events as e (e.event_id)}
 				<ControlEventLine event={e} />
 			{/each}
 		</ul>
-		<p class="text-muted-foreground text-[0.8125rem]">
+		<p class="text-muted-foreground text-sm">
 			At most the 10 newest changes on this project and what lies in it, from the estate’s newest
 			512. Older ones are not read here.
 		</p>
-		<p class="text-[0.8125rem]">
+		<p class="text-sm">
 			<a class="text-primary hover:underline" href={resolve('/admin/events')}
 				>All events, live and filterable →</a
 			>

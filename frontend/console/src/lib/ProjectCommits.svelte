@@ -4,7 +4,6 @@
 	// warehouses. The catalog shows each reader only the commits on tables they may see.
 	import { formatZoned } from '@ui-kit/core/utils';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
@@ -12,6 +11,7 @@
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { fetchRecentCommits } from '#lib/data/remote/commits.api.ts';
 	import { tableHref } from '#lib/scope.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let {
 		project,
@@ -36,7 +36,7 @@
 
 <div data-testid="project-commits">
 	{#if answer !== undefined && !answer.ok}
-		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
 			<Alert.Title>
 				The commit feed could not be read: {answer.status === 0
 					? 'the catalog could not be reached'
@@ -46,11 +46,9 @@
 	{:else if commits === null}
 		<Spinner label="Loading commits…" showLabel />
 	{:else if commits.length === 0}
-		<Empty.Root size="sm" align="start" class="py-1">
-			<Empty.Title>
-				None of the newest {RECENT_WINDOW} commits you may see wrote a table of this project.
-			</Empty.Title>
-		</Empty.Root>
+		<NothingHere>
+			None of the newest {RECENT_WINDOW} commits you may see wrote a table of this project.
+		</NothingHere>
 	{:else}
 		<ul class="flex flex-col gap-2 text-sm">
 			{#each commits as commit (commit.seq)}

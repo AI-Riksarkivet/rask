@@ -97,14 +97,29 @@ Two behaviours the console relies on:
 - **A `Select`** is named by its `ariaLabel` and the value it shows ("Sort by Created"); `getByLabel('<ariaLabel>')`
   still finds it.
 
+## What the console adds to `DESIGN.md`
+
+`DESIGN.md` holds the scales (corners by what a thing is, the text sizes, one size word to a line, sentence case). These choices
+are the console's, and every page keeps them:
+
+- **Headings.** The page's name is an `h1` at `text-xl` (`#lib/PageHead.svelte`; the path of a table or a namespace at `text-lg`,
+  `#lib/data/CatalogName.svelte`), a section an `h2` at `text-base`, a part of one an `h3` at `text-sm`.
+- **Buttons.** One filled button a page, and every other action `secondary`. On a heading's line a button is `size="sm"`; beside
+  a field it takes the field's height.
+- **Typewriter face** (`font-mono`) marks what a person copies or types into code: an id with `$`, a URI, a key, SQL, JSON, a
+  stored relation, a run id, a column's name and type. Names, versions, figures and times stand in the text face, and a name
+  inside a sentence is `<strong>`.
+- **First letters.** A sentence and a cell that stands alone open with a capital (`#lib/capitalised.ts`); a person's name or key
+  keeps its own letters.
+- **Nothing to show** is one line, `#lib/NothingHere.svelte`; a fact under its name is `#lib/Fact.svelte` in a `dl`.
+
 ## The console's shell
 
 The shell every page renders in is the console's own code, `frontend/console/src/lib/shell` (imported as
 `#lib/shell/index.ts`): `AppShell`, `AppError`, the sidebar (`app-sidebar`, `page-nav`), the column beside the page (`side-pane`), the account menu
 (`navbar-user`), the bell (`activity-center`) and the breadcrumb (`breadcrumb.ts`, tested beside it). It is built from
 the library's `sidebar` (with `useSidebar`, `IsMobile` and `SHELL_COLLAPSE_BREAKPOINT`), `dropdown-menu`, `popover`,
-`avatar`, `collapsible` and `separator`. At phone width the sidebar is a sheet titled "Pages" (`mobileTitle`,
-`mobileDescription`, `mobileCloseLabel` on `Sidebar.Root`). The shell's links are root paths, so oxlint's
+`avatar`, `collapsible` and `separator`. The shell's links are root paths, so oxlint's
 `svelte/no-navigation-without-resolve` is off under `console/src/lib/shell/**` (`frontend/TOOLING.md`).
 
 `page-nav.svelte` renders an `<a>` where a sidebar button would emit a `<button>` through the component's `child`

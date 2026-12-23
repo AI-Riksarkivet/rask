@@ -136,15 +136,13 @@
 
 {#snippet versionCell(row: LogRow)}
 	<span class="inline-flex flex-wrap items-center gap-1">
-		<span class="font-mono">v{row.version}</span>
-		{#if row.version === currentVersion}<Badge variant="success">latest</Badge>{/if}
+		<span class="tabular-nums">v{row.version}</span>
+		{#if row.version === currentVersion}<Badge variant="success">Latest</Badge>{/if}
 		{#each row.refs as name (name)}
-			<Badge variant="warning" class="font-mono normal-case"
-				><span class="sr-only">tag </span>{name}</Badge
-			>
+			<Badge variant="warning"><span class="sr-only">tag </span>{name}</Badge>
 		{/each}
 		{#if row.schemaChange}
-			<Badge variant="outline">schema</Badge>
+			<Badge variant="outline">Schema</Badge>
 		{/if}
 	</span>
 {/snippet}
@@ -163,7 +161,7 @@
 	{#if row.change.length > 0}
 		<!-- A long predicate is one unbroken string and would stretch the table; the commit's panel shows it whole. -->
 		<span
-			class="inline-block max-w-[20ch] truncate align-bottom text-[0.8125rem]"
+			class="inline-block max-w-[20ch] truncate align-bottom text-sm"
 			title={row.change.map((b) => b.text).join(' · ')}
 		>
 			{#each row.change as bit, i (i)}
@@ -186,7 +184,7 @@
 
 {#snippet jobCell(row: LogRow)}
 	<span
-		class={row.job ? 'font-mono' : 'text-muted-foreground'}
+		class={{ 'text-muted-foreground': !row.job }}
 		title={[row.jobNamespace, row.runId ? `run ${row.runId}` : null].filter(Boolean).join(' · ') ||
 			undefined}
 		data-testid="run-job">{row.job ?? '—'}</span
@@ -195,9 +193,9 @@
 
 {#snippet whenCell(row: LogRow)}
 	{#if row.committed != null}
-		<span class="font-mono text-[0.8125rem] whitespace-nowrap">{formatZoned(row.committed)}</span>
+		<span class="whitespace-nowrap tabular-nums">{formatZoned(row.committed)}</span>
 	{:else if row.naive}
-		<span class="font-mono text-[0.8125rem]"
+		<span class="tabular-nums"
 			>{row.naive}<span class="text-muted-foreground"> (no time zone given)</span></span
 		>
 	{:else}
@@ -229,7 +227,7 @@
 		rowLabel={(row) => `Show version ${row.version}`}
 	>
 		{#snippet footer()}
-			<span class="text-muted-foreground text-[0.8125rem]">{summary}</span>
+			<span class="text-muted-foreground text-sm">{summary}</span>
 		{/snippet}
 	</DataTable>
 </div>

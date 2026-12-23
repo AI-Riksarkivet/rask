@@ -132,3 +132,6 @@ field copies an outside `value` with an end and no start into its inputs, which 
 the `extends` as a dependency and reports `$app` unlisted, and `ignoreDependencies` cannot silence it (knip's
 package-name parser returns nothing for a `$` specifier, so the ignore list is never consulted), so `knip.json`
 ignores the `unlisted` issue type for that one file (`ignoreIssues`).
+
+Knip takes every file that a `#lib/…` import names for an entry file, and an entry file's exports count as used. With the
+console's imports written that way, an export nobody reads passes unseen, so its workspace sets `includeEntryExports`.

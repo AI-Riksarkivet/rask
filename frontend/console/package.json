@@ -20,9 +20,10 @@
 		"fmt:check": "rsvelte-fmt --check ."
 	},
 	"dependencies": {
+		"@dagrejs/dagre": "^3.1.5",
 		"@lucide/svelte": "^1.72.0",
 		"@tailwindcss/vite": "^4.3.5",
-		"@ui-kit/core": "github:AI-Riksarkivet/ui#0b90d30a1e1a52429b5136e5c5232ea0daa20651",
+		"@ui-kit/core": "github:AI-Riksarkivet/ui#b63bd9ab8049ccab360c44878fa6c56dd8e5c18e",
 		"@xyflow/svelte": "^1.7.1",
 		"apache-arrow": "^21.2.0",
 		"bits-ui": "2.18.1",

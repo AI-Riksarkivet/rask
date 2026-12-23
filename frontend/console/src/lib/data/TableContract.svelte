@@ -3,13 +3,13 @@
 	 *  catalog's `contract/set`. */
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import * as Table from '@ui-kit/core/table';
 	import { formatZoned } from '@ui-kit/core/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { contractColumns } from './contract.ts';
 	import { fetchTableContract } from './remote/catalog.api.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { table }: { table: string } = $props();
 
@@ -20,16 +20,11 @@
 </script>
 
 <section class="mb-5" aria-labelledby="contract-heading" data-testid="table-contract">
-	<h2
-		id="contract-heading"
-		class="text-muted-foreground mb-2 text-[0.8125rem] tracking-wider uppercase"
-	>
-		Contract
-	</h2>
+	<h2 id="contract-heading" class="mb-2 text-base">Contract</h2>
 	{#if answer === undefined}
 		<Spinner label="Loading the contract…" showLabel />
 	{:else if !answer.ok}
-		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
 			<Alert.Title>
 				The contract could not be read ({answer.status === 0
 					? 'the catalog did not answer'
@@ -37,34 +32,32 @@
 			</Alert.Title>
 		</Alert.Root>
 	{:else if document === null}
-		<Empty.Root size="sm" align="start" class="py-0">
-			<Empty.Description class="group-data-[size=sm]/empty:text-sm">
-				This table holds no contract. Its owner can set one through the catalog's API (<code
-					class="font-mono">contract/set</code
-				>).
-			</Empty.Description>
-		</Empty.Root>
+		<NothingHere>
+			This table holds no contract. Its owner can set one through the catalog's API (<code
+				class="font-mono">contract/set</code
+			>).
+		</NothingHere>
 	{:else}
-		<dl class="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[0.8125rem]">
+		<dl class="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
 			<div class="flex items-center gap-1.5">
-				<dt class="text-muted-foreground">id</dt>
+				<dt class="text-muted-foreground">Id</dt>
 				<dd class="font-mono">{document.id}</dd>
 			</div>
 			<div class="flex items-center gap-1.5">
-				<dt class="text-muted-foreground">version</dt>
-				<dd class="font-mono">{document.version}</dd>
+				<dt class="text-muted-foreground">Version</dt>
+				<dd>{document.version}</dd>
 			</div>
 			<div class="flex items-center gap-1.5">
-				<dt class="text-muted-foreground">status</dt>
+				<dt class="text-muted-foreground">Status</dt>
 				<dd><Badge variant="outline" class="font-normal">{document.status}</Badge></dd>
 			</div>
 			<div class="flex items-center gap-1.5">
-				<dt class="text-muted-foreground">set by</dt>
+				<dt class="text-muted-foreground">Set by</dt>
 				<dd><Subject value={answer.data.set_by} fallback="unknown" /></dd>
 			</div>
 			{#if answer.data.set_at}
 				<div class="flex items-center gap-1.5">
-					<dt class="text-muted-foreground">set at</dt>
+					<dt class="text-muted-foreground">Set at</dt>
 					<dd class="tabular-nums">{formatZoned(answer.data.set_at)}</dd>
 				</div>
 			{/if}
@@ -72,13 +65,13 @@
 		{#if columns.length === 0}
 			<p class="text-muted-foreground text-sm">The contract names no column.</p>
 		{:else}
-			<Table.Root class="text-[0.8125rem]" aria-label="Columns the contract names">
+			<Table.Root class="text-sm" aria-label="Columns the contract names">
 				<Table.Header>
 					<Table.Row>
-						<Table.Head>column</Table.Head>
-						<Table.Head>physical type</Table.Head>
-						<Table.Head>required</Table.Head>
-						<Table.Head>primary key</Table.Head>
+						<Table.Head>Column</Table.Head>
+						<Table.Head>Physical type</Table.Head>
+						<Table.Head>Required</Table.Head>
+						<Table.Head>Primary key</Table.Head>
 					</Table.Row>
 				</Table.Header>
 				<Table.Body>

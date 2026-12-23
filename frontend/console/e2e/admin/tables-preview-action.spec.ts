@@ -60,7 +60,7 @@ test('the drawer Preview action lands on the detail preview tab with rows', asyn
 	await page.goto('/projects/acme/tables');
 	// The cell with the labels holds no link.
 	await (
-		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
+		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'Labels')
 	).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer.getByRole('link', { name: 'Preview' })).toHaveAttribute(

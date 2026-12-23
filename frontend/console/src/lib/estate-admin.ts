@@ -11,14 +11,10 @@ import type { Me } from '#lib/api/index.ts';
 export function requireEstateAdmin(me: Me | null, area: string): Me {
 	const title = `You don’t have access to ${area}`;
 	if (!me)
-		error(403, {
-			title,
-			message: `Your identity could not be confirmed, so ${area} cannot be opened.`,
-		});
+		error(403, `Your identity could not be confirmed, so ${area} cannot be opened.`, { title });
 	if (!isEstateAdmin(me))
-		error(403, {
+		error(403, `Only estate admins can open ${area}: it needs owner on the estate root.`, {
 			title,
-			message: `Only estate admins can open ${area}: it needs owner on the estate root.`,
 		});
 	return me;
 }

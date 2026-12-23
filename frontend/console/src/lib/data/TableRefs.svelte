@@ -5,7 +5,6 @@
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
 	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
-	import * as Empty from '@ui-kit/core/empty';
 	import { formatBytes, formatZoned } from '@ui-kit/core/utils';
 	import { GitBranchPlus, Tag, Trash2, Undo2, MoveRight } from '@lucide/svelte';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
@@ -18,6 +17,7 @@
 		fetchDeletedBranches,
 		restoreTableBranch,
 	} from './remote/catalog.api';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let {
 		table,
@@ -113,23 +113,18 @@
 <div class="mt-6 flex flex-col gap-6">
 	<section aria-labelledby="branches-heading" class="flex flex-col gap-2">
 		<div class="flex items-center justify-between gap-2">
-			<h3
-				id="branches-heading"
-				class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
-			>
-				Branches
-			</h3>
+			<h3 id="branches-heading" class="text-sm">Branches</h3>
 			{#if gates.may('can_create_branch')}
-				<Button variant="outline" size="sm" onclick={() => openDialog({ kind: 'branch' })}>
+				<Button variant="secondary" size="sm" onclick={() => openDialog({ kind: 'branch' })}>
 					<GitBranchPlus aria-hidden="true" /> Create branch
 				</Button>
 			{/if}
 		</div>
 		<ul class="flex flex-wrap items-center gap-2" aria-label="Branches">
-			<li><Badge variant="secondary" class="font-mono normal-case">main</Badge></li>
+			<li><Badge variant="secondary">main</Badge></li>
 			{#each branches ?? [] as [name, b] (name)}
-				<li class="bg-muted inline-flex items-center gap-1.5 py-0.5 pr-0.5 pl-2 text-[0.8125rem]">
-					<span class="font-mono">{name}</span>
+				<li class="bg-muted inline-flex items-center gap-1.5 rounded-md py-0.5 pr-0.5 pl-2 text-sm">
+					<span>{name}</span>
 					<span class="text-muted-foreground">{formatBytes(b.manifestSize)}</span>
 					{#if gates.may('can_drop')}
 						<Button
@@ -147,10 +142,10 @@
 			<p class="text-muted-foreground text-sm">Any other branch could not be read right now.</p>
 		{/if}
 		{#if deleted.length > 0}
-			<ul class="flex flex-col gap-1 text-[0.8125rem]" aria-label="Deleted branches">
+			<ul class="flex flex-col gap-1 text-sm" aria-label="Deleted branches">
 				{#each deleted as kept (kept.name)}
 					<li class="flex items-center gap-2">
-						<span class="font-mono">{kept.name}</span>
+						<span>{kept.name}</span>
 						<span class="text-muted-foreground"
 							>deleted, kept until {formatZoned(kept.expires_at)}</span
 						>
@@ -172,15 +167,10 @@
 
 	<section aria-labelledby="tags-heading" class="flex flex-col gap-2">
 		<div class="flex items-center justify-between gap-2">
-			<h3
-				id="tags-heading"
-				class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
-			>
-				Tags
-			</h3>
+			<h3 id="tags-heading" class="text-sm">Tags</h3>
 			{#if gates.may('can_create_tag')}
 				<Button
-					variant="outline"
+					variant="secondary"
 					size="sm"
 					disabled={versionOptions.length === 0}
 					onclick={() => openDialog({ kind: 'tag' })}><Tag aria-hidden="true" /> Create tag</Button
@@ -190,16 +180,16 @@
 		{#if !tags}
 			<p class="text-muted-foreground text-sm">The tags could not be read right now.</p>
 		{:else if tags.length === 0}
-			<Empty.Root size="sm" align="start">
-				<Empty.Description
-					>No tags: a tag names one version of the table, so it can be read by that name.</Empty.Description
-				>
-			</Empty.Root>
+			<NothingHere
+				>No tags: a tag names one version of the table, so it can be read by that name.</NothingHere
+			>
 		{:else}
 			<ul class="flex flex-wrap items-center gap-2" aria-label="Tags">
 				{#each tags as [name, t] (name)}
-					<li class="bg-muted inline-flex items-center gap-1.5 py-0.5 pr-0.5 pl-2 text-[0.8125rem]">
-						<span class="font-mono">{name}</span>
+					<li
+						class="bg-muted inline-flex items-center gap-1.5 rounded-md py-0.5 pr-0.5 pl-2 text-sm"
+					>
+						<span>{name}</span>
 						<span class="text-muted-foreground"
 							>names v{t.version}{#if t.branch}&nbsp;on {t.branch}{/if}</span
 						>

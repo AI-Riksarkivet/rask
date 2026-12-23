@@ -5,7 +5,6 @@
 	 */
 	import { X } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
-	import * as Empty from '@ui-kit/core/empty';
 	import * as Field from '@ui-kit/core/field';
 	import { Button } from '@ui-kit/core/button';
 	import { Input } from '@ui-kit/core/input';
@@ -17,6 +16,7 @@
 	import LabelChip from './LabelChip.svelte';
 	import { fetchObjectLabels, removeObjectLabel, setObjectLabel } from './remote/labels.api.ts';
 	import { fetchWarehouses } from './remote/warehouses.api.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { kind, id }: { kind: LabelScope; id: string } = $props();
 
@@ -109,14 +109,9 @@
 
 {#if shown}
 	<section class="mb-5" aria-labelledby="labels-heading" data-testid="object-labels">
-		<h2
-			id="labels-heading"
-			class="text-muted-foreground mb-2 text-[0.8125rem] tracking-wider uppercase"
-		>
-			Labels
-		</h2>
+		<h2 id="labels-heading" class="mb-2 text-base">Labels</h2>
 		{#if carried && !carried.ok}
-			<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+			<Alert.Root variant="destructive" size="sm" class="text-sm">
 				<Alert.Title
 					>The labels could not be read (HTTP {carried.status}): {carried.detail}</Alert.Title
 				>
@@ -124,11 +119,7 @@
 		{:else if carried?.ok}
 			{@const names = Object.keys(carried.data.labels).sort()}
 			{#if names.length === 0}
-				<Empty.Root size="sm" align="start" class="py-0">
-					<Empty.Description class="group-data-[size=sm]/empty:text-sm"
-						>This {kind} carries no label.</Empty.Description
-					>
-				</Empty.Root>
+				<NothingHere>This {kind} carries no label.</NothingHere>
 			{:else}
 				<ul class="flex flex-wrap gap-1.5" aria-label="Labels on this {kind}">
 					{#each names as name (name)}
@@ -175,7 +166,7 @@
 				<Select
 					value={chosen}
 					ariaLabel="Label to add"
-					placeholder="label…"
+					placeholder="Pick a label"
 					options={offered.map((d) => ({ value: d.name, label: d.name }))}
 					onValueChange={choose}
 				/>
@@ -183,17 +174,17 @@
 					<Select
 						bind:value
 						ariaLabel="Label value"
-						placeholder="value…"
+						placeholder="Pick a value"
 						options={(definition.allowed_values ?? []).map((v) => ({ value: v, label: v }))}
 					/>
 				{:else if definition?.kind === 'free_text'}
 					<Field.Root label="Label value" inline>
 						{#snippet children(control)}
-							<Input {...control} class="h-8 w-56 font-mono" bind:value maxlength={256} />
+							<Input {...control} class="w-56" bind:value maxlength={256} />
 						{/snippet}
 					</Field.Root>
 				{/if}
-				<Button type="submit" size="sm" disabled={busy || definition === null || valueMissing}>
+				<Button type="submit" disabled={busy || definition === null || valueMissing}>
 					Add label
 				</Button>
 				{#if definition?.description}
@@ -206,7 +197,7 @@
 				live={message.ok ? 'polite' : 'assertive'}
 				variant={message.ok ? 'success' : 'destructive'}
 				size="sm"
-				class="mt-2 text-[0.8125rem]"
+				class="mt-2 text-sm"
 			>
 				<Alert.Title>{message.text}</Alert.Title>
 			</Alert.Root>

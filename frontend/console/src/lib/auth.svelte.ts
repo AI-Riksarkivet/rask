@@ -12,7 +12,13 @@
  * The issuer, client and scopes come from `/config.json`. Sign-in is off only where it says
  * `{"signIn": false}`; the console refuses to run on a missing or malformed one.
  */
-import { InMemoryWebStorage, User, UserManager, WebStorageStateStore } from 'oidc-client-ts';
+import {
+	ErrorResponse,
+	InMemoryWebStorage,
+	User,
+	UserManager,
+	WebStorageStateStore,
+} from 'oidc-client-ts';
 import * as v from 'valibot';
 import { askAgainIfDropped, setBearerProvider, setBearerRenewal } from '#lib/api/client.ts';
 import { sameOriginPath } from './return-path.ts';
@@ -178,20 +184,40 @@ export async function login(returnTo: string, { reauthenticate = false } = {}): 
 	if (!manager) return;
 	await manager.signinRedirect({
 		state: { returnTo },
+		// The issuer takes the page's place in the history. Left behind it, the issuer would sign the reader in again on
+		// every Back, and they could never leave the page.
+		redirectMethod: 'replace',
 		...(reauthenticate ? { prompt: REAUTHENTICATE.value } : {}),
 	});
 }
 
-/** Finish the redirect, and answer the path the person was on when they were sent to sign in. */
-export async function completeLogin(): Promise<string> {
+/** How a sign-in ended. `returnTo` is the path the person was on when they were sent to sign in. */
+export type SignIn =
+	| { ok: true; returnTo: string }
+	| { ok: false; returnTo: string; reason: string };
+
+/** Finish the redirect. */
+export async function completeLogin(): Promise<SignIn> {
 	await initAuth();
-	if (!manager) return '/';
-	const user = await manager.signinRedirectCallback();
-	auth.session = toSession(user);
-	auth.ended = false;
-	const state = user.state as { returnTo?: unknown } | undefined;
-	const returnTo = typeof state?.returnTo === 'string' ? state.returnTo : '/';
-	return sameOriginPath(returnTo);
+	if (!manager) return { ok: true, returnTo: '/' };
+	try {
+		const user = await manager.signinRedirectCallback();
+		auth.session = toSession(user);
+		auth.ended = false;
+		return { ok: true, returnTo: returnPath(user.state) };
+	} catch (err) {
+		return {
+			ok: false,
+			// The issuer's refusal brings the state back. Any other failure happened before the state was read.
+			returnTo: returnPath(err instanceof ErrorResponse ? err.state : undefined),
+			reason: err instanceof Error ? err.message : String(err),
+		};
+	}
+}
+
+function returnPath(state: unknown): string {
+	const parsed = v.safeParse(v.object({ returnTo: v.string() }), state);
+	return parsed.success ? sameOriginPath(parsed.output.returnTo) : '/';
 }
 
 /** End the session here, and at the issuer when it advertises an end-session endpoint.

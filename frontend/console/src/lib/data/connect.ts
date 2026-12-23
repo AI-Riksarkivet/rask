@@ -37,13 +37,14 @@ function header({ id, kind, signIn }: ConnectRequest): string {
 		const scope = signIn.scopes.find((s) => s.startsWith(AUDIENCE_SCOPE));
 		lines.push(
 			scope
-				? `# RASK_TOKEN is a bearer from ${signIn.issuer} for the audience ${scope.slice(AUDIENCE_SCOPE.length)} (scope "${scope}").`
+				? `# RASK_TOKEN is a bearer from ${signIn.issuer} for the audience ${scope.slice(AUDIENCE_SCOPE.length)}\n# (scope "${scope}").`
 				: `# RASK_TOKEN is a bearer from ${signIn.issuer} that the lakehouse accepts.`,
 		);
 	}
 	if (kind === 'table') {
 		lines.push(
-			'# The catalog vends a short-lived storage credential for the table on each open: no storage key is written here.',
+			'# The catalog vends a short-lived storage credential for the table on each open:',
+			'# no storage key is written here.',
 		);
 	}
 	return lines.join('\n');

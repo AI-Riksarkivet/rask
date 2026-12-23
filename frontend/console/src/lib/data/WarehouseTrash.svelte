@@ -3,8 +3,6 @@
 	 *  reader who may undrop it. A deactivated warehouse takes no undrop. */
 	import { Undo2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
-	import { Badge } from '@ui-kit/core/badge';
-	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { Button } from '@ui-kit/core/button';
 	import * as Table from '@ui-kit/core/table';
@@ -15,6 +13,8 @@
 	import { undropTable, type TrashEntry } from './remote/catalog.api.ts';
 	import { undropNamespace } from './remote/namespace.api.ts';
 	import { fetchWarehouseTrash } from './remote/warehouses.api.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
+	import { capitalised } from '#lib/capitalised.ts';
 
 	let {
 		warehouse,
@@ -65,38 +65,34 @@
 </script>
 
 <section class="mb-6" aria-labelledby="trash-heading">
-	<h2 id="trash-heading" class="mb-2 text-sm">Trash</h2>
+	<h2 id="trash-heading" class="mb-2 text-base">Trash</h2>
 	{#if answer === undefined}
 		<Spinner label="Reading the trash…" showLabel />
 	{:else if !answer.ok && answer.status === 403}
-		<Empty.Root size="sm" align="start" data-testid="trash-refused">
-			<Empty.Title>You may not see this warehouse’s trash.</Empty.Title>
-		</Empty.Root>
+		<NothingHere data-testid="trash-refused">You may not see this warehouse’s trash.</NothingHere>
 	{:else if !answer.ok}
 		<Alert.Root variant="destructive" size="sm" class="text-sm" data-testid="trash-failed">
 			<Alert.Title>The trash could not be read: {answer.detail}</Alert.Title>
 		</Alert.Root>
 	{:else if answer.data.objects.length === 0}
-		<Empty.Root size="sm" align="start">
-			<Empty.Title>Nothing dropped from this warehouse is in its trash.</Empty.Title>
-		</Empty.Root>
+		<NothingHere>Nothing dropped from this warehouse is in its trash.</NothingHere>
 	{:else}
 		<Table.Root class="text-sm" aria-label="Dropped from this warehouse">
 			<Table.Header>
 				<Table.Row>
-					<Table.Head>kind</Table.Head>
-					<Table.Head>name</Table.Head>
-					<Table.Head>dropped</Table.Head>
-					<Table.Head>restorable until</Table.Head>
-					<Table.Head><span class="sr-only">action</span></Table.Head>
+					<Table.Head>Kind</Table.Head>
+					<Table.Head>Name</Table.Head>
+					<Table.Head>Dropped</Table.Head>
+					<Table.Head>Restorable until</Table.Head>
+					<Table.Head><span class="sr-only">Action</span></Table.Head>
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
 				{#each answer.data.objects as entry (entry.uuid)}
 					{@const path = catalogPath(entry.id)}
 					<Table.Row>
-						<Table.Cell><Badge variant="outline">{entry.kind}</Badge></Table.Cell>
-						<Table.Cell class="font-mono">{path}</Table.Cell>
+						<Table.Cell>{capitalised(entry.kind)}</Table.Cell>
+						<Table.Cell>{path}</Table.Cell>
 						<Table.Cell class="tabular-nums">{formatZoned(entry.dropped_at)}</Table.Cell>
 						<Table.Cell class="tabular-nums">{formatZoned(entry.expires_at)}</Table.Cell>
 						<Table.Cell class="text-right">
@@ -105,7 +101,7 @@
 							{:else if !deactivated && gateFor(entry).state === 'allowed'}
 								<Button
 									size="sm"
-									variant="outline"
+									variant="secondary"
 									disabled={restoring !== null}
 									aria-label={`Undrop ${path}, dropped ${formatZoned(entry.dropped_at)}`}
 									onclick={() => undrop(entry)}

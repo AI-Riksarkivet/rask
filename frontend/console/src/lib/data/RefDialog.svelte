@@ -123,22 +123,23 @@
 			{#if mode.kind !== 'move'}
 				<Field.Root label={mode.kind === 'branch' ? 'Branch name' : 'Tag name'}>
 					{#snippet children(control)}
-						<Input {...control} class="font-mono" autocomplete="off" bind:value={name} />
+						<Input {...control} autocomplete="off" bind:value={name} />
 					{/snippet}
 				</Field.Root>
 			{/if}
 			{#if fixedVersion === undefined}
-				<div class="flex flex-col gap-1.5">
-					<span class="text-foreground text-xs" aria-hidden="true"
-						>{mode.kind === 'branch' ? 'From version' : 'Version'}</span
-					>
-					<Select
-						bind:value={version}
-						ariaLabel={mode.kind === 'branch' ? 'From version' : 'Version'}
-						placeholder={mode.kind === 'branch' ? 'The latest' : 'Pick a version'}
-						options={versionOptions}
-					/>
-				</div>
+				{@const label = mode.kind === 'branch' ? 'From version' : 'Version'}
+				<Field.Root {label}>
+					{#snippet children({ id })}
+						<Select
+							{id}
+							bind:value={version}
+							ariaLabel={label}
+							placeholder={mode.kind === 'branch' ? 'The latest' : 'Pick a version'}
+							options={versionOptions}
+						/>
+					{/snippet}
+				</Field.Root>
 			{/if}
 			{#if error}
 				<Alert.Root live="assertive" variant="destructive" size="sm"

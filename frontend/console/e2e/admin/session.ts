@@ -19,7 +19,7 @@ const SESSION = {
 export const SESSION_NAME = SESSION.name;
 
 export const ME_ADMIN = {
-	sub: 'user:e2e',
+	sub: 'e2e',
 	name: 'E2E Admin',
 	email: 'e2e@example.com',
 	estate_admin: true,
@@ -29,7 +29,7 @@ export const ME_ADMIN = {
 
 /** A reader who is no estate admin. */
 export const ME_MEMBER = {
-	sub: 'user:bob',
+	sub: 'bob',
 	name: 'Bob',
 	email: 'bob@example.com',
 	estate_admin: false,

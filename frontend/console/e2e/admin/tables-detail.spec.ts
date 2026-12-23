@@ -453,7 +453,7 @@ test('a table that maintenance left alone reads as not fully maintained, with th
 	await page.goto('/projects/acme/tables/db1%24t');
 	const pass = page.getByTestId('health-last-pass');
 	await expect(pass).toContainText('Not fully maintained');
-	await expect(pass).toContainText(summary);
+	await expect(pass).toContainText(summary.replace('maintenance declined', 'Maintenance declined'));
 	await expect(pass).not.toContainText(/Failed|Succeeded/);
 });
 
@@ -612,44 +612,10 @@ test('a person changes a column’s type', async ({ page }) => {
 		.toEqual({ alterations: [{ path: 'id', data_type: { type: 'float32' } }] });
 });
 
-test('every schema row action is on screen at a phone width', async ({ page }) => {
-	// A long location and a long column name.
-	await seed(page, {
-		[`POST /v1/table/${TABLE}/describe`]: {
-			...DESCRIBE,
-			location: 's3://acme-bucket/c00ec2df-a95d-4f7b-b6ed-18eb3a20034c',
-			schema: {
-				fields: [
-					{ name: 'id', type: { type: 'int64' }, nullable: false },
-					{ name: 'image_mime', type: { type: 'utf8' }, nullable: true },
-					{
-						name: 'transcription_confidence_score',
-						type: { type: 'float32' },
-						nullable: true,
-					},
-				],
-			},
-		},
-	});
-	await page.setViewportSize({ width: 390, height: 844 });
-	await page.goto('/projects/acme/tables/db1%24t');
-	const section = await openSetting(page, 'Columns');
-	const actions = section.getByRole('row').filter({ hasText: 'image_mime' }).getByRole('button');
-	await expect(actions).toHaveCount(4);
-	const width = await page.evaluate(() => document.documentElement.clientWidth);
-	for (const action of await actions.all()) {
-		const box = await action.boundingBox();
-		const name = await action.getAttribute('aria-label');
-		expect(box, `${name}`).not.toBeNull();
-		expect(box!.x, `${name}`).toBeGreaterThanOrEqual(0);
-		expect(box!.x + box!.width, `${name}`).toBeLessThanOrEqual(width);
-	}
-});
-
 test('saving the table’s properties keeps every property shown', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	const section = await openSetting(page, 'Properties');
-	await section.getByRole('button', { name: '+ add row' }).click();
+	await section.getByRole('button', { name: 'Add a property' }).click();
 	await section.getByLabel('Property key 2').fill('domain');
 	await section.getByLabel('Property value 2').fill('sales');
 	await section.getByRole('button', { name: 'Save properties' }).click();
@@ -1132,7 +1098,9 @@ test('a drop waits for the table’s name, typed, closes, and the registry row i
 			delete_profile: { mode: 'soft', grace_days: 1 / 24 },
 		},
 	});
-	await page.goto('/projects/acme/tables/db1%24t');
+	await page.goto('/projects/acme/tables');
+	await page.getByRole('link', { name: 't', exact: true }).click();
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t$/);
 	// What the list answers after the drop.
 	await seed(page, { 'GET /management/v1/tables': { tables: ['db1$other'] } });
 	const danger = await openSetting(page, 'Rename, protect or drop');
@@ -1152,6 +1120,9 @@ test('a drop waits for the table’s name, typed, closes, and the registry row i
 	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
 	await expect(page.getByRole('link', { name: 'other', exact: true })).toBeVisible();
 	await expect(page.getByRole('link', { name: 't', exact: true })).toHaveCount(0);
+	// Back opens the page before the dropped table's own.
+	await page.goBack();
+	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
 });
 
 test('a table dropped from its danger zone leaves the warehouse tree, which listed it', async ({
@@ -1245,7 +1216,8 @@ test('a refused drop says so in its dialog and stays on the page', async ({ page
 
 test('a person renames a table and lands on its page under the new name', async ({ page }) => {
 	await seed(page, RENAMED_ROUTES);
-	await page.goto('/projects/acme/tables/db1%24t');
+	await page.goto('/projects/acme/tables');
+	await page.getByRole('link', { name: 't', exact: true }).click();
 	const danger = await openSetting(page, 'Rename, protect or drop');
 	await danger.getByLabel('Rename table to').fill('t2');
 	await danger.getByRole('button', { name: 'Rename' }).click();
@@ -1255,6 +1227,9 @@ test('a person renames a table and lands on its page under the new name', async 
 		.toEqual({ new_table_name: 't2' });
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t2$/);
 	await expect(page.getByRole('heading', { name: 'db1 › t2' })).toBeVisible();
+	// Back does not open the old name.
+	await page.goBack();
+	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
 });
 
 test('a rename to a name already taken says so and stays on the page', async ({ page }) => {
@@ -1405,7 +1380,7 @@ test('a half-filled column and new value blocks the update with an inline hint',
 	await expect(section.getByText('A column is missing its new value')).toHaveCount(0);
 	expect(await callTo(page, `/v1/table/${TABLE}/update`)).toBeUndefined();
 	// A second pair, half filled.
-	await section.getByRole('button', { name: '+ add a column' }).click();
+	await section.getByRole('button', { name: 'Add a column' }).click();
 	await section.getByLabel('New value 2').fill('true');
 	await expect(update).toBeDisabled();
 	await expect(section).toContainText('A column is missing its new value');

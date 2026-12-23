@@ -10,9 +10,9 @@ import { SELF_VIEW_PATH, selfViewDoor } from './mock-permissions';
 import { TABLES_PATH, tablesDoor } from './mock-tables';
 import { MOCK_CATALOG_PORT } from './ports';
 import {
+	allows,
 	answered,
 	DSL,
-	EXPAND_TREE,
 	held,
 	MODEL_CONDITIONS,
 	NAMES,
@@ -40,7 +40,6 @@ type AccessState = {
 	extraTuples: FixtureTuple[];
 	written: Body[];
 	deleted: FixtureTuple[];
-	expandBody: Body | null;
 	listUsersBodies: Body[];
 	listObjectsBody: Body | null;
 	simulateBodies: Body[];
@@ -56,7 +55,6 @@ const accessStateOf = (bearer: string): AccessState => {
 			extraTuples: [],
 			written: [],
 			deleted: [],
-			expandBody: null,
 			listUsersBodies: [],
 			listObjectsBody: null,
 			simulateBodies: [],
@@ -65,6 +63,20 @@ const accessStateOf = (bearer: string): AccessState => {
 		accessStates.set(bearer, state);
 	}
 	return state;
+};
+
+/** The tuples of a bearer's store. */
+const storeOf = ({ extraTuples, deleted }: AccessState): FixtureTuple[] =>
+	[...TUPLES, ...extraTuples].map(answered).filter((t) => !deleted.some((d) => sameTuple(d, t)));
+
+/** The question of a request, about the object that its name names. */
+const questionOf = (body: Body): Pick<FixtureTuple, 'user' | 'relation' | 'object'> => {
+	const user = String(body.user ?? '');
+	return {
+		user: user.includes(':') ? user : `user:${user}`,
+		relation: String(body.relation ?? ''),
+		object: held(String(body.object ?? '')),
+	};
 };
 
 const sameTuple = (a: FixtureTuple, b: FixtureTuple): boolean =>
@@ -189,9 +201,7 @@ Bun.serve({
 			if (url.pathname === '/management/v1/access/tuples') {
 				if (req.method === 'GET') {
 					const object = url.searchParams.get('object');
-					let tuples = [...TUPLES, ...state.extraTuples]
-						.map(answered)
-						.filter((t) => !state.deleted.some((d) => sameTuple(d, t)));
+					let tuples = storeOf(state);
 					if (object) tuples = tuples.filter((t) => t.object === held(object));
 					const user = url.searchParams.get('user');
 					const objectType = url.searchParams.get('object_type');
@@ -212,41 +222,23 @@ Bun.serve({
 				return json(req.method === 'POST' ? answered(body) : body);
 			}
 			if (url.pathname === '/management/v1/access/check' && req.method === 'POST') {
-				const body = (await req.json()) as Body;
-				const user = String(body.user ?? '');
-				const object = held(String(body.object ?? ''));
-				const subject = user.includes(':') ? user : `user:${user}`;
-				// A check that names a table looks at the tuples on the table's uuid object.
-				const holds = [...TUPLES, ...state.extraTuples]
-					.map(answered)
-					.some((t) => t.object === object && t.user === subject);
+				const asked = questionOf((await req.json()) as Body);
 				return json({
-					allowed: holds,
-					checked: {
-						user: subject,
-						relation: body.relation,
-						object,
-						name: NAMES[object] ?? null,
-					},
-				});
-			}
-			if (url.pathname === '/management/v1/access/expand' && req.method === 'POST') {
-				state.expandBody = (await req.json()) as Body;
-				return json({
-					tree: EXPAND_TREE,
-					object: TABLE,
-					name: NAMES[TABLE],
-					relation: 'can_read_data',
-					depth: 3,
+					allowed: allows(storeOf(state), asked),
+					checked: { ...asked, name: NAMES[asked.object] ?? null },
 				});
 			}
 			if (url.pathname === '/management/v1/access/list-users' && req.method === 'POST') {
-				state.listUsersBodies.push((await req.json()) as Body);
+				const body = (await req.json()) as Body;
+				state.listUsersBodies.push(body);
+				const { relation, object } = questionOf(body);
+				const store = storeOf(state);
+				const people = new Set(store.map((t) => t.user).filter((u) => u.startsWith('user:')));
 				return json({
-					users: ['user:alice', 'user:bob'],
-					object: TABLE,
-					name: NAMES[TABLE],
-					relation: 'reader',
+					users: [...people].filter((user) => allows(store, { user, relation, object })),
+					object,
+					name: NAMES[object] ?? null,
+					relation,
 					user_type: 'user',
 					user_relation: null,
 					truncated: false,
@@ -263,17 +255,21 @@ Bun.serve({
 				});
 			}
 			if (url.pathname === '/management/v1/access/simulate' && req.method === 'POST') {
-				state.simulateBodies.push((await req.json()) as Body);
+				const body = (await req.json()) as Body & { hypothetical: FixtureTuple[] };
+				state.simulateBodies.push(body);
+				const asked = questionOf(body);
+				const store = storeOf(state);
+				const hypothetical = body.hypothetical.map(answered);
 				return json({
-					allowed: true,
-					baseline: false,
-					checked: { user: 'user:carol', relation: 'reader', object: TABLE, name: NAMES[TABLE] },
-					hypothetical: [{ user: 'user:carol', relation: 'reader', object: TABLE }],
+					allowed: allows([...store, ...hypothetical], asked),
+					baseline: allows(store, asked),
+					checked: { ...asked, name: NAMES[asked.object] ?? null },
+					hypothetical,
 				});
 			}
 		}
 		if (url.pathname === TABLES_PATH && req.method === 'GET') {
-			const estate = seededOf(bearer).get(`GET ${TABLES_PATH}`) ?? { tables: ['db1$t'] };
+			const estate = seededOf(bearer).get(`GET ${TABLES_PATH}`) ?? { tables: [NAMES[TABLE]] };
 			return tablesDoor(url, estate, bearer);
 		}
 

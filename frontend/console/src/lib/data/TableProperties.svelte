@@ -1,6 +1,7 @@
 <script lang="ts">
 	// The editor of a table's properties, its description among them, and of each column's. The catalog merges what it is
 	// sent and leaves an absent key as it was, so a removed key must be sent as null.
+	import { Plus } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
@@ -35,8 +36,8 @@
 	/** How the column keys that classify data begin. Such a key decides whether the catalog vends the table's bytes, so a
 	 *  writer may not change it. */
 	const CLASSIFYING = 'rask.';
-	const SUBHEAD = 'text-muted-foreground mt-4 mb-1 text-xs tracking-wider uppercase first:mt-0';
-	const FIELD = 'h-7 min-w-25 flex-[1_1_140px] font-mono text-[0.8125rem]';
+	const SUBHEAD = 'mt-4 mb-1 text-sm first:mt-0';
+	const FIELD = 'min-w-25 flex-[1_1_140px] font-mono';
 
 	// Read once: `tableMeta` changes after each save, and taking it again would wipe what is being typed.
 	const seed = untrack(() => ({ ...tableMeta }));
@@ -141,7 +142,7 @@
 			{#snippet children(control)}
 				<Textarea
 					{...control}
-					class="resize-y text-[0.8125rem] leading-normal"
+					class="resize-y text-sm leading-normal"
 					bind:value={description}
 					rows={3}
 					placeholder="What this table holds, where it comes from, what to watch out for…"
@@ -174,11 +175,11 @@
 		</div>
 		<div class="mt-2 flex flex-wrap items-center gap-2">
 			<Button variant="ghost" size="sm" onclick={() => (rows = [...rows, { key: '', value: '' }])}
-				>+ add row</Button
+				><Plus aria-hidden="true" /> Add a property</Button
 			>
 			<Button size="sm" disabled={busy} onclick={saveTableProps}>Save properties</Button>
 			{#if savedMsg}
-				<Alert.Root variant="success" size="sm" class="w-auto text-[0.8125rem]"
+				<Alert.Root variant="success" size="sm" class="w-auto text-sm"
 					><Alert.Title>{savedMsg}</Alert.Title></Alert.Root
 				>
 			{/if}
@@ -199,7 +200,7 @@
 	<Select
 		bind:value={selectedCol}
 		ariaLabel="Column for properties"
-		placeholder="pick a column"
+		placeholder="Pick a column"
 		options={fields.map((f) => ({ value: f.name, label: f.name }))}
 	/>
 	{#if selectedCol}
@@ -207,7 +208,7 @@
 			<ul class="mt-1.5 flex flex-wrap gap-1.5" aria-label="Properties of column {selectedCol}">
 				{#each colEntries as [k, v] (k)}
 					<li>
-						<Badge variant="outline" class="gap-1 pr-1 font-mono normal-case tracking-normal"
+						<Badge variant="outline" class="gap-1 pr-1 font-mono"
 							>{k}={v}
 							{#if mayChange(k)}<Button
 									variant="ghost"
@@ -227,16 +228,16 @@
 		<div class="mt-1.5 flex items-end gap-1.5">
 			<Field.Root label="Column property key" class="flex-[1_1_140px]">
 				{#snippet children(control)}
-					<Input {...control} class="h-7 font-mono text-[0.8125rem]" bind:value={colKey} />
+					<Input {...control} class="font-mono" bind:value={colKey} />
 				{/snippet}
 			</Field.Root>
 			<Field.Root label="Column property value" class="flex-[1_1_140px]">
 				{#snippet children(control)}
-					<Input {...control} class="h-7 font-mono text-[0.8125rem]" bind:value={colValue} />
+					<Input {...control} class="font-mono" bind:value={colValue} />
 				{/snippet}
 			</Field.Root>
 			<Button
-				size="sm"
+				variant="secondary"
 				disabled={busy || colKey.trim() === '' || !mayChange(colKey.trim())}
 				onclick={setColKey}>Set</Button
 			>
@@ -244,7 +245,7 @@
 	{/if}
 
 	{#if error}
-		<Alert.Root live="assertive" variant="destructive" size="sm" class="mt-2 text-[0.8125rem]"
+		<Alert.Root live="assertive" variant="destructive" size="sm" class="mt-2 text-sm"
 			><Alert.Title>{error}</Alert.Title></Alert.Root
 		>
 	{/if}

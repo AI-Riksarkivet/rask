@@ -53,7 +53,7 @@
 								href={projectHref(name)}
 								aria-current={name === project ? 'page' : undefined}
 							>
-								<span class="truncate font-mono">{name}</span>
+								<span class="truncate">{name}</span>
 								{#if name === project}<Check class="ml-auto size-4" />{/if}
 							</Link>
 						{/snippet}

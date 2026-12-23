@@ -52,7 +52,6 @@ export const DefineLabelSchema = mirrors<DefineWire>()(
 		renamed_from: v.optional(v.nullable(v.string())),
 	}),
 );
-export type DefineLabel = v.InferOutput<typeof DefineLabelSchema>;
 
 /** Who set a label on an object, and when. */
 const LabelAttachmentSchema = mirrors<components['schemas']['LabelAttachment']>()(
@@ -129,7 +128,7 @@ export type LabelOption = { value: string; label: string; disabled?: boolean };
 export function labelOptions(names: readonly string[], current: string): LabelOption[] {
 	const sorted = [...new Set(names)].sort();
 	const options: LabelOption[] = [
-		{ value: '', label: 'any label' },
+		{ value: '', label: 'Any label' },
 		...sorted.map((n) => ({ value: n, label: n })),
 	];
 	if (current && !sorted.includes(current))

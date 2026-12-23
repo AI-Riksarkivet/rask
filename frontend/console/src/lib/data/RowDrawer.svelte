@@ -28,7 +28,7 @@
 			{@render children()}
 		</div>
 		<Sheet.Footer class="flex-row justify-end">
-			<Sheet.Close class={buttonVariants({ variant: 'outline', size: 'sm' })}>Close</Sheet.Close>
+			<Sheet.Close class={buttonVariants({ variant: 'secondary', size: 'sm' })}>Close</Sheet.Close>
 		</Sheet.Footer>
 	</Sheet.Content>
 </Sheet.Root>

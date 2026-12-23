@@ -3,7 +3,7 @@ import { upstreamJSON } from './client.ts';
 import type { components } from './generated/catalog.ts';
 import { mirrors } from './mirrors.ts';
 
-export const MeProjectSchema = mirrors<components['schemas']['MeProject']>()(
+const MeProjectSchema = mirrors<components['schemas']['MeProject']>()(
 	v.object({
 		project: v.string(),
 		role: v.picklist(['admin', 'member']),
@@ -23,7 +23,6 @@ export const MeSchema = mirrors<components['schemas']['MeResponse']>()(
 	}),
 );
 
-export type MeProject = v.InferOutput<typeof MeProjectSchema>;
 export type Me = v.InferOutput<typeof MeSchema>;
 
 /** Short, because the root layout waits for it. */

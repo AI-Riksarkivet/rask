@@ -1,8 +1,7 @@
 import { command, query } from '#lib/reads.svelte.ts';
 import * as v from 'valibot';
-import type { ApiResult } from '#lib/api/client.ts';
+import { mayHaveLanded, type ApiResult } from '#lib/api/client.ts';
 import {
-	AccessCheckSchema,
 	AccessGrantSchema,
 	AccessGraphSchema,
 	AccessListSchema,
@@ -10,7 +9,6 @@ import {
 	MyPermissionsSchema,
 	ScopedGrantPageSchema,
 	ACCESS_SEGMENT,
-	type AccessCheck,
 	type AccessGrant,
 	type AccessGraph,
 	type AccessList,
@@ -120,20 +118,6 @@ export const fetchAccess = query(
 		parsed(await catalogJSON(accessPath(kind, id, 'list'), { method: 'POST' }), AccessListSchema),
 );
 
-/** Whether `user` holds `relation` on the object. Needs what `fetchAccess` needs, since asking discloses what
- *  that lists. */
-export const checkAccess = query(
-	GrantSubjectSchema,
-	async ({ kind, id, user, relation }): Promise<ApiResult<AccessCheck>> =>
-		parsed(
-			await catalogJSON(accessPath(kind, id, 'check'), {
-				method: 'POST',
-				body: JSON.stringify({ user, relation }),
-			}),
-			AccessCheckSchema,
-		),
-);
-
 /** The object's own tuples: the grants held directly on it, and the edge to its container. Needs what
  *  `fetchAccess` needs. */
 export const fetchAccessGraph = query(
@@ -181,7 +165,7 @@ export const grantAccess = command(
 			}),
 			AccessGrantSchema,
 		);
-		if (result.ok) {
+		if (mayHaveLanded(result)) {
 			void fetchAccess({ kind, id }).refresh();
 			void fetchAccessGraph({ kind, id }).refresh();
 		}
@@ -206,7 +190,7 @@ export const revokeAccess = command(
 			}),
 			AccessGrantSchema,
 		);
-		if (result.ok) {
+		if (mayHaveLanded(result)) {
 			void fetchAccess({ kind, id }).refresh();
 			void fetchAccessGraph({ kind, id }).refresh();
 		}

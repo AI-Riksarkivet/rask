@@ -1,31 +1,33 @@
 <script lang="ts">
+	// A page that cannot be shown: what happened, and the way on.
 	import { TriangleAlert } from '@lucide/svelte';
+	import { buttonVariants } from '@ui-kit/core/button';
+	import * as Empty from '@ui-kit/core/empty';
 
-	// The error page.
-	let {
-		status = 500,
-		heading = 'Something went wrong',
-		message = 'Something went wrong.',
-		home = '/',
-	}: {
+	type Props = {
+		/** What happened, in words. */
+		heading: string;
+		message?: string | undefined;
+		/** The HTTP status, where there is one. */
 		status?: number;
-		/** What happened, in words; the status is shown on its own. */
-		heading?: string;
-		message?: string;
-		home?: string;
-	} = $props();
+		action?: { label: string; href: string };
+	};
+
+	let { heading, message, status, action = { label: 'Back to home', href: '/' } }: Props = $props();
 </script>
 
-<div class="flex flex-1 items-center justify-center p-6">
-	<div class="flex max-w-md flex-col items-center gap-3 text-center">
-		<div
-			class="bg-destructive/10 text-destructive flex size-12 items-center justify-center rounded-xl"
+<Empty.Root class="min-h-full">
+	<Empty.Header class="max-w-md">
+		<Empty.Media variant="icon" tone="destructive"><TriangleAlert /></Empty.Media>
+		<Empty.Title><h1 class="text-xl">{heading}</h1></Empty.Title>
+		{#if message}<Empty.Description>{message}</Empty.Description>{/if}
+		{#if status !== undefined}
+			<Empty.Description class="text-xs tabular-nums">HTTP {status}</Empty.Description>
+		{/if}
+	</Empty.Header>
+	<Empty.Content>
+		<a href={action.href} class={buttonVariants({ variant: 'secondary', size: 'sm' })}
+			>{action.label}</a
 		>
-			<TriangleAlert class="size-6" />
-		</div>
-		<h1 class="text-2xl">{heading}</h1>
-		<p class="text-muted-foreground text-sm">{message}</p>
-		<p class="text-muted-foreground font-mono text-xs tabular-nums">HTTP {status}</p>
-		<a href={home} class="text-primary text-sm hover:underline">← Back to home</a>
-	</div>
-</div>
+	</Empty.Content>
+</Empty.Root>

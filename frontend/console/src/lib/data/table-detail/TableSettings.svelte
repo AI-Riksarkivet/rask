@@ -103,6 +103,7 @@
 	let section = $state<SettingsSection | null>(null);
 	const open = $derived(section !== null);
 	const shown = $derived(section === null ? null : SECTIONS[section]);
+	let panel = $state<HTMLElement | null>(null);
 </script>
 
 <WriteGateNote gates={gates.all} />
@@ -110,7 +111,7 @@
 	<DropdownMenu.Root>
 		<DropdownMenu.Trigger>
 			{#snippet child({ props })}
-				<Button {...props} variant="outline" size="sm" data-testid="table-settings">
+				<Button {...props} variant="secondary" size="sm" data-testid="table-settings">
 					<Settings aria-hidden="true" /> Settings
 				</Button>
 			{/snippet}
@@ -135,7 +136,18 @@
 		if (!next) section = null;
 	}}
 >
-	<Sheet.Content side="right" class="w-full overflow-y-auto data-[side=right]:sm:max-w-2xl">
+	<Sheet.Content
+		bind:ref={panel}
+		side="right"
+		class="w-full overflow-y-auto outline-none data-[side=right]:sm:max-w-2xl"
+		onOpenAutoFocus={(event) => {
+			// The rename field comes only once the catalog has answered, so the first control here can be the one that
+			// takes the table away.
+			if (section !== 'danger') return;
+			event.preventDefault();
+			panel?.focus();
+		}}
+	>
 		{#if shown}
 			<Sheet.Header>
 				<Sheet.Title>{shown.title}</Sheet.Title>
@@ -157,7 +169,7 @@
 							onchange={onchanged}
 						/>
 					{:else}
-						<p class="text-muted-foreground text-[0.8125rem]" data-testid="properties-unread">
+						<p class="text-muted-foreground text-sm" data-testid="properties-unread">
 							This table could not be read again, so its properties are not offered: an editor
 							filled from an earlier answer could write old values back. Reload to try again.
 						</p>

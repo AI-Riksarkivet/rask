@@ -1,158 +1,144 @@
 <script lang="ts" module>
+	import type { EdgeTypes, NodeTypes } from '@xyflow/svelte';
+	import AccessEdge, { type AccessEdgeType } from './AccessEdge.svelte';
 	import AccessGraphNode, { type AccessNodeType } from './AccessGraphNode.svelte';
-	import type { NodeTypes } from '@xyflow/svelte';
 
-	// At module scope, because Svelte Flow needs the same object on every render.
+	// At module scope, because Svelte Flow needs the same objects on every render.
 	const nodeTypes: NodeTypes = { access: AccessGraphNode };
+	const edgeTypes: EdgeTypes = { access: AccessEdge };
+
+	/** Below this zoom the names on the chips are too small to read, so a larger graph is moved around instead. */
+	const READABLE = 0.9;
 </script>
 
 <script lang="ts">
 	// Draws the access graph and its legend. The caller composes and filters the graph.
-	import { type Edge, MarkerType } from '@xyflow/svelte';
-	import { Badge } from '@ui-kit/core/badge';
-	import * as Empty from '@ui-kit/core/empty';
+	import { Hourglass } from '@lucide/svelte';
+	import { MarkerType } from '@xyflow/svelte';
 	import { GraphCanvas } from '#lib/flow/index.ts';
-	import { type BuiltGraph, layout } from './graph';
+	import { place, type BuiltGraph, type EdgeKind, type GraphEdge, type GraphNode } from './graph';
 
 	type Props = {
 		graph: BuiltGraph;
-		/** The number of nodes before the filter; 0 shows the empty state. */
-		total: number;
-		/** The current name of each table and namespace, by its uuid id. */
-		names: ReadonlyMap<string, string>;
-		/** The node to centre on; a new object centres again. */
-		focus: { id: string } | null;
-		/** The graph is fitted to the canvas again when this changes. */
-		fitTrigger: string;
-		/** The number of hops a query lit, or `null` when no query answered. */
-		litHops: number | null;
-		onnodeclick: (event: { node: { id: string } }) => void;
+		/** How a node is shown. */
+		describe: (node: GraphNode) => {
+			kind: string;
+			name: string;
+			note?: string | null;
+			title: string | null;
+		};
+		/** The node that is open: it is marked and moved to, and a new object moves there again. */
+		focus?: { id: string } | null;
+		/** The node the graph is drawn around at first, and again when this changes. */
+		around: string;
+		/** Opens a node of the grants. Without it the graph is the model's, whose nodes open nothing. */
+		onopen?: (id: string) => void;
 	};
 
-	let { graph, total, names, focus, fitTrigger, litHops, onnodeclick }: Props = $props();
+	let { graph, describe, focus = null, around, onopen }: Props = $props();
 
 	// Hovering tints a node's edges, or the one edge. It dims nothing else: a fast exit over SVG loses the
 	// leave event, which would leave the canvas dark.
 	let hovered = $state<string | null>(null);
 	let hoveredEdge = $state<string | null>(null);
-	const touchedEdges = $derived.by(() => {
-		if (hoveredEdge) return new Set([hoveredEdge]);
-		if (!hovered) return null;
-		const edgeIds = new Set<string>();
-		for (const e of graph.edges) {
-			if (e.source === hovered || e.target === hovered) edgeIds.add(e.id);
-		}
-		return edgeIds;
-	});
+	const touchedEdges = $derived(
+		new Set(
+			hoveredEdge !== null
+				? [hoveredEdge]
+				: graph.edges.filter((e) => e.source === hovered || e.target === hovered).map((e) => e.id),
+		),
+	);
 
-	// Apart from `edges`, so that moving the pointer does not lay the graph out again.
-	const positioned = $derived(layout(graph.nodes, graph.edges));
+	// Apart from the names, so that one that arrives late does not lay the graph out again.
+	const placed = $derived(place(graph));
 
 	// Svelte Flow writes a drag back through the binding, and the graph's next change replaces it.
 	let nodes = $derived<AccessNodeType[]>(
-		positioned.map((n) => ({
+		graph.nodes.map((n) => ({
 			id: n.id,
 			type: 'access' as const,
-			position: { x: n.x, y: n.y },
+			position: placed.nodes.get(n.id) ?? { x: 0, y: 0 },
 			data: {
-				fgaId: n.id,
-				fgaType: n.fgaType,
-				label: names.get(n.id) ?? n.label,
+				note: null,
+				...describe(n),
 				role: n.role,
-				via: n.via,
+				opens: onopen !== undefined,
+				open: n.id === focus?.id,
 			},
 		})),
 	);
 
-	// The colours are set here because `--xy-edge-stroke-selected` applies only to an edge the person
-	// selected.
-	let edges = $derived<Edge[]>(
-		graph.edges.map((e) => ({
-			id: e.id,
-			source: e.source,
-			target: e.target,
-			label: e.condition ? `${e.label} ⏳` : e.label,
-			animated: e.onPath,
-			markerEnd: {
-				type: MarkerType.ArrowClosed,
-				width: 18,
-				height: 18,
-				color: e.onPath ? 'var(--primary)' : restingStroke(e.kind),
-			},
-			style: edgeStyle(e, touchedEdges?.has(e.id) ?? false),
-		})),
-	);
-
-	const KIND_STROKE: Record<string, string> = {
+	const STROKE: Readonly<Record<EdgeKind, string>> = {
 		grant: 'var(--success)',
 		membership: 'var(--warning)',
 		structural: 'var(--muted-foreground)',
 	};
-	function restingStroke(kind: string | undefined): string {
-		return KIND_STROKE[kind ?? 'structural'] ?? 'var(--muted-foreground)';
-	}
-
-	function edgeStyle(
-		e: { onPath: boolean; kind?: string; condition?: string | null },
-		touched: boolean,
-	): string {
-		// Dashed is a time-boxed grant.
+	// The colours are set here because `--xy-edge-stroke-selected` applies only to an edge the person
+	// selected.
+	function look(e: GraphEdge, touched: boolean): { color: string; style: string } {
+		const color = touched || e.strong === true ? 'var(--primary)' : STROKE[e.kind];
+		// Dashed is a grant that ends by itself.
 		const dash = e.condition ? ' stroke-dasharray: 6 4;' : '';
-		if (e.onPath) return `stroke: var(--primary); stroke-width: 2;${dash}`;
-		if (touched) return `stroke: var(--primary); stroke-width: 1.75; opacity: 0.75;${dash}`;
-		const faint = e.kind === 'structural' || e.kind === undefined ? 0.35 : 0.5;
-		return `stroke: ${restingStroke(e.kind)}; opacity: ${faint};${dash}`;
+		return { color, style: `stroke: ${color}; stroke-width: ${touched ? 2 : 1.5};${dash}` };
 	}
+	let edges = $derived<AccessEdgeType[]>(
+		graph.edges.map((e) => {
+			const { color, style } = look(e, touchedEdges.has(e.id));
+			const route = placed.routes.get(e.id) ?? { points: [], label: { x: 0, y: 0 } };
+			return {
+				id: e.id,
+				type: 'access' as const,
+				source: e.source,
+				target: e.target,
+				data: {
+					label: e.label,
+					timed: Boolean(e.condition) && e.kind !== 'structural',
+					points: route.points,
+					labelAt: route.label,
+				},
+				markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color },
+				style,
+			};
+		}),
+	);
 </script>
 
 <!-- The hover is cleared here too, since a fast exit over SVG loses the element's own leave event. -->
 <div
 	role="presentation"
-	class="relative min-w-0 flex-1 overflow-hidden max-sm:h-96 max-sm:flex-none rounded-md border border-border"
+	class="relative min-w-0 flex-1 overflow-hidden rounded-lg border"
 	onpointerleave={() => {
 		hovered = null;
 		hoveredEdge = null;
 	}}
 >
-	{#if total === 0}
-		<Empty.Root class="h-full">
-			<Empty.Description
-				>Ask a question above to put the live graph on the canvas.</Empty.Description
-			>
-		</Empty.Root>
-	{:else}
-		<GraphCanvas
-			bind:nodes
-			bind:edges
-			{nodeTypes}
-			{focus}
-			{fitTrigger}
-			fitPadding={0.2}
-			fitMaxZoom={1.25}
-			{onnodeclick}
-			onnodepointerenter={(e: { node: { id: string } }) => (hovered = e.node.id)}
-			onnodepointerleave={() => (hovered = null)}
-			onedgepointerenter={(e: { edge: { id: string } }) => (hoveredEdge = e.edge.id)}
-			onedgepointerleave={() => (hoveredEdge = null)}
-		/>
-	{/if}
-	{#if litHops !== null}
-		<Badge variant="secondary" class="absolute top-2 right-2 font-mono">
-			{litHops} hop{litHops === 1 ? '' : 's'} lit
-		</Badge>
-	{/if}
-	<!-- Bottom right, because Svelte Flow's controls stand bottom left. -->
-	{#if total > 0}
+	<GraphCanvas
+		bind:nodes
+		bind:edges
+		{nodeTypes}
+		{edgeTypes}
+		{focus}
+		fitTrigger={around}
+		fitAround={around}
+		fitFloor={READABLE}
+		fitMaxZoom={1}
+		nodesConnectable={false}
+		nodesDraggable={false}
+		onnodeclick={(e: { node: { id: string } }) => onopen?.(e.node.id)}
+		onnodepointerenter={(e: { node: { id: string } }) => (hovered = e.node.id)}
+		onnodepointerleave={() => (hovered = null)}
+		onedgepointerenter={(e: { edge: { id: string } }) => (hoveredEdge = e.edge.id)}
+		onedgepointerleave={() => (hoveredEdge = null)}
+	/>
+	<!-- Beside the zoom controls, because the corner on the right holds Svelte Flow's name. -->
+	{#if onopen}
 		<div
-			class="pointer-events-none absolute right-2 bottom-2 rounded max-sm:left-14 bg-background/80 px-2 py-0.5 text-[0.6875rem] text-muted-foreground"
+			class="text-muted-foreground bg-background/85 pointer-events-none absolute bottom-3.5 left-14 px-2 py-0.5 text-xs"
 			data-slot="canvas-legend"
 		>
-			<span class="text-primary">━</span> derivation path ·
-			<span class="text-success">━</span> grant ·
-			<span class="text-warning">━</span> role ·
-			<span>─</span> parent ·
-			<span>┅ ⏳</span> time-boxed ·
-			<span class="opacity-50">▢</span> dimmed = filtered out or off-query
+			<span class="text-success">━</span> a person’s grant ·
+			<span class="text-warning">━</span> a role’s, or being in one ·
+			<span>━</span> holds · ┅ <Hourglass size={11} class="inline" aria-hidden="true" /> ends by itself
 		</div>
 	{/if}
 </div>

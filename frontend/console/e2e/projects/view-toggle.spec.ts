@@ -26,8 +26,8 @@ const ESTATE = [
 	{ project: 'beta', warehouses: [], admins: [] },
 ];
 
-const gallery = (page: Page) => page.locator('[data-slot="projects-view-gallery"]');
-const table = (page: Page) => page.locator('[data-slot="projects-view-table"]');
+const gallery = (page: Page) => page.getByRole('radio', { name: 'Gallery' });
+const table = (page: Page) => page.getByRole('radio', { name: 'Table' });
 
 test.beforeEach(async ({ context }, testInfo) => {
 	token = `${TOKEN.admin}:${testInfo.testId}`;

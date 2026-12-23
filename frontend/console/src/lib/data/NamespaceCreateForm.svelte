@@ -92,19 +92,20 @@
 				void create();
 			}}
 		>
-			<!-- `Select` takes no id that a label could name, so `ariaLabel` names it. -->
-			<div class="flex flex-col gap-1.5">
-				<span class="text-foreground text-xs" aria-hidden="true">Warehouse</span>
-				<Select
-					bind:value={draft.warehouse}
-					ariaLabel="Warehouse"
-					placeholder="Choose a warehouse"
-					options={warehouses.map((w) => ({ value: w, label: w }))}
-				/>
-			</div>
+			<Field.Root label="Warehouse">
+				{#snippet children({ id })}
+					<Select
+						{id}
+						bind:value={draft.warehouse}
+						ariaLabel="Warehouse"
+						placeholder="Choose a warehouse"
+						options={warehouses.map((w) => ({ value: w, label: w }))}
+					/>
+				{/snippet}
+			</Field.Root>
 			<Field.Root label="Name" error={nameError}>
 				{#snippet children(control)}
-					<Input {...control} class="font-mono" bind:value={draft.name} placeholder="bronze" />
+					<Input {...control} bind:value={draft.name} placeholder="bronze" />
 				{/snippet}
 			</Field.Root>
 			{#if failure}

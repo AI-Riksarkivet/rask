@@ -3,6 +3,7 @@ console/build
 console/.svelte-kit
 .svelte-check
 console/test-results
+console/.vitest
 .svelte-kit
 test-results
 

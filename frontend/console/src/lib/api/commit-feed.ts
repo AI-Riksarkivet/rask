@@ -121,7 +121,7 @@ export const POLL_MS = 5000;
 export const PROBE_TIMEOUT_MS = 4000;
 /** The most stream messages one follow reads. Messages the caller may not see count too, so a lower limit
  *  would fall behind for good on a busy estate. */
-export const FOLLOW_LIMIT = 100;
+const FOLLOW_LIMIT = 100;
 /** The most stream messages a list of recent commits reads, the door's ceiling. The reader is served only
  *  those of them they may see. */
 export const RECENT_WINDOW = 500;

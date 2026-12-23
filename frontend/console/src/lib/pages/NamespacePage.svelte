@@ -1,9 +1,9 @@
 <script lang="ts">
-	import Link from '#lib/Link.svelte';
 	// A namespace's page. `scope` is its project, or null in the estate's own warehouse.
-	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
+	import Link from '#lib/Link.svelte';
+	import ObjectAccess from '#lib/access/ObjectAccess.svelte';
 	import { Subject } from '#lib/access/identity/index.ts';
-	import { Boxes, Plus } from '@lucide/svelte';
+	import { Plus } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import * as Empty from '@ui-kit/core/empty';
@@ -12,6 +12,7 @@
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
+	import { addressTab } from '#lib/data/address-tab.svelte.ts';
 	import DetailTabs from '#lib/data/DetailTabs.svelte';
 	import NamespacePolicy from '#lib/data/NamespacePolicy.svelte';
 	import ObjectLabels from '#lib/data/ObjectLabels.svelte';
@@ -25,7 +26,7 @@
 		warehouseOf,
 	} from '#lib/api/identifiers.ts';
 	import { plural } from '#lib/plural.ts';
-	import { fetchManagedAccess } from '#lib/data/remote/access-objects.api.ts';
+
 	import {
 		describeNamespace,
 		fetchNamespacePolicy,
@@ -35,6 +36,7 @@
 	import { newestDrop } from '#lib/data/trash.ts';
 	import { formatZoned } from '@ui-kit/core/utils';
 	import CatalogName from '#lib/data/CatalogName.svelte';
+	import { KIND_ICONS } from '#lib/kind-icons.ts';
 	import { fetchWarehouse, fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
 	import ConnectSnippets from '#lib/data/ConnectSnippets.svelte';
 	import { catalogPath } from '#lib/catalog-trail.ts';
@@ -43,12 +45,13 @@
 	import ScopeCheck from './ScopeCheck.svelte';
 	import ExistingAncestors from './ExistingAncestors.svelte';
 	import { markMissing } from './missing-object.svelte.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { scope, ns }: { scope: Scope; ns: string } = $props();
 
-	// The chosen tab holds only for the namespace it was chosen on.
-	let tabChoice = $state<{ for: string; value: string } | null>(null);
-	const tab = $derived(tabChoice?.for === ns ? tabChoice.value : 'overview');
+	const TABS = ['overview', 'connect', 'access'] as const;
+	const address = addressTab(TABS);
+	const tab = $derived(address.active);
 
 	// One derived, so that the reads go out together: apart, each would wait for the markup that uses it, which waits for
 	// another's answer. The child listing is left out while the last describe says that the reader cannot see the
@@ -119,26 +122,13 @@
 	});
 
 	// Read only for a namespace the reader can see: the catalog refuses the rest.
-	const governance = $derived(
-		live
-			? {
-					policy: fetchNamespacePolicy({ namespace: ns }),
-					managed: fetchManagedAccess({ kind: 'namespace', id: ns }),
-				}
-			: null,
-	);
-	const managed = $derived.by(() => {
-		const res = governance?.managed.current;
-		return res?.ok ? res.data.managed_access : null;
-	});
+	const policyRead = $derived(live ? fetchNamespacePolicy({ namespace: ns }) : null);
 	const gates = gatesFor(
 		() => (live ? { kind: 'namespace', id: ns } : null),
 		['can_create_table', 'can_delete'],
 	);
 	let declaring = $state(false);
 
-	// With managed access even an owner, whom `can_delete` tells, cannot grant; the page says why.
-	const grantsCentralized = $derived(managed === true && gates.may('can_delete'));
 	$effect(() =>
 		markMissing(
 			scope,
@@ -154,7 +144,7 @@
 
 <div class="min-w-0 px-6 py-6">
 	<header class="text-muted-foreground mb-4 flex items-center gap-2">
-		<Boxes size={15} />
+		<KIND_ICONS.namespace aria-hidden="true" class="size-4" />
 		<CatalogName id={ns} kind="namespace" />
 		<!-- A count would tell a reader who cannot see the namespace that it exists. -->
 		{#if tables !== null && presence.kind === 'live'}
@@ -203,27 +193,20 @@
 	{:else if tables === null || presence.kind === 'checking'}
 		<Spinner label="Reading the namespace…" showLabel />
 	{:else}
-		<DetailTabs
-			tabs={['overview', 'connect', 'access']}
-			active={tab}
-			onselect={(next) => (tabChoice = { for: ns, value: next })}
-		/>
+		<DetailTabs tabs={[...TABS]} active={tab} onselect={address.select} />
 		<!-- Hidden on the other tabs, so that a policy being typed is kept. -->
 		<div hidden={tab !== 'overview'}>
 			<WriteGateNote gates={gates.all} />
-			{#key ns}
-				<ObjectLabels kind="namespace" id={ns} />
-			{/key}
 			{#if children === null}
 				<section class="mb-7">
-					<h2 class="mb-2 text-sm">Namespaces</h2>
+					<h2 class="mb-2 text-base">Namespaces</h2>
 					<Alert.Root variant="destructive" size="sm" class="text-sm">
 						<Alert.Title>The namespaces under this one could not be listed.</Alert.Title>
 					</Alert.Root>
 				</section>
 			{:else if children.length > 0}
 				<section class="mb-7">
-					<h2 class="mb-2 text-sm">Namespaces</h2>
+					<h2 class="mb-2 text-base">Namespaces</h2>
 					{@render list(
 						children,
 						(child) => namespaceHref(scope, child),
@@ -233,9 +216,14 @@
 			{/if}
 			<section class="mb-7">
 				<div class="mb-2 flex items-center gap-3">
-					<h2 class="text-sm">Tables</h2>
+					<h2 class="text-base">Tables</h2>
 					{#if gates.may('can_create_table')}
-						<Button variant="outline" size="sm" class="ml-auto" onclick={() => (declaring = true)}>
+						<Button
+							variant="secondary"
+							size="sm"
+							class="ml-auto"
+							onclick={() => (declaring = true)}
+						>
 							<Plus size={12} /> Declare table
 						</Button>
 					{/if}
@@ -249,21 +237,22 @@
 					/>
 				{/key}
 				{#if members.length === 0}
-					<Empty.Root size="sm" align="start">
-						<Empty.Title
-							>{tables.length === 0
-								? 'No tables in this namespace that are visible to you.'
-								: 'No table you can see lies directly in this namespace. The namespaces it holds have them.'}</Empty.Title
-						>
-					</Empty.Root>
+					<NothingHere>
+						{tables.length === 0
+							? 'No tables in this namespace that are visible to you.'
+							: 'No table you can see lies directly in this namespace. The namespaces it holds have them.'}
+					</NothingHere>
 				{:else}
 					{@render list(members, (t) => tableHref(scope, t))}
 				{/if}
 			</section>
 
-			{#if governance}
+			{#key ns}
+				<ObjectLabels kind="namespace" id={ns} />
+			{/key}
+			{#if policyRead}
 				{#key ns}
-					<NamespacePolicy {ns} read={governance.policy} changeable={gates.may('can_delete')} />
+					<NamespacePolicy {ns} read={policyRead} changeable={gates.may('can_delete')} />
 				{/key}
 			{/if}
 		</div>
@@ -271,16 +260,9 @@
 			<ConnectSnippets id={ns} kind="namespace" />
 		{:else if tab === 'access'}
 			<section class="mb-7">
-				<h2 class="mb-2 text-sm">Access</h2>
-				{#if grantsCentralized}
-					<p class="text-muted-foreground border-border my-1 max-w-[78ch] border-l-2 pl-2 text-sm">
-						Granting here is centralized. Owners of this namespace keep every other power and cannot
-						hand out access; a grant manager on the warehouse above does that. Clearing it is theirs
-						too: a policy you can switch off from inside is not a policy.
-					</p>
-				{/if}
+				<h2 class="mb-2 text-base">Access</h2>
 				{#key ns}
-					<GrantsPanel kind="namespace" id={ns} />
+					<ObjectAccess kind="namespace" id={ns} />
 				{/key}
 			</section>
 		{/if}
@@ -295,7 +277,7 @@
 	<ul class="m-0 list-none p-0">
 		{#each ids as id (id)}
 			<li class="border-border/45 hover:bg-muted flex items-baseline gap-3 border-b px-2.5 text-sm">
-				<Link class="text-foreground flex-1 py-1.5 font-mono no-underline" href={href(id)}
+				<Link class="text-foreground flex-1 py-1.5 underline underline-offset-2" href={href(id)}
 					>{leafSegment(id)}</Link
 				>
 				{#if note}<span class="text-muted-foreground tabular-nums">{note(id)}</span>{/if}

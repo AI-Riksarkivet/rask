@@ -264,23 +264,17 @@
 {/snippet}
 {#snippet valueCell(value: unknown)}
 	{#if value instanceof Uint8Array}
-		<Badge variant="secondary" class="font-mono normal-case tracking-normal"
-			>&lt;blob {formatBytes(value.byteLength)}&gt;</Badge
+		<Badge variant="secondary" class="font-mono">&lt;blob {formatBytes(value.byteLength)}&gt;</Badge
 		>
 	{:else}
-		<span class="inline-block max-w-[260px] truncate align-bottom font-mono text-[0.8125rem]"
+		<span class="inline-block max-w-[260px] truncate align-bottom font-mono text-sm"
 			>{display(value)}</span
 		>
 	{/if}
 {/snippet}
 
 <section aria-labelledby="preview-heading">
-	<h2
-		id="preview-heading"
-		class="text-muted-foreground mb-2 text-[0.8125rem] tracking-wider uppercase"
-	>
-		Preview
-	</h2>
+	<h2 id="preview-heading" class="mb-2 text-base">Preview</h2>
 	{#if unauthorized}
 		<Empty.Root size="sm" align="start" layout="horizontal">
 			<Empty.Header>
@@ -309,14 +303,14 @@
 				>The catalog did not answer{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}.</Alert.Title
 			>
 			<Alert.Description>
-				<Button variant="outline" size="sm" disabled={loading} onclick={load}>Retry</Button>
+				<Button variant="secondary" size="sm" disabled={loading} onclick={load}>Retry</Button>
 			</Alert.Description>
 		</Alert.Root>
 	{:else if parseError}
 		<Alert.Root variant="destructive">
 			<Alert.Title>{parseError}</Alert.Title>
 			<Alert.Description>
-				<Button variant="outline" size="sm" disabled={loading} onclick={load}>Retry</Button>
+				<Button variant="secondary" size="sm" disabled={loading} onclick={load}>Retry</Button>
 			</Alert.Description>
 		</Alert.Root>
 	{:else}
@@ -329,7 +323,7 @@
 			<Popover.Root>
 				<Popover.Trigger>
 					{#snippet child({ props }: { props: Record<string, unknown> })}
-						<Button variant="outline" size="sm" disabled={columnNames.length === 0} {...props}>
+						<Button variant="secondary" disabled={columnNames.length === 0} {...props}>
 							Columns: {columnsShown}
 						</Button>
 					{/snippet}
@@ -342,7 +336,7 @@
 				>
 					<ul class="m-0 flex max-h-72 list-none flex-col gap-1 overflow-y-auto p-0">
 						{#each columnNames as name, i (name)}
-							<li class="flex items-center gap-2 text-[0.8125rem]">
+							<li class="flex items-center gap-2 text-sm">
 								<!-- The catalog reads an empty choice as every column, so the last one stays. -->
 								<Checkbox
 									id="{uid}-column-{i}"
@@ -370,7 +364,7 @@
 				{#snippet children(control)}
 					<Input
 						{...control}
-						class="h-7 w-20 font-mono text-[0.8125rem]"
+						class="w-20"
 						type="number"
 						min="1"
 						max={MAX_LIMIT}
@@ -378,8 +372,7 @@
 					/>
 				{/snippet}
 			</Field.Root>
-			<Button variant="outline" size="sm" disabled={loading} onclick={load}
-				>{loading ? '…' : 'Load'}</Button
+			<Button variant="secondary" disabled={loading} onclick={load}>{loading ? '…' : 'Load'}</Button
 			>
 		</div>
 		{#if !tags}
