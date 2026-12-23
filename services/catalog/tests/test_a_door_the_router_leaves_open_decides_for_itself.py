@@ -129,6 +129,7 @@ _DOORS: list[_Door] = [
     _Refusing(method="POST", route="/management/v1/projects", body={"id": "rival"}),
     # A tenant's own doors.
     _Refusing(method="GET", route="/management/v1/projects/{project_id}", params={"project_id": PROJECT}, refused=_NOT_FOUND),
+    _Refusing(method="GET", route="/management/v1/projects/{project_id}/commits", params={"project_id": PROJECT}, refused=_NOT_FOUND),
     _Refusing(method="DELETE", route="/management/v1/projects/{project_id}", params={"project_id": PROJECT}, refused=_NOT_FOUND),
     _Refusing(
         method="POST",
@@ -279,8 +280,8 @@ _DOORS: list[_Door] = [
         body={"items": [{"kind": "table", "id": TABLE, "relations": ["can_drop"]}, {"kind": "project", "id": PROJECT, "relations": ["can_administer"]}]},
         shown={
             "results": [
-                {"kind": "table", "id": TABLE, "permissions": {"can_drop": False}},
-                {"kind": "project", "id": PROJECT, "permissions": {"can_administer": False}},
+                {"kind": "table", "id": TABLE, "uuid": None, "permissions": {"can_drop": False}},
+                {"kind": "project", "id": PROJECT, "uuid": None, "permissions": {"can_administer": False}},
             ]
         },
     ),

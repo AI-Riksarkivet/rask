@@ -365,13 +365,15 @@ async def list_projects(
     return ProjectListing(projects=[tenant.response(held) for tenant, held in zip(tenants, admins, strict=True)], page_token=tokens.seal(_LISTING, last))
 
 
-@management_router.get("/{project_id}")
-async def get_project(*, project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectResponse:
-    """Describe one project, with its warehouses and its admins.
+async def readable_project(project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectRecord:
+    """The project, for a caller who may see it.
 
-    Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
-    git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
-    does not exist.
+    That is a member or an admin of it, a caller with `can_list_all_projects` on the estate or, while git declares it, one
+    with `can_declare_projects`.
+
+    Raises:
+        InvalidInputError: The id is malformed.
+        ProjectNotFoundError: The project is missing, or the caller may not see it.
     """
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
@@ -384,8 +386,19 @@ async def get_project(*, project_id: str, context: AuthzContextDep, database: Da
         raise ProjectNotFoundError(f"project not found: {project_id}") from exc
     if (record := await standing()) is None:
         raise ProjectNotFoundError(f"project not found: {project_id}")
+    return record
+
+
+@management_router.get("/{project_id}")
+async def get_project(*, record: Annotated[ProjectRecord, Depends(readable_project)], context: AuthzContextDep, database: DatabaseDep) -> ProjectResponse:
+    """Describe one project, with its warehouses and its admins.
+
+    Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
+    git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
+    does not exist.
+    """
     (tenant,) = await _tenants(database, [record])
-    return tenant.response(await _admins_for(context.client, context.settings, project_id))
+    return tenant.response(await _admins_for(context.client, context.settings, record.id))
 
 
 async def administered_project(project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectRecord:

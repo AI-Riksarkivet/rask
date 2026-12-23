@@ -51,6 +51,15 @@ def test_history_reports_what_changed_per_version(real_ns_client: TestClient) ->
 
     assert all(row["timestamp"] for row in rows), rows
 
+    assert {version: (row.get("rows"), row.get("rows_changed")) for version, row in by_version.items()} == {1: (3, 3), 2: (2, -1), 3: (2, 0)}
+    short = real_ns_client.get("/management/v1/table/lance_catalog$h1$t/history?limit=2").json()
+    assert short["versions"][-1] == by_version[2], "the last row of a page is counted against the first of the next"
+
+    dropped = real_ns_client.post("/v1/table/lance_catalog$h1$t/version/delete", json={"ranges": [{"start_version": 2, "end_version": 3}]})
+    assert dropped.status_code == 200, dropped.text
+    newest = real_ns_client.get("/management/v1/table/lance_catalog$h1$t/history").json()["versions"][0]
+    assert (newest["version"], newest["rows"], newest.get("rows_changed")) == (3, 2, None), "the version before it is gone"
+
 
 def test_history_of_a_missing_table_is_not_a_500(real_ns_client: TestClient) -> None:
     r = real_ns_client.get("/management/v1/table/lance_catalog$h1$nope/history")

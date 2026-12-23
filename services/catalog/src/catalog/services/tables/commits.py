@@ -332,8 +332,7 @@ def _attempt_once[T](
             table_location=commit.table.location,
             branch=commit.ref,
             so=commit.so,
-            transaction_uuid=attempt.stamped.uuid,
-            read_version=attempt.stamped.read_version,
+            transaction=attempt.stamped,
         )
         commit.table.record_committed_files(wrote)
         recorded = True
@@ -502,9 +501,7 @@ def _read_attempt_files(
 ) -> CommittedFiles | None:
     """List the files that a refused attempt added, or return `None` where the store does not answer."""
     try:
-        return committed_files.added(
-            before, after, table_location=table.location, branch=branch, so=so, transaction_uuid=transaction.uuid, read_version=transaction.read_version
-        )
+        return committed_files.added(before, after, table_location=table.location, branch=branch, so=so, transaction=transaction)
     except OSError as exc:
         log.warning("commit_attempt_files_unread", extra={"table": table.segments, "transaction": transaction.uuid, "error": str(exc)[:300]})
         return None

@@ -51,6 +51,11 @@ may not see is left out with every link that touches it, and the answer says `co
 | `downstream?depth=` | what was written from the table, within `depth` links |
 | `provenance?version=&branch=` | the run behind one version: operation, author, time, run and job, and each input at its version and branch |
 
+A project's own commits, newest first, are at `GET /management/v1/projects/{id}/commits`, read from the same rows and judged the
+same way, a page at a time. A table belongs to the project of the warehouse its name starts with, dropped tables in
+the trash included. A table that was deregistered, purged or removed with its warehouse is not listed and does not make a
+page incomplete.
+
 A walk answers at most 500 tables; `complete` is also false when it stopped at the depth asked or at 500 tables with
 more beyond. A table reached only through a table the reader may not see carries `via_hidden: true` and no depth, and
 nothing of the hidden table is disclosed. The walk asks one query per level and stops when the answer is full. A single
@@ -156,7 +161,7 @@ refuse an event and cannot forge one (`packages/lakehouse/src/lakehouse/events/s
 
 - `catalog.services.provenance`: every statement on the provenance rows (the declare before a commit, the write with
   the owed event, the walks).
-- `catalog/api/v1/endpoints/table_lineage.py`: the `upstream`, `downstream` and `provenance` doors.
+- `catalog/api/v1/endpoints/table_lineage.py`: the `upstream`, `downstream` and `provenance` doors, and a project's `commits`.
 - `catalog/api/v1/endpoints/commit_events.py`: the commit feed.
 - `catalog/core/lineage_emit.py` and `maintenance/core/lineage_emit.py`: the producers' events;
   `lakehouse.events.openlineage` and `lakehouse.events.lineage_events`: their shared builders and readers.

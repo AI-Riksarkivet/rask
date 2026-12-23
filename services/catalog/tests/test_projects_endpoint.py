@@ -70,7 +70,9 @@ def _list(settings: Any, *, token: Any = None, client: Any = None) -> list[ep.Pr
 def _get(project_id: str, settings: Any, *, token: Any = None, client: Any = None) -> ep.ProjectResponse:  # noqa: ANN401 — a caller and an OpenFGA client of any kind
     async def _got() -> ep.ProjectResponse:
         async with opened_catalog_database() as database:
-            return await ep.get_project(context=AuthzContext(client=client, settings=settings, token=token), database=database, project_id=project_id)
+            context = AuthzContext(client=client, settings=settings, token=token)
+            record = await ep.readable_project(project_id, context, database)
+            return await ep.get_project(record=record, context=context, database=database)
 
     return asyncio.run(_got())
 

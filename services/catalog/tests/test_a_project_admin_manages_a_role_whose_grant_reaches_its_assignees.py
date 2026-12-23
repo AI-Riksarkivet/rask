@@ -111,10 +111,14 @@ def test_a_roles_owner_fills_and_empties_it_and_may_do_nothing_else_to_it(admini
     given, again = (_status(ask("PUT", f"{role}/owners", alice, "dex~olga"), 200).json()["owners"] for _ in range(2))
     assert (_users(given), given[0], again) == ([catalog.person("alice"), catalog.person("olga")], made["owners"][0], given)
     assert datetime.fromisoformat(given[0]["since"]) < datetime.fromisoformat(given[1]["since"])
-    assert [(e.action, e.extra["subject"], e.extra["relation"]) for e in announced.events[before:]] == [("grant_added", catalog.person("olga"), "owner")]
 
     assert _users(_status(ask("PUT", f"{role}/assignees", olga, "dex~dave"), 200).json()["assignees"]) == [catalog.person("dave")]
     assert _status(ask("DELETE", f"{role}/assignees", olga, "dex~dave"), 200).json()["assignees"] == []
+    assert [(e.action, e.extra) for e in announced.events[before:]] == [
+        ("grant_added", {"relation": "owner", "subject": catalog.person("olga"), "project": "acme"}),
+        ("grant_added", {"relation": "assignee", "subject": catalog.person("dave"), "project": "acme"}),
+        ("grant_revoked", {"relation": "assignee", "subject": catalog.person("dave"), "project": "acme"}),
+    ]
     _status(ask("PUT", f"{role}/assignees", olga, "dex~olga"), 403, PERMISSION_DENIED)
     standing = sorted(catalog.store.tuples())
     refused = [
@@ -154,6 +158,8 @@ def test_a_roles_owner_fills_and_empties_it_and_may_do_nothing_else_to_it(admini
         database.execute("UPDATE rask.roles SET managed_by = NULL WHERE id = %s", (made["id"],))
 
     assert _status(ask("DELETE", f"{role}/owners", alice, "dex~alice"), 200).json()["owners"] == given[1:]
+    disowned = announced.events[-1]
+    assert (disowned.action, disowned.extra) == ("grant_revoked", {"relation": "owner", "subject": catalog.person("alice"), "project": "acme"})
     # alice may still say who owns the role, and may not take ownership, which would outlast alice's rung on the project.
     _status(ask("PUT", f"{role}/owners", alice, "dex~alice"), 403, PERMISSION_DENIED)
     _status(catalog.client.delete("/management/v1/access/principals/dex~olga", headers=root), 200)

@@ -1,4 +1,4 @@
-"""The endpoints that answer a table's lineage from the catalog's own provenance (ADR 0231).
+"""The endpoints that answer a table's lineage and a project's commits from the catalog's own provenance (ADR 0231).
 
 The router asks `can_get_metadata` on the table named in the path. Every other table is judged here, and an answer must
 tell the caller nothing about one it may not see: neither its name or uuid, nor how many such tables lie on a path.
@@ -11,23 +11,29 @@ from enum import StrEnum
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import TableVersionNotFoundError
 from pydantic import BaseModel
 
-from catalog.api.authz import decisions
+from catalog.api.authz import decisions, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import DatabaseDep, ResolvedTableDep
+from catalog.api.pagination import ListingTokensDep, ListLimit
+from catalog.api.v1.endpoints.projects import readable_project
 from catalog.core import version_retention
 from catalog.core.storable import MAX_INTEGER
 from catalog.services import provenance, table_claims
+from catalog.services.grant_reconcile import minted_uuid
+from catalog.services.provenance import CommitKey, ProjectCommit
 from catalog.services.tables import versions
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
+from lakehouse.records.project_records import ProjectRecord
 
 
 management_router = APIRouter(prefix="/management/v1/table", tags=["lineage"])
+projects_router = APIRouter(prefix="/management/v1/projects", tags=["lineage"])
 
 #: How far a walk goes when the caller names no depth, and the furthest it goes.
 MAX_DEPTH = 20
@@ -125,6 +131,39 @@ class VersionProvenance(BaseModel):
     job: str | None = None
     inputs: list[ProvenanceInput]
     complete: bool
+
+
+class CommitOfProject(BaseModel):
+    """One commit of a project's table: the version it wrote, what it did, who made it and under which run.
+
+    `table` is the table's name now, or the last one recorded when `standing` is false because the table was dropped.
+    `branch` is null for main.
+    """
+
+    table: str
+    uuid: str
+    standing: bool
+    version: int
+    branch: str | None = None
+    operation: str
+    author: str | None = None
+    run_id: str | None = None
+    job_namespace: str | None = None
+    job: str | None = None
+    committed_at: datetime
+
+
+class ProjectCommits(BaseModel):
+    """A page of a project's commits, newest first.
+
+    `complete` is false when a commit among these was left out because the caller may not see its table. A table that was
+    deregistered, purged or removed with its warehouse is not listed and does not make a page incomplete.
+    """
+
+    project: str
+    commits: list[CommitOfProject]
+    complete: bool
+    page_token: str | None = None
 
 
 class _Named(BaseModel):
@@ -323,4 +362,70 @@ async def get_version_provenance(
         job=commit.job,
         inputs=inputs,
         complete=not hidden,
+    )
+
+
+@projects_router.get("/{project_id}/commits")
+async def list_project_commits(
+    *,
+    project: Annotated[ProjectRecord, Depends(readable_project)],
+    context: AuthzContextDep,
+    database: DatabaseDep,
+    tokens: ListingTokensDep,
+    limit: ListLimit,
+    page_token: str | None = None,
+) -> ProjectCommits:
+    """List the commits the catalog recorded on a project's tables, newest first, a page at a time.
+
+    Answered to the callers who may read the project; anyone else gets 404, as for a project that does not exist. A
+    commit is listed to a caller with `can_get_metadata` on its table, those of a dropped table included for as long as the
+    table's grants last. `complete` is false when one on this page was left out. A table that was deregistered, purged or
+    removed with its warehouse is not listed and does not make a page incomplete.
+
+    A page may be short, or empty, while more commits follow: read on while the answer has a `page_token`.
+    """
+    authz = decisions.authorization(context)
+    held = await visible_pages.seen_by(authz, context, "table")
+    among = None if held is None else {UUID(found) for obj in held if (found := minted_uuid(obj)) is not None}
+    listing = f"commits of {project.id}"
+    after = tokens.read(listing, page_token, CommitKey)
+    judged: list[ProjectCommit] = []
+
+    async def fetch(cursor: CommitKey | None, size: int) -> list[tuple[CommitKey, ProjectCommit]]:
+        async with database.reading() as session:
+            found = await provenance.project_commits(session, project.id, after=cursor, limit=size, among=among)
+        return [(commit.key, commit) for commit in found]
+
+    async def judged_on(commits: Sequence[ProjectCommit]) -> list[str | None]:
+        judged.extend(commits)
+        return [fga_ids.table_object(str(commit.table.uuid)) for commit in commits]
+
+    page, last = await visible_pages.judged_rows(authz, relation=visible_pages.LISTING_RELATION, fetch=fetch, objects_of=judged_on, after=after, limit=limit)
+    left_out = len(page) < sum(last is None or not last.newer_than(commit.key) for commit in judged)
+    if among is not None and not left_out:
+        async with database.reading() as session:
+            unread = await provenance.project_commits(session, project.id, after=after, limit=1, outside=among)
+        left_out = any(last is None or commit.key.newer_than(last) for commit in unread)
+    seen = {commit.table.uuid: commit.table for commit in page}
+    named = await run_in_threadpool(_names_now, database, seen, list(seen))
+    return ProjectCommits(
+        project=project.id,
+        commits=[
+            CommitOfProject(
+                table=named[commit.table.uuid].name,
+                uuid=str(commit.table.uuid),
+                standing=named[commit.table.uuid].standing,
+                version=commit.key.version,
+                branch=commit.key.ref or None,
+                operation=commit.operation,
+                author=commit.who.author,
+                run_id=str(commit.who.run_id) if commit.who.run_id is not None else None,
+                job_namespace=commit.who.job_namespace,
+                job=commit.who.job,
+                committed_at=commit.committed_at,
+            )
+            for commit in page
+        ],
+        complete=not left_out,
+        page_token=tokens.seal(listing, last),
     )

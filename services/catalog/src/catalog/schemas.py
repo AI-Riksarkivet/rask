@@ -89,12 +89,14 @@ type SelfViewKind = Literal["table", "namespace", "warehouse", "project", "class
 class SelfViewItem(RequestBody):
     """One object the caller asks about, and the actions it asks about.
 
-    `id` is the name of a table or namespace, and the id of a warehouse, project or classification label. Without
+    `id` is the name of a table or namespace, and the id of a warehouse, project or classification label. `uuid` picks one
+    table or namespace among those that hold or held the name, and is how a dropped one is asked about. Without
     `relations`, every action that exists on the kind is asked.
     """
 
     kind: SelfViewKind
     id: str
+    uuid: str | None = None
     relations: list[str] | None = Field(default=None, min_length=1)
 
 
@@ -111,11 +113,13 @@ class MyPermissionsBatchRequest(RequestBody):
 class ObjectPermissions(BaseModel):
     """Whether the caller may perform each action asked about one object, which is named as the request named it.
 
-    Every action is `false` on an object the caller may not see, and equally on one that does not exist.
+    Every action is `false` on an object the caller may not see, and equally on one that does not exist. `uuid` is null
+    when the request gave none.
     """
 
     kind: SelfViewKind
     id: str
+    uuid: str | None = None
     permissions: dict[str, bool]
 
 

@@ -189,6 +189,92 @@ def test_a_derived_tier_takes_its_upstreams_carried_pointers(estate: _Estate) ->
     assert [payload for _, payload in lance.dataset(cleaned_uri, storage_options=estate.key.in_clear()).read_blobs("payload", indices=[0])] == [b"PAGE-ONE"]
 
 
+def _stored(estate: _Estate, location: str) -> dict[str, int]:
+    """Every object under the table's `data/`, by key, with its size as the store lists it."""
+    prefix = f"{location.removeprefix(f's3://{estate.bucket}/').rstrip('/')}/data/"
+    pages = estate.s3.get_paginator("list_objects_v2").paginate(Bucket=estate.bucket, Prefix=prefix)
+    return {str(item["Key"]): int(item["Size"]) for page in pages for item in page.get("Contents", [])}
+
+
+def _size_answered(estate: _Estate, table: str) -> dict[str, Any]:
+    answer = estate.client.get(f"/management/v1/table/lance_catalog$db${table}/size")
+    assert answer.status_code == 200, answer.text
+    return dict(answer.json())
+
+
+def _size_of(stored: dict[str, int], *, version: int) -> dict[str, Any]:
+    """What the size door must answer for a version that holds exactly the objects `stored`."""
+    blobs = sum(size for key, size in stored.items() if key.endswith(".blob"))
+    return {"version": version, "bytes": sum(stored.values()), "blob_bytes": blobs, "complete": True}
+
+
+def test_a_tables_size_is_what_its_latest_version_stores_and_not_what_it_points_at(estate: _Estate) -> None:
+    """The answers are compared with a listing of the table's own `data/`, for each way Lance stores a value: in the data
+    file, in a blob file several values share, in one of its own, and as a pointer to an object elsewhere."""
+    base = f"s3://{estate.corpus}/media/pages/"
+    estate.s3.put_object(Bucket=estate.corpus, Key="media/pages/film.bin", Body=b"f" * 90_000)
+    films = {
+        "plain": pa.array([b"p" * 90_000] * 2, pa.large_binary()),
+        "inline": blob_array([b"i" * 40_000] * 2),
+        "packed": blob_array([b"k" * 90_000] * 2),
+        "dedicated": blob_array([b"d" * 5_000_000] * 2),
+        "external": blob_array([Blob.from_uri(f"{base}film.bin")] * 2),
+    }
+    at: dict[str, str] = {}
+    for table, film in films.items():
+        created = estate.create(
+            f"lance_catalog$db${table}", pa.table({"id": pa.array([1, 2], pa.int64()), "film": film}), base if table == "external" else None
+        )
+        assert created.status_code == 200, created.text
+        at[table] = str(created.json()["location"])
+    first = {table: _stored(estate, location) for table, location in at.items()}
+
+    answered = {table: _size_answered(estate, table) for table in films}
+
+    assert answered == {table: _size_of(first[table], version=1) for table in films}
+    assert {table: size["blob_bytes"] for table, size in answered.items()} == {
+        "plain": 0,
+        "inline": 0,
+        "packed": 180_000,
+        "dedicated": 10_000_000,
+        "external": 0,
+    }
+    assert answered["external"]["bytes"] < 90_000
+
+    # A replaced version's files stay in the store, and a restore names them again under a commit of its own.
+    small = pa.table({"id": pa.array([3], pa.int64()), "film": blob_array([b"s"])})
+    path = "/v1/table/lance_catalog$db$packed"
+    replaced = estate.client.post(f"{path}/insert?mode=overwrite", content=encode_arrow_stream(small), headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    assert replaced.status_code == 200, replaced.text
+    second = {key: size for key, size in _stored(estate, at["packed"]).items() if key not in first["packed"]}
+    assert _size_answered(estate, "packed") == _size_of(second, version=2)
+    restored = estate.client.post(f"{path}/restore", json={"version": 1})
+    assert restored.status_code == 200, restored.text
+    assert _size_answered(estate, "packed") == _size_of(first["packed"], version=3)
+
+    # The catalog recorded nothing of a table written before it was registered, so its blob files are not in the answer.
+    outside = pa.table({"id": pa.array([1, 2], pa.int64()), "film": films["packed"]})
+    where = f"s3://{estate.bucket}/registered"
+    lance.write_dataset(outside, where, storage_options=estate.key.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
+    registered = estate.client.post("/v1/table/lance_catalog$db$registered/register", json={"location": "registered"})
+    assert registered.status_code == 200, registered.text
+    written = _stored(estate, where)
+    data_files = sum(size for key, size in written.items() if key.endswith(".lance"))
+    assert _size_answered(estate, "registered") == {"version": 1, "bytes": data_files, "blob_bytes": 0, "complete": False}
+
+    # A restore brings such a file back under the schema of the version restored, which may no longer have the blob column.
+    path = "/v1/table/lance_catalog$db$registered"
+    dropped = estate.client.post(f"{path}/drop_columns", json={"columns": ["film"]})
+    assert dropped.status_code == 200, dropped.text
+    ids = encode_arrow_stream(pa.table({"id": pa.array([3], pa.int64())}))
+    replaced = estate.client.post(f"{path}/insert?mode=overwrite", content=ids, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    assert replaced.status_code == 200, replaced.text
+    for restored_version, version in ((2, 4), (1, 5)):
+        restored = estate.client.post(f"{path}/restore", json={"version": restored_version})
+        assert restored.status_code == 200, restored.text
+        assert _size_answered(estate, "registered") == _size_of(written, version=version)
+
+
 def test_a_base_over_the_model_tree_is_sanctioned_by_nothing_but_a_record(estate: _Estate) -> None:
     """A writer adds a base under `models/` to its table's manifest directly. The blob door serves nothing through it,
     and a dataset that declares it cannot be registered."""

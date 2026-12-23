@@ -16,7 +16,6 @@ from catalog.services import manifest_reclaim
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.records import namespace_index, table_rows
-from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
@@ -32,7 +31,7 @@ def current_names(settings: CatalogStore, database: Database, objects: Iterable[
     namespaces = {ident for obj in asked if (ident := _uuid_of("namespace", obj)) is not None}
     named = _table_names(database, tables) if tables else {}
     if namespaces:
-        recorded = {uuid: name for root in roots for uuid, name in _recorded(root, settings.storage_options()).items()}
+        recorded = {uuid: name for root in roots for uuid, name in _recorded(settings, root).items()}
         named |= {fga_ids.namespace_object(uuid): recorded[uuid] for uuid in namespaces if uuid in recorded}
     return named
 
@@ -61,10 +60,10 @@ def _uuid_of(kind: str, obj: str) -> str | None:
     return ident if typed == kind and is_spelled_as_a_uuid(ident) else None
 
 
-def _recorded(root: str, storage_options: StorageOptions) -> dict[str, str]:
+def _recorded(settings: CatalogStore, root: str) -> dict[str, str]:
     """The names of the namespaces under `root`, by uuid. Empty when its index is missing or cannot be read."""
     try:
-        return namespace_index.recorded_namespaces([root], storage_options, session=shared_lance_session()).by_uuid
-    except (OSError, ValueError, RuntimeError) as exc:
+        return namespace_index.recorded_namespaces([root], settings.storage_options(), session=shared_lance_session()).by_uuid
+    except (OSError, ValueError, RuntimeError, ServiceUnavailableError) as exc:
         log.warning("object_name_index_unread", extra={"root": root, "error": f"{type(exc).__name__}: {exc}"})
         return {}

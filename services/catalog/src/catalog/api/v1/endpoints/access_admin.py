@@ -4,6 +4,7 @@ Each type, relation and condition a caller names is checked against the model fi
 a 400 that reaches the caller as a 503, or that a write takes for a duplicate and reports as done.
 """
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Sequence
@@ -27,7 +28,7 @@ from catalog.api import announcing
 from catalog.api.announcing import Announcer, AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority, raw_tuples, userset_members
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep
+from catalog.api.dependencies import EVENT_LOOKUP_TIMEOUT_SECONDS, DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep
 from catalog.api.security import Caller, CurrentToken, actor_of
 from catalog.core.config import CatalogStore, Settings
 from catalog.core.identifiers import is_spelled_as_a_uuid, parse_identifier
@@ -174,19 +175,35 @@ async def _held_object(resolver: Resolver, obj: str) -> str:
 
 
 async def _named(resolver: Resolver, settings: CatalogStore, obj: str, *, database: Database) -> tuple[str, str | None]:
-    """The object a caller named, as OpenFGA holds it, and the name it has now.
-
-    Looking up the name of an object given by its uuid reads the index of every warehouse.
-    """
+    """The object a caller named, as OpenFGA holds it, and the name it has now."""
     held = await _held_object(resolver, obj)
+    return held, await _name_now(settings, obj, held, database=database)
+
+
+async def _name_now(settings: CatalogStore, obj: str, held: str, *, database: Database) -> str | None:
+    """The current name of the table or namespace a caller gave as `obj` and OpenFGA holds as `held`.
+
+    `None` for any other type, and for an object that is gone or whose name cannot be read. Looking up a namespace given by
+    its uuid reads the index of every warehouse.
+    """
     obj_type, _, obj_id = obj.partition(":")
     if obj_type not in _NOT_FOUND:
-        return held, None
+        return None
     if not is_spelled_as_a_uuid(obj_id):
-        return held, fga_ids.canonical_object_id(parse_identifier(obj_id))
+        return fga_ids.canonical_object_id(parse_identifier(obj_id))
     roots = await object_names.index_roots(database, settings)
     names = await run_in_threadpool(partial(object_names.current_names, settings, database, [held], roots=roots))
-    return held, names.get(held)
+    return names.get(held)
+
+
+async def _name_to_announce(settings: CatalogStore, obj: str, held: str, *, database: Database) -> str | None:
+    """`_name_now`, or `None` after `EVENT_LOOKUP_TIMEOUT_SECONDS`, the longest a revoke waits here for a silent store."""
+    try:
+        async with asyncio.timeout(EVENT_LOOKUP_TIMEOUT_SECONDS):
+            return await _name_now(settings, obj, held, database=database)
+    except TimeoutError:
+        log.warning("tuple_object_name_unread", extra={"object": held})
+        return None
 
 
 def _qualified_subject(user: str) -> str:
@@ -370,11 +387,19 @@ def _hold(database: Database, granted: GrantedTuple) -> AbstractAsyncContextMana
 
 
 async def _change_tuple(
-    granted: GrantedTuple, announcer: Announcer, token: Caller | None, *, change: _TupleChange, store: fga_writes.TupleStore, held_in: Database | None = None
+    granted: GrantedTuple,
+    announcer: Announcer,
+    token: Caller | None,
+    *,
+    change: _TupleChange,
+    name: str | None,
+    store: fga_writes.TupleStore,
+    held_in: Database | None = None,
 ) -> AccessTuple:
     """Write or delete one tuple and announce it. A tuple that stands as asked, or a delete of none, is audited and not announced.
 
-    `held_in` is the database holding the object's row, for a write that a delete of the object must not miss.
+    `name` is the object's, where it has one beside its id. `held_in` is the database holding the object's row, for a write
+    that a delete of the object must not miss.
     """
     client, tup, actor = granted.client, granted.tuple, granted.actor
     condition = getattr(tup, "condition", None)
@@ -382,6 +407,7 @@ async def _change_tuple(
         tup,
         action=change.action,
         actor=actor_of(token),
+        object_name=name,
         extra={"condition": condition.name, "condition_context": condition.context} if condition is not None else None,
     )
     async with announcer.announcing(door=change.door, target=tup.object, announcements=[told]) as filing:
@@ -469,12 +495,20 @@ async def write_access_tuple(
     tup = _validated_write_tuple(body.model_copy(update={"object": await _held_object(resolver, body.object)}), evaluated=True)
     await raw_tuples.refuse_a_write(client, resolver, tup, named=_name_segments(body.object))
     granted = GrantedTuple(client=client, tuple=tup, actor=caller_subject(token))
-    return await _change_tuple(granted, announcer, token, change=_WRITE, store=fga_writes.write_tuples, held_in=database)  # noqa: TID251
+    name = await _name_to_announce(settings, body.object, tup.object, database=database)
+    return await _change_tuple(granted, announcer, token, change=_WRITE, name=name, store=fga_writes.write_tuples, held_in=database)  # noqa: TID251
 
 
 @management_router.delete("/tuples")
 async def delete_access_tuple(
-    *, client: EstateFgaClient, announcer: AnnouncerDep, resolver: ResolverDep, token: CurrentToken, body: NamedAccessTuple
+    *,
+    client: EstateFgaClient,
+    announcer: AnnouncerDep,
+    resolver: ResolverDep,
+    settings: SettingsDep,
+    database: DatabaseDep,
+    token: CurrentToken,
+    body: NamedAccessTuple,
 ) -> AccessTuple:
     """Delete one authorization tuple, and answer it as removed.
 
@@ -488,7 +522,8 @@ async def delete_access_tuple(
     _refuse_bookkeeping(body, token)
     held = AccessTuple(user=body.user, relation=body.relation, object=await _held_object(resolver, body.object), condition=body.condition)
     granted = GrantedTuple(client=client, tuple=_validated_write_tuple(held, evaluated=False), actor=caller_subject(token))
-    return await _change_tuple(granted, announcer, token, change=_DELETE, store=fga_writes.delete_tuples)  # noqa: TID251
+    name = await _name_to_announce(settings, body.object, held.object, database=database)
+    return await _change_tuple(granted, announcer, token, change=_DELETE, name=name, store=fga_writes.delete_tuples)  # noqa: TID251
 
 
 @management_router.get("/model")

@@ -4,6 +4,7 @@ A name's first segment is its warehouse. Dependencies that do no blocking work a
 function in the thread pool, where it would wait behind every request's store calls.
 """
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -646,10 +647,15 @@ async def get_run(
 RunDep = Annotated[RunContext | None, Depends(get_run)]
 
 
+#: How long a change waits for each name or uuid its event gives beside the object's id. On a store that never answers,
+#: connecting to a warehouse takes 32 s to give up, and reading its index of names 10 s (pylance 15.0.0).
+EVENT_LOOKUP_TIMEOUT_SECONDS: Final = 5.0
+
+
 class ObjectUuids:
     """Looks up the uuids that events name tables and namespaces by.
 
-    What cannot be read is `None`, because the change the event tells of has already been made and must not fail.
+    What cannot be read is `None`, because the change the event tells of must not fail for it.
     """
 
     def __init__(self, request: Request, settings: Settings, *, resolver: Resolver) -> None:
@@ -714,10 +720,18 @@ class ObjectUuids:
         return ControlUuids(object_uuid=await self._namespace_uuid(segments, ns=ns), namespace_uuid=await self._namespace_uuid(segments[:-1], ns=ns))
 
     async def namespace_of(self, name: str) -> str | None:
-        """The uuid of the namespace that holds a table or namespace, or `None` when a warehouse holds it or a read failed."""
+        """The uuid of the namespace that holds a table or namespace.
+
+        `None` when a warehouse holds it, and when a read failed or took longer than `EVENT_LOOKUP_TIMEOUT_SECONDS`.
+        """
         segments = [segment for segment in parse_identifier(name) if segment][:-1]
-        ns = await self._connection(segments) if segments else None
-        return None if ns is None else await self._namespace_uuid(segments, ns=ns)
+        try:
+            async with asyncio.timeout(EVENT_LOOKUP_TIMEOUT_SECONDS):
+                ns = await self._connection(segments) if segments else None
+                return None if ns is None else await self._namespace_uuid(segments, ns=ns)
+        except TimeoutError:
+            log.info("event_namespace_uuid_unread", extra={"namespace": segments, "error": f"no answer in {EVENT_LOOKUP_TIMEOUT_SECONDS} s"})
+            return None
 
 
 async def get_object_uuids(request: Request, settings: SettingsDep, resolver: ResolverDep) -> ObjectUuids:

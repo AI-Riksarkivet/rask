@@ -14,7 +14,11 @@ import httpx
 import pyarrow as pa
 import pytest
 from fastapi.concurrency import run_in_threadpool
+from openfga_sdk import OpenFgaClient
+from openfga_sdk.exceptions import ApiException
+from openfga_sdk.models.list_objects_response import ListObjectsResponse
 
+from catalog.api.authz import visible_pages
 from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import Delivery, OwedPublisher
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
@@ -278,6 +282,92 @@ def test_a_tables_history_names_who_committed_each_version_of_main_and_pages_bel
         False,
     )
     assert [(answer.status_code, answer.json()["code"]) for answer in refused] == [(400, 13), (400, 13)]
+
+
+async def _unanswered(*_args: Any, **_kwargs: Any) -> ListObjectsResponse:  # noqa: ANN401 — the SDK call's own arguments
+    raise ApiException(status=503, reason="Service Unavailable")
+
+
+def _pages_of_one(catalog: GovernedCatalog, door: str, person: str) -> list[dict[str, Any]]:
+    """Every page of `door`, read one item at a time."""
+    pages: list[dict[str, Any]] = []
+    token = ""
+    while token is not None:
+        pages.append(_get(catalog, f"{door}?limit=1&page_token={token}", person))
+        token = pages[-1]["page_token"]
+    return pages
+
+
+@pytest.mark.parametrize("narrowed", [pytest.param(True, id="read-from-the-callers-tables"), pytest.param(False, id="judged-one-by-one")])
+def test_a_projects_commits_are_its_own_newest_first_without_those_of_a_hidden_table(
+    catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch, narrowed: bool
+) -> None:
+    """Project `quiet` commits first and `busy` after it. bob, a member of `quiet`, may see `shown` and the dropped `gone`.
+
+    `hidden` holds the newest commit and one between those he may see. Where OpenFGA does not list his tables, and a request
+    judges a single commit, a page that met only `hidden` is empty and its token leads on.
+    """
+    for project in ("quiet", "busy"):
+        catalog.serve_warehouse({"id": f"{project}-wh", "project": project})
+        catalog.store.write((f"project:{project}", "project", f"warehouse:{project}-wh"), (catalog.person("alice"), "admin", f"project:{project}"))
+        catalog.store.write((catalog.person("alice"), "writer", f"warehouse:{project}-wh"))
+        catalog.ok(f"/v1/namespace/{project}-wh$ns/create", "alice", json={})
+    shown, hidden, gone, noisy = "quiet-wh$ns$shown", "quiet-wh$ns$hidden", "quiet-wh$ns$gone", "busy-wh$ns$noisy"
+    _create(catalog, gone)
+    _create(catalog, shown, _run("load"))
+    _create(catalog, hidden)
+    catalog.ok(f"/v1/table/{shown}/branches/create", "alice", json={"name": "dev"})
+    on_dev = catalog.ok(f"/v1/table/{shown}/insert", "alice", params={"branch": "dev"}, content=_rows(3), headers=_ARROW)["version"]
+    catalog.ok(f"/v1/table/{hidden}/insert", "alice", content=_rows(3), headers=_ARROW)
+    uuids = {name: catalog.uuid("table", name, "alice") for name in (shown, hidden, gone)}
+    catalog.store.write(
+        (catalog.person("bob"), "member", "project:quiet"), *((catalog.person("bob"), "reader", f"table:{uuids[name]}") for name in (shown, gone))
+    )
+    catalog.ok(f"/v1/table/{gone}/drop", "alice", json={})
+    _create(catalog, noisy)
+    for row in range(3):
+        catalog.ok(f"/v1/table/{noisy}/insert", "alice", content=_rows(row), headers=_ARROW)
+    if not narrowed:
+        monkeypatch.setattr(OpenFgaClient, "list_objects", _unanswered)
+    door = "/management/v1/projects/quiet/commits"
+
+    whole = _get(catalog, door)
+    of_quiet = _get(catalog, f"{door}?limit=1")["page_token"]
+    elsewhere = catalog.client.get(f"/management/v1/projects/busy/commits?page_token={of_quiet}", headers=catalog.bearer("alice"))
+    monkeypatch.setattr(visible_pages, "MOST_JUDGED", 1)
+    pages = _pages_of_one(catalog, door, "bob")
+    refused = [catalog.client.get(f"/management/v1/projects/quiet{tail}", headers=catalog.bearer("mallory")) for tail in ("", "/commits")]
+    # Its row in the catalog goes with the deregister, and its provenance rows stay.
+    catalog.ok(f"/v1/table/{hidden}/deregister", "alice", json={})
+    without = _pages_of_one(catalog, door, "bob")
+    # `quiet` takes the id of the warehouse `busy` purged, so the names of `busy`'s former tables start with it.
+    purged = catalog.client.delete("/management/v1/warehouses/busy-wh?cascade=true&purge_bucket=true", headers=catalog.bearer("alice"))
+    assert purged.status_code == 200, purged.text
+    catalog.serve_warehouse({"id": "busy-wh", "project": "quiet"})
+    after_reuse = _pages_of_one(catalog, door, "bob")
+
+    everything = [(hidden, 2, None), (shown, on_dev, "dev"), (hidden, 1, None), (shown, 1, None), (gone, 1, None)]
+    assert ([(row["table"], row["version"], row["branch"]) for row in whole["commits"]], whole["complete"], whole["page_token"]) == (everything, True, None)
+    served = [row for page in pages for row in page["commits"]]
+    assert [(row["table"], row["version"], row["branch"]) for row in served] == [commit for commit in everything if commit[0] != hidden]
+    assert [(row["uuid"], row["standing"]) for row in served] == [(uuids[shown], True), (uuids[shown], True), (uuids[gone], False)]
+    assert {key: served[1][key] for key in ("operation", "author", "run_id", "job_namespace", "job")} == {
+        "operation": "create_table",
+        "author": "dex~alice",
+        "run_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "load")),
+        "job_namespace": "pipelines",
+        "job": "load",
+    }
+    # A page is incomplete exactly where a commit of `hidden` lies among those it covers.
+    assert [(len(page["commits"]), page["complete"]) for page in pages] == (
+        [(1, False), (1, False), (1, True)] if narrowed else [(0, False), (1, True), (0, False), (1, True), (1, True)]
+    )
+    assert hidden not in json.dumps(pages) and uuids[hidden] not in json.dumps(pages)
+    for listed in (after_reuse, without):
+        assert ([row for page in listed for row in page["commits"]], [page["complete"] for page in listed]) == (served, [True] * 3)
+    # Read under another project, a token would tell when the commit it stopped at was made.
+    assert (elsewhere.status_code, elsewhere.json().get("code")) == (400, 13), elsewhere.text
+    assert [(answer.status_code, answer.json()["code"], answer.json()["detail"]) for answer in refused] == [(404, 1, "project not found: quiet")] * 2
 
 
 def test_an_input_renamed_after_its_door_judged_it_is_still_the_input_its_commit_names(

@@ -581,7 +581,9 @@ the rule:
   Three doors answer from them, each asking
   `can_get_metadata` on the named table and judging every other table on its uuid (left out, `complete` false; a table reached only through one is `via_hidden`):
   `GET /management/v1/table/{id}/upstream`, `.../downstream` (`?depth=` 1 to 20, at most 500 tables) and
-  `.../provenance?version=&branch=` (`catalog/api/v1/endpoints/table_lineage.py`). The
+  `.../provenance?version=&branch=` (`catalog/api/v1/endpoints/table_lineage.py`). A fourth,
+  `GET /management/v1/projects/{id}/commits`, pages a project's own commits newest first by `recorded_at`
+  (`provenance.project_commits`; a table's project is its name's warehouse's), each judged on its table. The
   run is `catalog.core.run_context`: on `create`, `insert` and `merge_insert` it comes from the spec Context headers
   `x-rask-run-id` (a UUID), `x-rask-job-namespace`, `x-rask-job` (all three or none: the run is the commit's OpenLineage
   `parent`, ADR 0191), `x-rask-inputs` (a JSON array of `{table: [segments], version, branch}`) and the door stamps it as
@@ -1495,7 +1497,9 @@ governing their data. The project-scoped surface is the console's project page, 
   record is forgotten only once no retained version names its files and the store holds none of them. The platform store keeps object versions to restore it (`rask-rustfs` § 8). Prevention
   waits on upstream: stock pylance sends `If-None-Match` only on manifests, and object_store has no conditional
   multipart. A file named through a base is not recorded, since no vend puts there, and a registered table's files are
-  recorded only from its first commit through the catalog.
+  recorded only from its first commit through the catalog. The table size door (`GET /management/v1/table/{id}/size`,
+  `catalog.services.tables.sizes`) sums the same rows for the files main's latest version names, and answers `complete: false`
+  where one of them has none.
   **Each vend is a session of its own** ([[XC-083]], ADR 0170): the catalog exchanges its OWN projected ServiceAccount
   token through STS `AssumeRoleWithWebIdentity` with that session policy, named for the verified caller
   (`vending.role_session_name`: the subject made readable, ending with a digest of it, so two callers never share a name), and a refused or unanswered exchange answers 503 code 17 (`vending.vend_or_refuse`).

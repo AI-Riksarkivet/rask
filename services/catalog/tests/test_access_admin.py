@@ -47,6 +47,8 @@ _CLOCK_PINNED = TupleCondition(
 )
 #: The request's resolver, which an object given by uuid never reaches, since only a name is resolved.
 _RESOLVER: Any = object()
+#: The real lookup, for the test of what it finds.
+_CURRENT_NAMES = ep.object_names.current_names
 
 
 @pytest.fixture(autouse=True)
@@ -165,9 +167,7 @@ def test_a_delete_removes_the_tuple_as_the_store_holds_it(
 
     _on(
         openfga_store,
-        lambda client: partial(ep.delete_access_tuple, resolver=_RESOLVER)(
-            client=client, announcer=unfiled(NoControl()), token=person("root_admin"), body=body
-        ),
+        lambda client: _DELETE_DOOR(resolver=_RESOLVER, client=client, announcer=unfiled(NoControl()), token=person("root_admin"), body=body),
     )
 
     assert openfga_store.tuples() == {kept}
@@ -184,21 +184,42 @@ def test_write_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypatch
 # ── what a write announces ─────────────────────────────
 
 
-def test_a_write_stores_the_tuple_and_announces_the_grant(rec: _AuditRecorder, administered: Any) -> None:  # noqa: ANN401 — the catalog conftest's governed catalog
+def test_a_tuple_written_and_deleted_is_announced_with_the_name_of_its_object(
+    rec: _AuditRecorder,
+    administered: Any,  # noqa: ANN401 — the catalog conftest's governed catalog and its control emitter double
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A table and a namespace given by uuid are announced with the name each has now, and an object that is its own name with none."""
+    monkeypatch.setattr(ep.object_names, "current_names", _CURRENT_NAMES)
     catalog, emitter = administered
+    assert catalog.create_in_the_estate("root", "db").status_code == 200
+    catalog.create_table("root", "lance_catalog$db$t")
+    names = {
+        catalog.ESTATE: None,
+        f"namespace:{catalog.uuid('namespace', 'lance_catalog$db', 'root')}": "lance_catalog$db",
+        f"table:{catalog.uuid('table', 'lance_catalog$db$t', 'root')}": "lance_catalog$db$t",
+    }
+    grants = [{"user": "dex~alice", "relation": "reader", "object": obj} for obj in names]
     before = catalog.store.tuples()
+    emitter.events.clear()
 
-    catalog.ok("/management/v1/access/tuples", "root", json={"user": "dex~alice", "relation": "reader", "object": catalog.ESTATE})
+    for grant in grants:
+        catalog.ok("/management/v1/access/tuples", "root", json=grant)
+    written = catalog.store.tuples() - before
+    revoked = [catalog.client.request("DELETE", "/management/v1/access/tuples", json=grant, headers=catalog.bearer("root")) for grant in grants]
 
-    assert catalog.store.tuples() - before == {("user:dex~alice", "reader", catalog.ESTATE)}
-    [event] = emitter.events
-    assert (event.action, event.object_type, event.object_id) == ("grant_added", "grant", catalog.ESTATE)
-    assert event.actor == "user:dex~root"
-    assert event.extra == {"relation": "reader", "subject": "user:dex~alice"}
+    assert written == {("user:dex~alice", "reader", obj) for obj in names}
+    assert ([answer.status_code for answer in revoked], catalog.store.tuples()) == ([200] * len(names), before)
+    assert [(event.action, event.object_type, event.object_id, event.object_name) for event in emitter.events] == [
+        (action, "grant", obj, name) for action in ("grant_added", "grant_revoked") for obj, name in names.items()
+    ]
+    assert {event.actor for event in emitter.events} == {"user:dex~root"}
+    assert [event.extra for event in emitter.events] == [{"relation": "reader", "subject": "user:dex~alice"}] * len(emitter.events)
     assert rec.calls == []
 
 
 _WRITE_DOOR = partial(_door(ep.write_access_tuple), settings=_settings())
+_DELETE_DOOR = partial(_door(ep.delete_access_tuple), settings=_settings())
 
 
 @pytest.mark.parametrize(
@@ -232,7 +253,7 @@ _WRITE_DOOR = partial(_door(ep.write_access_tuple), settings=_settings())
             id="a-record-of-a-tuple-migration-written",
         ),
         pytest.param(
-            ep.delete_access_tuple,
+            _DELETE_DOOR,
             NamedAccessTuple(user="tuple_migration:2026-12-03-lineage-account-leaves", relation="tuple_migration", object="estate:rask"),
             PermissionDeniedError,
             "tuple_migration",

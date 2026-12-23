@@ -1515,7 +1515,7 @@ def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction
         if not forged:
             root = staged.table_location
             planned = lance.fragment.write_fragments(_keyed([9], ["forged"]), root, return_transaction=True, data_storage_version="2.2")
-            lance.LanceDataset.commit(root, replace(planned, read_version=staged.version - 1, uuid=staged.transaction_uuid))
+            lance.LanceDataset.commit(root, replace(planned, read_version=staged.version - 1, uuid=staged.transaction.uuid))
             forged.append(staged.version)
         return finalize(table, staged, *args, **kwargs)
 

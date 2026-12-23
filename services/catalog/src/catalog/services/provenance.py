@@ -10,7 +10,7 @@ that misses a landed commit is released too early. Commits upsert their links in
 commits do not deadlock.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any, Final, Literal
@@ -32,10 +32,12 @@ from lakehouse.lancekit.base_refs import decoded_path
 
 __all__ = [
     "MAX_TABLES",
+    "CommitKey",
     "CommitWho",
     "Declaration",
     "Direction",
     "FoundLink",
+    "ProjectCommit",
     "SeenTable",
     "Walk",
     "WalkedTable",
@@ -47,6 +49,7 @@ __all__ = [
     "link_clone",
     "link_clone_from_thread",
     "links_among",
+    "project_commits",
     "record",
     "recorded_since",
     "seen",
@@ -448,6 +451,110 @@ async def commits_among(session: AsyncSession, table: UUID, *, versions: Sequenc
         return {}
     rows = await _execute(session, _COMMITS_AMONG, {"table": table, "ref": "", "incarnation": "", "versions": list(versions)})
     return {int(row.version): CommitWho(author=row.author, run_id=row.run_id, job_namespace=row.job_namespace, job=row.job) for row in rows}
+
+
+class CommitKey(BaseModel):
+    """Where a commit sorts in a project's listing: by when the catalog recorded it, then by its own key."""
+
+    model_config = ConfigDict(frozen=True)
+
+    recorded_at: datetime
+    table_uuid: UUID
+    ref: str
+    incarnation: str
+    version: int
+
+    def newer_than(self, other: CommitKey) -> bool:
+        """Whether this commit is listed before `other`, as the database orders them."""
+        mine, others = ((key.recorded_at, key.table_uuid, key.ref, key.incarnation, key.version) for key in (self, other))
+        return mine > others
+
+
+class ProjectCommit(BaseModel):
+    """A recorded commit of a project's table, with the table as it was last seen."""
+
+    model_config = ConfigDict(frozen=True)
+
+    key: CommitKey
+    table: SeenTable
+    operation: str
+    committed_at: datetime
+    who: CommitWho
+
+
+_NEWEST_FIRST: Final = "p.recorded_at DESC, p.table_uuid DESC, p.ref DESC, p.incarnation DESC, p.version DESC"
+
+_AFTER_A_KEY: Final = (
+    " AND (p.recorded_at, p.table_uuid, p.ref, p.incarnation, p.version)"
+    " < (CAST(:recorded_at AS timestamptz), CAST(:table_uuid AS uuid), CAST(:ref AS text), CAST(:incarnation AS text), CAST(:version AS bigint))"
+)
+
+
+def _commits_of_a_project(after_a_key: str) -> str:
+    """The statement of `project_commits`, its rows bounded by `after_a_key`.
+
+    A table belongs to the project of the warehouse its name starts with, and no rename moves it to another warehouse. Its
+    provenance outlives its row in `rask.governed_objects`, and once that row is gone the name says nothing: another project
+    may hold a warehouse of the same id. The tables with the newest commits are found first, so a project of many tables
+    costs one index probe a table and reads whole commits of at most `:limit` tables.
+    """
+    return (
+        "WITH of_project AS (SELECT t.table_uuid, t.name, t.location FROM rask.provenance_tables t"  # noqa: S608 — `after_a_key` is a constant of this module
+        " JOIN rask.warehouses w ON w.id = split_part(t.name, '$', 1) COLLATE \"C\""
+        " JOIN rask.governed_objects o ON o.object_uuid = t.table_uuid WHERE w.project = :project"
+        " AND (CAST(:among AS uuid[]) IS NULL OR t.table_uuid = ANY(CAST(:among AS uuid[])))"
+        " AND (CAST(:outside AS uuid[]) IS NULL OR t.table_uuid <> ALL(CAST(:outside AS uuid[])))),"
+        " newest AS (SELECT t.* FROM of_project t CROSS JOIN LATERAL (SELECT p.recorded_at FROM rask.provenance p"
+        f" WHERE p.table_uuid = t.table_uuid{after_a_key} ORDER BY p.recorded_at DESC LIMIT 1) h"
+        " ORDER BY h.recorded_at DESC, t.table_uuid DESC LIMIT :limit)"
+        " SELECT t.name, t.location, p.* FROM newest t CROSS JOIN LATERAL (SELECT p.recorded_at, p.table_uuid, p.ref, p.incarnation, p.version,"
+        " p.operation, p.author, p.run_id, p.job_namespace, p.job, p.committed_at FROM rask.provenance p"
+        f" WHERE p.table_uuid = t.table_uuid{after_a_key} ORDER BY {_NEWEST_FIRST} LIMIT :limit) p"
+        f" ORDER BY {_NEWEST_FIRST} LIMIT :limit"
+    )
+
+
+_FIRST_COMMITS: Final = text(_commits_of_a_project(""))
+_NEXT_COMMITS: Final = text(_commits_of_a_project(_AFTER_A_KEY))
+
+
+async def project_commits(
+    session: AsyncSession,
+    project: str,
+    *,
+    after: CommitKey | None,
+    limit: int,
+    among: Collection[UUID] | None = None,
+    outside: Collection[UUID] | None = None,
+) -> list[ProjectCommit]:
+    """Up to `limit` recorded commits after `after`, newest first, of the project's tables that still stand or are in the trash.
+
+    Args:
+        session: The session to read in.
+        project: The project's id.
+        after: The key to resume after.
+        limit: The most commits to answer.
+        among: The only tables to read; `None` reads every table.
+        outside: The tables to leave out; `None` leaves out none.
+    """
+    params = {
+        "project": project,
+        "limit": limit,
+        "among": None if among is None else sorted(among),
+        "outside": None if outside is None else sorted(outside),
+        **({} if after is None else after.model_dump()),
+    }
+    rows = await _execute(session, _FIRST_COMMITS if after is None else _NEXT_COMMITS, params)
+    return [
+        ProjectCommit(
+            key=CommitKey(recorded_at=row.recorded_at, table_uuid=row.table_uuid, ref=row.ref, incarnation=row.incarnation, version=row.version),
+            table=SeenTable(uuid=row.table_uuid, name=row.name, location=row.location),
+            operation=row.operation,
+            committed_at=row.committed_at,
+            who=CommitWho(author=row.author, run_id=row.run_id, job_namespace=row.job_namespace, job=row.job),
+        )
+        for row in rows
+    ]
 
 
 async def recorded_since(session: AsyncSession, table: UUID, *, since: datetime) -> frozenset[tuple[str, int]]:

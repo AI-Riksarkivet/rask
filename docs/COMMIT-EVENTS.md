@@ -503,7 +503,7 @@ percent-encoded, which `fga_ids.subject_of` decodes, or a userset):
 
 | `action` | `extra.subject` |
 | --- | --- |
-| `grant_added`, `grant_revoked` | the principal or userset the grant names; `extra.relation` is the rung and `object_id` the object; `extra.condition` and `extra.condition_context` name the time box of one held in a box |
+| `grant_added`, `grant_revoked` | the principal or userset the grant names; `extra.relation` is the rung and `object_id` the object, with the name of a table or namespace in `object_name` where it could be read; `extra.project` is the role's project where a role's door changed who is in the role or owns it; `extra.condition` and `extra.condition_context` name the time box of one held in a box |
 | `erasure_release_scheduled` | one event per person the release costs (the erasure's requester and each table owner), with the deadline in `extra.due_at` |
 | `principal_deleted` | the principal the estate admin offboarded: nobody is left to tell, so a notifier erases what it keeps for them |
 

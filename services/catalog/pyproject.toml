@@ -86,7 +86,7 @@ layers = [
     "creation",
     "commits | destroy | reads | refs",
     "hidden_branches",
-    "versions",
+    "versions | sizes",
 ]
 exhaustive = true
 

@@ -39,8 +39,7 @@ def added(
     table_location: str,
     branch: str | None,
     so: StorageOptions,
-    transaction_uuid: str,
-    read_version: int,
+    transaction: Transaction,
 ) -> CommittedFiles:
     """The files `after` holds and `before` does not.
 
@@ -50,8 +49,7 @@ def added(
         table_location: The table's root.
         branch: The branch committed to, or `None` for main.
         so: The storage options to read with.
-        transaction_uuid: The uuid of the commit's transaction, which the record is kept under.
-        read_version: The version the transaction was planned on.
+        transaction: The commit's transaction, whose uuid the record is kept under.
 
     Raises:
         OSError: The store refused a read or could not be reached.
@@ -59,15 +57,21 @@ def added(
     root = store_place(table_location)
     ref = _ref_prefix(branch)
     data = list(_data_files(before, after))
-    listed = [f"{ref}data/{name.removesuffix('.lance')}" for name in data] if client_fragments.blob_columns(after) else []
+    listed = [f"{ref}data/{name.removesuffix('.lance')}" for name in data]
+    if isinstance(transaction.operation, lance.LanceOperation.Restore):
+        # The files brought back may be written under another schema than the version's own.
+        held = _directories_in(root, so, f"{ref}data") if listed else set()
+        listed = [directory for directory in listed if directory in held]
+    elif not client_fragments.blob_columns(after):
+        listed = []
     listed += [f"{ref}_indices/{uuid}" for uuid in _indices(before, after)]
     paths = [
         *(f"{ref}data/{name}" for name in data),
         *(f"{ref}{path}" for path in _deletion_files(before, after)),
         *_listed(root, so, listed),
-        transaction_file(branch, read_version, transaction_uuid),
+        transaction_file(branch, transaction.read_version, transaction.uuid),
     ]
-    return as_stored(root, so, transaction_uuid, paths=paths)
+    return as_stored(root, so, transaction.uuid, paths=paths)
 
 
 def transaction_file(branch: str | None, read_version: int, transaction_uuid: str) -> str:
@@ -125,9 +129,7 @@ def record_landed(
         return None
     try:
         before = None if branch is None and after.version == 1 else after.checkout_version(after.version - 1 if branch is None else (branch, after.version - 1))
-        record(
-            added(before, after, table_location=table_location, branch=branch, so=so, transaction_uuid=transaction.uuid, read_version=transaction.read_version)
-        )
+        record(added(before, after, table_location=table_location, branch=branch, so=so, transaction=transaction))
     except BaseException as exc:
         if not is_fault(exc):
             raise
@@ -171,6 +173,13 @@ def _indices(before: lance.LanceDataset | None, after: lance.LanceDataset) -> It
         for segment in index.segments:
             if str(segment.uuid) not in held and segment.base_id is None:
                 yield str(segment.uuid)
+
+
+def _directories_in(root: str, so: StorageOptions, directory: str) -> set[str]:
+    """The directories right under `directory`, relative to `root`."""
+    fs, base = fs_and_base(root, so)
+    found = fs.get_file_info(pafs.FileSelector(f"{base}/{directory}", allow_not_found=True))
+    return {str(info.path).removeprefix(f"{base}/") for info in found if info.type == pafs.FileType.Directory}
 
 
 def _listed(root: str, so: StorageOptions, directories: list[str]) -> Iterator[str]:

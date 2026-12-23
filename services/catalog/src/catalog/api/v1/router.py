@@ -66,6 +66,7 @@ for _router in (
     versions.spec_router,
     versions.management_router,
     table_lineage.management_router,
+    table_lineage.projects_router,
     table_search.management_router,
     transactions.spec_router,
     views.spec_router,

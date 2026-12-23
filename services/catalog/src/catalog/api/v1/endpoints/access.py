@@ -1291,6 +1291,9 @@ _VISIBLE_BY: Final[frozendict[str, str]] = frozendict(
 async def _asked_object(resolver: Resolver, item: SelfViewItem) -> str | None:
     """The object `item` names, or `None` where no object of the kind has the name or it records no uuid.
 
+    With a uuid that is the object dropped under the name, or standing there, which has that uuid. The uuid is the
+    caller's own text, so OpenFGA is asked only about one the catalog holds under the name.
+
     A namespace name of one segment is a warehouse, and answers `None` here.
 
     Raises:
@@ -1300,8 +1303,13 @@ async def _asked_object(resolver: Resolver, item: SelfViewItem) -> str | None:
     match item.kind:
         case "table" | "namespace" as kind:
             require_names(segments)
-            obj = await listed_object(resolver, kind, item.id, segments=segments) if segments else None
-            return obj if obj is not None and obj.startswith(f"{kind}:") else None
+            if not segments:
+                return None
+            wanted = None if item.uuid is None else fga_ids.object_of(kind, item.uuid)
+            if wanted is not None and any(record.uuid == item.uuid for record in await resolver.trashed(kind, segments)):
+                return wanted
+            obj = await listed_object(resolver, kind, item.id, segments=segments)
+            return obj if obj is not None and obj.startswith(f"{kind}:") and wanted in (None, obj) else None
         case _:
             return f"{item.kind}:{fga_ids.canonical_object_id(segments)}"
 
@@ -1310,14 +1318,16 @@ async def _asked_object(resolver: Resolver, item: SelfViewItem) -> str | None:
 async def list_my_permissions(*, context: AuthzContextDep, resolver: ResolverDep, body: MyPermissionsBatchRequest) -> MyPermissionsBatchResponse:
     """Tell the caller which `can_*` actions it holds on each of many objects.
 
-    An item names a table or namespace by its name, or a warehouse, project or classification label by its id, and the
-    actions to answer: all of them when it names none. Each action is false on an object you may not see
-    (`can_get_metadata`, or `member` of a project) and on a name no object has, so the answer does not tell the two apart.
+    An item names a table or namespace by its name, with its `uuid` to ask about a dropped one, or a warehouse, project or
+    classification label by its id, and the actions to answer: all of them when it names none. Each action is false on an
+    object you may not see (`can_get_metadata`, or `member` of a project) and on a name or uuid no object has, so the answer
+    does not tell the two apart. An action answered true can still be refused for the state of the object: a deactivated
+    warehouse refuses everything beneath it but a revoke of access.
 
     One request asks about at most 1000 pairs of action and object, where the check that you may see an object counts as
     one pair unless you ask for it yourself, and about at most 100 tables and namespaces. Refused with 400 (code 13) past
-    either limit, and for an unknown action or a malformed name; 401 when not signed in, 406 where authorization is off,
-    and 503 when a store does not answer.
+    either limit, and for an unknown action, a malformed name or a `uuid` on another kind; 401 when not signed in, 406 where
+    authorization is off, and 503 when a store does not answer.
     """
     client = decisions.require_fga(context.settings, context.client, feature="permission self-view")
     if context.token is None:
@@ -1327,6 +1337,8 @@ async def list_my_permissions(*, context: AuthzContextDep, resolver: ResolverDep
         defined = _can_relations(item.kind)
         if item.relations is not None and (unknown := sorted(set(item.relations) - set(defined))):
             raise InvalidInputError(f"{', '.join(map(repr, unknown))} is not a can_* relation on {item.kind}")
+        if item.uuid is not None and item.kind not in UUID_KEYED:
+            raise InvalidInputError(f"a uuid names a table or a namespace, and {item.id!r} is asked as a {item.kind}")
         asked.append(tuple(item.relations) if item.relations is not None else defined)
     # Each object's visibility is asked too, so it counts: the limit is what OpenFGA is asked in one wave of batches.
     pairs = sum(len({*relations, _VISIBLE_BY[item.kind]}) for item, relations in zip(body.items, asked, strict=True))
@@ -1345,7 +1357,10 @@ async def list_my_permissions(*, context: AuthzContextDep, resolver: ResolverDep
     ]
     verdicts = await _permissions_of(client, subject, questions)
     return MyPermissionsBatchResponse(
-        results=[ObjectPermissions(kind=item.kind, id=item.id, permissions=permissions) for item, permissions in zip(body.items, verdicts, strict=True)]
+        results=[
+            ObjectPermissions(kind=item.kind, id=item.id, uuid=item.uuid, permissions=permissions)
+            for item, permissions in zip(body.items, verdicts, strict=True)
+        ]
     )
 
 

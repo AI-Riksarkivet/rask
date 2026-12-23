@@ -439,7 +439,7 @@ async def assign_role(
         await grant_authority.refuse_self_elevation(wired, user=context.token.subject, grantee=user, relation=roles.ASSIGNEE, obj=obj)
     actor = caller_subject(context.token)
     tup = fga_writes.ClientTuple(user=user, relation=roles.ASSIGNEE, object=obj)
-    told = announcing.grant_announcement(tup, action="grant_added", actor=actor_of(context.token))
+    told = announcing.grant_announcement(tup, action="grant_added", actor=actor_of(context.token), extra={"project": project_id})
     permit = _admin_grant(context=context, role=role, grantee=user)
     async with announcer.announcing(door="role_assign", target=obj, announcements=[told]) as filing:
         if await project_admins.confer(wired, tup, actor=actor, origin="grant_api", permit=permit):
@@ -473,7 +473,7 @@ async def unassign_role(
     obj = roles.role_object(role.id)
     actor = caller_subject(context.token)
     tup = fga_writes.ClientTuple(user=user, relation=roles.ASSIGNEE, object=obj)
-    told = announcing.grant_announcement(tup, action="grant_revoked", actor=actor_of(context.token))
+    told = announcing.grant_announcement(tup, action="grant_revoked", actor=actor_of(context.token), extra={"project": project_id})
     permit = _admin_grant(context=context, role=role, grantee=user)
     async with announcer.announcing(door="role_unassign", target=obj, announcements=[told]) as filing:
         if await project_admins.withdraw(wired, [tup], actor=actor, origin="grant_api", permit=permit):
@@ -516,7 +516,7 @@ async def add_role_owner(
         await grant_authority.refuse_self_elevation(wired, user=context.token.subject, grantee=user, relation=roles.OWNER, obj=obj)
     actor = caller_subject(context.token)
     tup = fga_writes.ClientTuple(user=user, relation=roles.OWNER, object=obj)
-    told = announcing.grant_announcement(tup, action="grant_added", actor=actor_of(context.token))
+    told = announcing.grant_announcement(tup, action="grant_added", actor=actor_of(context.token), extra={"project": project_id})
     async with announcer.announcing(door="role_owner_add", target=obj, announcements=[told]) as filing:
         if not await fga_writes.is_stored(wired, tup):
             await fga_writes.write_tuples(wired, [tup], actor=actor, origin="grant_api")  # noqa: TID251
@@ -547,7 +547,7 @@ async def remove_role_owner(
     )
     user, obj, actor = fga_ids.grantee_object(body.user), roles.role_object(role.id), caller_subject(context.token)
     tup = fga_writes.ClientTuple(user=user, relation=roles.OWNER, object=obj)
-    told = announcing.grant_announcement(tup, action="grant_revoked", actor=actor_of(context.token))
+    told = announcing.grant_announcement(tup, action="grant_revoked", actor=actor_of(context.token), extra={"project": project_id})
     async with announcer.announcing(door="role_owner_remove", target=obj, announcements=[told]) as filing:
         if await fga_writes.delete_tuples(wired, [tup], actor=actor, origin="grant_api"):  # noqa: TID251
             audit(AuditAction.ROLE_OWNER_REMOVE, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, grantee=user)

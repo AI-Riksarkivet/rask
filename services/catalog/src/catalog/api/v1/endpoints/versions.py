@@ -47,7 +47,7 @@ from catalog.core import run_context, version_retention
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
 from catalog.services import commit_rows, maintenance, managed_versions, provenance
 from catalog.services.table_claims import DoorTable
-from catalog.services.tables import versions
+from catalog.services.tables import sizes, versions
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, audit
 from lakehouse.governed.door_caller import caller_subject
@@ -78,6 +78,11 @@ class HistoryRow(BaseModel):
     timestamp: str
     #: Lance's name for the operation, such as `Append` or `Delete`; absent when the transaction could not be read.
     operation: str | None = None
+    #: How many rows the version holds; absent when Lance recorded no count.
+    rows: int | None = None
+    #: How many more rows it holds than the version before it, negative for fewer. A version that replaces rows changes the
+    #: count by 0. Absent when the version before it is gone or has no count.
+    rows_changed: int | None = None
     #: A delete's or an update's predicate, shown only to a caller who may read the table's rows.
     predicate: str | None = None
     #: Whether the version set the table's columns.
@@ -148,6 +153,23 @@ async def get_table_history(
             for row in rows:
                 row.pop("predicate", None)
     return TableHistory.model_validate({"table": id, "versions": rows, "page_token": None if page.before is None else str(page.before)})
+
+
+@management_router.get("/{id}/size")
+async def get_table_size(*, id: str, table: DoorTableDep, so: StorageOptionsDep, database: DatabaseDep) -> sizes.TableSize:  # noqa: ARG001
+    """How many bytes the latest version of the table's main branch takes in the object store.
+
+    Requires `can_get_metadata`. `bytes` is its data files and their blob files, and `blob_bytes` the blob files alone: a
+    small blob lies inside its data file and counts in `bytes` only. An external blob is a pointer, and the object it
+    points at is not counted. Older versions, other branches and indexes are not counted either.
+
+    `complete` is false when the catalog has no record of one of the data files, as for a table registered with files it
+    already had. That file counts at the size the table gives for it and its blob files are left out, so `bytes` may be too
+    low.
+    """
+    latest = await run_in_threadpool(sizes.latest_files, table, so)
+    async with database.reading() as session:
+        return await sizes.size_of(session, UUID(table.resolved.require_uuid()), latest)
 
 
 def _batches_are_not_judged(operation: str) -> UnsupportedOperationError:
@@ -350,7 +372,7 @@ async def _record_the_staged_author(commit: _StagedCommit) -> bool:
             created = await run_in_threadpool(
                 partial(
                     commit.table.record_author,
-                    commit.staged.transaction_uuid,
+                    commit.staged.transaction.uuid,
                     version=commit.staged.version,
                     ref=commit.ref.key,
                     author=author,
@@ -359,7 +381,7 @@ async def _record_the_staged_author(commit: _StagedCommit) -> bool:
             )
         except commit_rows.AuthorRecordedError as exc:
             raise InvalidInputError(
-                f"commit refused: its transaction {commit.staged.transaction_uuid} is another commit's at version {commit.staged.version}"
+                f"commit refused: its transaction {commit.staged.transaction.uuid} is another commit's at version {commit.staged.version}"
             ) from exc
     return created
 
@@ -386,7 +408,7 @@ async def _finalize_the_judged_version(
     try:
         # Before the commit, so that every file is on record from the moment the version is live.
         await run_in_threadpool(commit.table.record_committed_files, judged.verdict.files)
-        writer = managed_versions.writer_turn(commit.caller, commit.staged.transaction_uuid, commit.staged.operation)
+        writer = managed_versions.writer_turn(commit.caller, commit.staged.transaction.uuid, commit.staged.operation)
         # Waiting in the event loop holds no request thread. A turn kept for another client-side writer is not waited out:
         # Lance's own backoff spreads those two apart.
         kept = await commit.table.wait_for_doors_turn_in_loop(commit.ref.branch, mine=writer.token if writer is not None else None)

@@ -3043,6 +3043,101 @@
         "title": "CommitEvents",
         "type": "object"
       },
+      "CommitOfProject": {
+        "description": "One commit of a project's table: the version it wrote, what it did, who made it and under which run.\n\n`table` is the table's name now, or the last one recorded when `standing` is false because the table was dropped.\n`branch` is null for main.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "committed_at": {
+            "format": "date-time",
+            "title": "Committed At",
+            "type": "string"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "job_namespace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Namespace"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "standing": {
+            "title": "Standing",
+            "type": "boolean"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          },
+          "uuid": {
+            "title": "Uuid",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table",
+          "uuid",
+          "standing",
+          "version",
+          "operation",
+          "committed_at"
+        ],
+        "title": "CommitOfProject",
+        "type": "object"
+      },
       "CommitTableOperation": {
         "description": "A single operation within a batch commit. Provide exactly one of the operation fields to specify the operation kind. ",
         "properties": {
@@ -8241,6 +8336,28 @@
             ],
             "title": "Predicate"
           },
+          "rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows"
+          },
+          "rows_changed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows Changed"
+          },
           "run_id": {
             "anyOf": [
               {
@@ -10473,7 +10590,7 @@
         "type": "object"
       },
       "ObjectPermissions": {
-        "description": "Whether the caller may perform each action asked about one object, which is named as the request named it.\n\nEvery action is `false` on an object the caller may not see, and equally on one that does not exist.",
+        "description": "Whether the caller may perform each action asked about one object, which is named as the request named it.\n\nEvery action is `false` on an object the caller may not see, and equally on one that does not exist. `uuid` is null\nwhen the request gave none.",
         "properties": {
           "id": {
             "title": "Id",
@@ -10488,6 +10605,17 @@
             },
             "title": "Permissions",
             "type": "object"
+          },
+          "uuid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uuid"
           }
         },
         "required": [
@@ -11328,6 +11456,44 @@
           "code",
           "error"
         ],
+        "type": "object"
+      },
+      "ProjectCommits": {
+        "description": "A page of a project's commits, newest first.\n\n`complete` is false when a commit among these was left out because the caller may not see its table. A table that was\nderegistered, purged or removed with its warehouse is not listed and does not make a page incomplete.",
+        "properties": {
+          "commits": {
+            "items": {
+              "$ref": "#/components/schemas/CommitOfProject"
+            },
+            "title": "Commits",
+            "type": "array"
+          },
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "page_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Token"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "commits",
+          "complete"
+        ],
+        "title": "ProjectCommits",
         "type": "object"
       },
       "ProjectListing": {
@@ -13078,7 +13244,7 @@
       },
       "SelfViewItem": {
         "additionalProperties": false,
-        "description": "One object the caller asks about, and the actions it asks about.\n\n`id` is the name of a table or namespace, and the id of a warehouse, project or classification label. Without\n`relations`, every action that exists on the kind is asked.",
+        "description": "One object the caller asks about, and the actions it asks about.\n\n`id` is the name of a table or namespace, and the id of a warehouse, project or classification label. `uuid` picks one\ntable or namespace among those that hold or held the name, and is how a dropped one is asked about. Without\n`relations`, every action that exists on the kind is asked.",
         "properties": {
           "id": {
             "title": "Id",
@@ -13101,6 +13267,17 @@
               }
             ],
             "title": "Relations"
+          },
+          "uuid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uuid"
           }
         },
         "required": [
@@ -13531,6 +13708,35 @@
           "tables"
         ],
         "title": "TableSearchListing",
+        "type": "object"
+      },
+      "TableSize": {
+        "description": "What the latest version takes. `complete` is false when a file's recorded size is missing, so `bytes` may be too low.",
+        "properties": {
+          "blob_bytes": {
+            "title": "Blob Bytes",
+            "type": "integer"
+          },
+          "bytes": {
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "bytes",
+          "blob_bytes",
+          "complete"
+        ],
+        "title": "TableSize",
         "type": "object"
       },
       "TableTasks": {
@@ -15205,7 +15411,7 @@
     },
     "/management/v1/access/my-permissions": {
       "post": {
-        "description": "Tell the caller which `can_*` actions it holds on each of many objects.\n\nAn item names a table or namespace by its name, or a warehouse, project or classification label by its id, and the\nactions to answer: all of them when it names none. Each action is false on an object you may not see\n(`can_get_metadata`, or `member` of a project) and on a name no object has, so the answer does not tell the two apart.\n\nOne request asks about at most 1000 pairs of action and object, where the check that you may see an object counts as\none pair unless you ask for it yourself, and about at most 100 tables and namespaces. Refused with 400 (code 13) past\neither limit, and for an unknown action or a malformed name; 401 when not signed in, 406 where authorization is off,\nand 503 when a store does not answer.",
+        "description": "Tell the caller which `can_*` actions it holds on each of many objects.\n\nAn item names a table or namespace by its name, with its `uuid` to ask about a dropped one, or a warehouse, project or\nclassification label by its id, and the actions to answer: all of them when it names none. Each action is false on an\nobject you may not see (`can_get_metadata`, or `member` of a project) and on a name or uuid no object has, so the answer\ndoes not tell the two apart. An action answered true can still be refused for the state of the object: a deactivated\nwarehouse refuses everything beneath it but a revoke of access.\n\nOne request asks about at most 1000 pairs of action and object, where the check that you may see an object counts as\none pair unless you ask for it yourself, and about at most 100 tables and namespaces. Refused with 400 (code 13) past\neither limit, and for an unknown action, a malformed name or a `uuid` on another kind; 401 when not signed in, 406 where\nauthorization is off, and 503 when a store does not answer.",
         "operationId": "ListMyPermissions",
         "parameters": [
           {
@@ -22336,6 +22542,135 @@
         ]
       }
     },
+    "/management/v1/projects/{project_id}/commits": {
+      "get": {
+        "description": "List the commits the catalog recorded on a project's tables, newest first, a page at a time.\n\nAnswered to the callers who may read the project; anyone else gets 404, as for a project that does not exist. A\ncommit is listed to a caller with `can_get_metadata` on its table, those of a dropped table included for as long as the\ntable's grants last. `complete` is false when one on this page was left out. A table that was deregistered, purged or\nremoved with its warehouse is not listed and does not make a page incomplete.\n\nA page may be short, or empty, while more commits follow: read on while the answer has a `page_token`.",
+        "operationId": "ListProjectCommits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Token"
+            }
+          },
+          {
+            "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+              "title": "Delimiter"
+            }
+          },
+          {
+            "description": "The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400.",
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectCommits"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Project Commits",
+        "tags": [
+          "lineage"
+        ]
+      }
+    },
     "/management/v1/projects/{project_id}/members": {
       "delete": {
         "description": "Revoke `admin` or `member` on the project from a user or a role, and answer the members left.\n\nRequires the same permission as granting it. Refused with 409 when it would leave the project without an\nadministrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes\nnothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With\nauthorization switched off, or not answering, the answer is 503.",
@@ -27211,6 +27546,100 @@
         "summary": "Get Version Provenance",
         "tags": [
           "lineage"
+        ]
+      }
+    },
+    "/management/v1/table/{id}/size": {
+      "get": {
+        "description": "How many bytes the latest version of the table's main branch takes in the object store.\n\nRequires `can_get_metadata`. `bytes` is its data files and their blob files, and `blob_bytes` the blob files alone: a\nsmall blob lies inside its data file and counts in `bytes` only. An external blob is a pointer, and the object it\npoints at is not counted. Older versions, other branches and indexes are not counted either.\n\n`complete` is false when the catalog has no record of one of the data files, as for a table registered with files it\nalready had. That file counts at the size the table gives for it and its blob files are left out, so `bytes` may be too\nlow.",
+        "operationId": "GetTableSize",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableSize"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Table Size",
+        "tags": [
+          "version-management"
         ]
       }
     },

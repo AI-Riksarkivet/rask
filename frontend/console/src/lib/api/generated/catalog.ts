@@ -161,14 +161,16 @@ export interface paths {
          * List My Permissions
          * @description Tell the caller which `can_*` actions it holds on each of many objects.
          *
-         *     An item names a table or namespace by its name, or a warehouse, project or classification label by its id, and the
-         *     actions to answer: all of them when it names none. Each action is false on an object you may not see
-         *     (`can_get_metadata`, or `member` of a project) and on a name no object has, so the answer does not tell the two apart.
+         *     An item names a table or namespace by its name, with its `uuid` to ask about a dropped one, or a warehouse, project or
+         *     classification label by its id, and the actions to answer: all of them when it names none. Each action is false on an
+         *     object you may not see (`can_get_metadata`, or `member` of a project) and on a name or uuid no object has, so the answer
+         *     does not tell the two apart. An action answered true can still be refused for the state of the object: a deactivated
+         *     warehouse refuses everything beneath it but a revoke of access.
          *
          *     One request asks about at most 1000 pairs of action and object, where the check that you may see an object counts as
          *     one pair unless you ask for it yourself, and about at most 100 tables and namespaces. Refused with 400 (code 13) past
-         *     either limit, and for an unknown action or a malformed name; 401 when not signed in, 406 where authorization is off,
-         *     and 503 when a store does not answer.
+         *     either limit, and for an unknown action, a malformed name or a `uuid` on another kind; 401 when not signed in, 406 where
+         *     authorization is off, and 503 when a store does not answer.
          */
         post: operations["ListMyPermissions"];
         delete?: never;
@@ -1790,6 +1792,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/projects/{project_id}/commits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Project Commits
+         * @description List the commits the catalog recorded on a project's tables, newest first, a page at a time.
+         *
+         *     Answered to the callers who may read the project; anyone else gets 404, as for a project that does not exist. A
+         *     commit is listed to a caller with `can_get_metadata` on its table, those of a dropped table included for as long as the
+         *     table's grants last. `complete` is false when one on this page was left out. A table that was deregistered, purged or
+         *     removed with its warehouse is not listed and does not make a page incomplete.
+         *
+         *     A page may be short, or empty, while more commits follow: read on while the answer has a `page_token`.
+         */
+        get: operations["ListProjectCommits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/projects/{project_id}/members": {
         parameters: {
             query?: never;
@@ -2822,6 +2851,34 @@ export interface paths {
          *     table's branches cannot be read.
          */
         get: operations["GetVersionProvenance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/table/{id}/size": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Table Size
+         * @description How many bytes the latest version of the table's main branch takes in the object store.
+         *
+         *     Requires `can_get_metadata`. `bytes` is its data files and their blob files, and `blob_bytes` the blob files alone: a
+         *     small blob lies inside its data file and counts in `bytes` only. An external blob is a pointer, and the object it
+         *     points at is not counted. Older versions, other branches and indexes are not counted either.
+         *
+         *     `complete` is false when the catalog has no record of one of the data files, as for a table registered with files it
+         *     already had. That file counts at the size the table gives for it and its blob files are left out, so `bytes` may be too
+         *     low.
+         */
+        get: operations["GetTableSize"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6344,6 +6401,40 @@ export interface components {
             reset: boolean;
         };
         /**
+         * CommitOfProject
+         * @description One commit of a project's table: the version it wrote, what it did, who made it and under which run.
+         *
+         *     `table` is the table's name now, or the last one recorded when `standing` is false because the table was dropped.
+         *     `branch` is null for main.
+         */
+        CommitOfProject: {
+            /** Author */
+            author?: string | null;
+            /** Branch */
+            branch?: string | null;
+            /**
+             * Committed At
+             * Format: date-time
+             */
+            committed_at: string;
+            /** Job */
+            job?: string | null;
+            /** Job Namespace */
+            job_namespace?: string | null;
+            /** Operation */
+            operation: string;
+            /** Run Id */
+            run_id?: string | null;
+            /** Standing */
+            standing: boolean;
+            /** Table */
+            table: string;
+            /** Uuid */
+            uuid: string;
+            /** Version */
+            version: number;
+        };
+        /**
          * CommitTableOperation
          * @description A single operation within a batch commit. Provide exactly one of the operation fields to specify the operation kind.
          */
@@ -8541,6 +8632,10 @@ export interface components {
             operation?: string | null;
             /** Predicate */
             predicate?: string | null;
+            /** Rows */
+            rows?: number | null;
+            /** Rows Changed */
+            rows_changed?: number | null;
             /** Run Id */
             run_id?: string | null;
             /** Schema Set */
@@ -9482,7 +9577,8 @@ export interface components {
          * ObjectPermissions
          * @description Whether the caller may perform each action asked about one object, which is named as the request named it.
          *
-         *     Every action is `false` on an object the caller may not see, and equally on one that does not exist.
+         *     Every action is `false` on an object the caller may not see, and equally on one that does not exist. `uuid` is null
+         *     when the request gave none.
          */
         ObjectPermissions: {
             /** Id */
@@ -9492,6 +9588,8 @@ export interface components {
             permissions: {
                 [key: string]: boolean;
             };
+            /** Uuid */
+            uuid?: string | null;
         };
         /** @enum {string} */
         ObligationState: "open" | "released";
@@ -9863,6 +9961,23 @@ export interface components {
             status: number;
             title: string;
             type: string;
+        };
+        /**
+         * ProjectCommits
+         * @description A page of a project's commits, newest first.
+         *
+         *     `complete` is false when a commit among these was left out because the caller may not see its table. A table that was
+         *     deregistered, purged or removed with its warehouse is not listed and does not make a page incomplete.
+         */
+        ProjectCommits: {
+            /** Commits */
+            commits: components["schemas"]["CommitOfProject"][];
+            /** Complete */
+            complete: boolean;
+            /** Page Token */
+            page_token?: string | null;
+            /** Project */
+            project: string;
         };
         /**
          * ProjectListing
@@ -10603,7 +10718,8 @@ export interface components {
          * SelfViewItem
          * @description One object the caller asks about, and the actions it asks about.
          *
-         *     `id` is the name of a table or namespace, and the id of a warehouse, project or classification label. Without
+         *     `id` is the name of a table or namespace, and the id of a warehouse, project or classification label. `uuid` picks one
+         *     table or namespace among those that hold or held the name, and is how a dropped one is asked about. Without
          *     `relations`, every action that exists on the kind is asked.
          */
         SelfViewItem: {
@@ -10612,6 +10728,8 @@ export interface components {
             kind: components["schemas"]["SelfViewKind"];
             /** Relations */
             relations?: string[] | null;
+            /** Uuid */
+            uuid?: string | null;
         };
         /** @enum {string} */
         SelfViewKind: "table" | "namespace" | "warehouse" | "project" | "classification";
@@ -10797,6 +10915,20 @@ export interface components {
             page_token?: string | null;
             /** Tables */
             tables: components["schemas"]["FoundTableAnswer"][];
+        };
+        /**
+         * TableSize
+         * @description What the latest version takes. `complete` is false when a file's recorded size is missing, so `bytes` may be too low.
+         */
+        TableSize: {
+            /** Blob Bytes */
+            blob_bytes: number;
+            /** Bytes */
+            bytes: number;
+            /** Complete */
+            complete: boolean;
+            /** Version */
+            version: number;
         };
         /**
          * TableTasks
@@ -15479,6 +15611,63 @@ export interface operations {
             };
         };
     };
+    ListProjectCommits: {
+        parameters: {
+            query?: {
+                page_token?: string | null;
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
+                delimiter?: string | null;
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectCommits"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     ListMembers: {
         parameters: {
             query?: {
@@ -18040,6 +18229,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VersionProvenance"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetTableSize: {
+        parameters: {
+            query?: {
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TableSize"];
                 };
             };
             /** @description Validation Error */

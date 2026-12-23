@@ -60,6 +60,7 @@ _DOORS = [
     pytest.param("POST", f"{_TABLE}/index/list", {"json": {}}, id="list-indices"),
     pytest.param("POST", f"{_TABLE}/index/v_idx/stats", {"json": {}}, id="index-stats"),
     pytest.param("GET", f"{_MANAGED}/history", {}, id="history"),
+    pytest.param("GET", f"{_MANAGED}/size", {}, id="size"),
     pytest.param("GET", f"{_MANAGED}/blobs?column=v&row=0", {}, id="blobs"),
     pytest.param("POST", f"{_MANAGED}/changes", {"json": {"begin_version": 0, "end_version": 1}}, id="changes"),
     pytest.param("POST", f"{_MANAGED}/credentials", {"json": {}}, id="credentials"),

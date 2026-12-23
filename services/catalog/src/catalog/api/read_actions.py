@@ -13,7 +13,7 @@ DATA_READ_ACTIONS: Final = frozenset({"query", "count_rows", "credentials", "blo
 
 #: The actions that read metadata and never rows. `version` is a tag's version (`tags/version`). The lineage actions
 #: `upstream`, `downstream` and `provenance` judge every other table they name in their handlers.
-META_READ_ACTIONS: Final = frozenset({"describe", "exists", "list", "stats", "version", "tasks", "history", "upstream", "downstream", "provenance"})
+META_READ_ACTIONS: Final = frozenset({"describe", "exists", "list", "stats", "size", "version", "tasks", "history", "upstream", "downstream", "provenance"})
 
 #: The management API's reads, each with a rung of its own. The principal search and names are POSTs so that what is
 #: searched for stays out of the query string.

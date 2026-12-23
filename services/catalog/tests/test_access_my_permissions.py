@@ -20,6 +20,10 @@ from tests.catalog_settings import catalog_settings, governed_settings
 from tests.unit.named_resolver import NamedResolver
 
 
+#: A uuid no table or namespace has.
+NO_OBJECT = "00000000-0000-4000-8000-000000000001"
+
+
 def _run(*, fga_enabled: bool = True, token_present: bool = True) -> access.MyPermissionsResponse:
     """Drive `_my_permissions` on a namespace up to its refusal: neither case reaches OpenFGA."""
     client = cast("OpenFgaClient", object())
@@ -140,6 +144,7 @@ def _projects(count: int, *relations: str) -> list[dict[str, Any]]:
             400,
             id="a-hundred-and-one-names-to-resolve-are-refused",
         ),
+        pytest.param([{"kind": "project", "id": "p1", "uuid": NO_OBJECT}], 400, id="a-uuid-on-an-object-that-is-never-dropped-is-refused"),
     ],
 )
 def test_the_callers_permissions_on_many_objects_are_answered_in_one_round_trip(
@@ -153,7 +158,11 @@ def test_the_callers_permissions_on_many_objects_are_answered_in_one_round_trip(
     `can_maintain` false for the same reason, although the model grants it.
 
     At most a thousand (relation, object) pairs are asked, each object's visibility among them, and at most a hundred names,
-    each of which is resolved through the store; one more is refused before anything is asked."""
+    each of which is resolved through the store; one more is refused before anything is asked.
+
+    A uuid picks one of the objects that held a name, dropped or standing. Alice owns both here, bob may only see them, and
+    mallory sees neither: she is answered about them as about a uuid nothing has, and so is everyone where the uuid is
+    another name's."""
     catalog = governed_catalog
     for namespace in ("db", "hidden"):
         assert catalog.create_in_the_estate("alice", namespace).status_code == 200
@@ -182,12 +191,34 @@ def test_the_callers_permissions_on_many_objects_are_answered_in_one_round_trip(
         assert (len(results), any(any(result["permissions"].values()) for result in results)) == (500, False)
         return
     assert results == [
-        {"kind": "table", "id": "lance_catalog$db$t", "permissions": {"can_get_metadata": True, "can_read_data": True, "can_drop": False}},
-        {"kind": "namespace", "id": "lance_catalog$hidden", "permissions": {"can_get_metadata": False, "can_create_table": False}},
-        {"kind": "table", "id": "lance_catalog$hidden$h", "permissions": {"can_maintain": False}},
-        {"kind": "table", "id": "lance_catalog$db$absent", "permissions": {"can_get_metadata": False}},
-        {"kind": "project", "id": "p1", "permissions": {"can_administer": False}},
+        {"kind": "table", "id": "lance_catalog$db$t", "uuid": None, "permissions": {"can_get_metadata": True, "can_read_data": True, "can_drop": False}},
+        {"kind": "namespace", "id": "lance_catalog$hidden", "uuid": None, "permissions": {"can_get_metadata": False, "can_create_table": False}},
+        {"kind": "table", "id": "lance_catalog$hidden$h", "uuid": None, "permissions": {"can_maintain": False}},
+        {"kind": "table", "id": "lance_catalog$db$absent", "uuid": None, "permissions": {"can_get_metadata": False}},
+        {"kind": "project", "id": "p1", "uuid": None, "permissions": {"can_administer": False}},
     ]
+
+    twice = "lance_catalog$db$twice"
+    catalog.create_table("alice", twice)
+    dropped = catalog.uuid("table", twice, "alice")
+    catalog.ok(f"/v1/table/{twice}/drop", "alice", json={})
+    catalog.create_table("alice", twice)
+    standing = catalog.uuid("table", twice, "alice")
+    named = [(twice, dropped), (twice, standing), (twice, NO_OBJECT), ("lance_catalog$db$t", dropped)]
+    asked = [{"kind": "table", "id": name, "uuid": uuid, "relations": ["can_get_metadata", "can_drop"]} for name, uuid in named]
+    told = {caller: catalog.ok("/management/v1/access/my-permissions", caller, json={"items": asked})["results"] for caller in ("alice", "bob", "mallory")}
+
+    assert [(answer["id"], answer["uuid"]) for answer in told["mallory"]] == named
+    owned, only_seen, nothing = (
+        {"can_get_metadata": True, "can_drop": True},
+        {"can_get_metadata": True, "can_drop": False},
+        {"can_get_metadata": False, "can_drop": False},
+    )
+    assert {caller: [answer["permissions"] for answer in answers] for caller, answers in told.items()} == {
+        "alice": [owned, owned, nothing, nothing],
+        "bob": [only_seen, only_seen, nothing, nothing],
+        "mallory": [nothing] * 4,
+    }
 
 
 def test_no_token_is_refused_rather_than_answered_for_anonymous() -> None:

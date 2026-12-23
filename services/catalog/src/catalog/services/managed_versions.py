@@ -133,12 +133,10 @@ class StagedVersion(BaseModel):
     operation: str
     #: The properties of the staged transaction, where a writer names its run.
     properties: dict[str, str] = {}
-    #: The transaction's uuid, under which the commit's author is recorded.
-    transaction_uuid: str = ""
+    #: The staged transaction, under whose uuid the commit's author is recorded.
+    transaction: InstanceOf[lance.Transaction]
     #: The `commit_rows.manifest_digest` of the finalize copy.
     manifest_digest: str = ""
-    #: The version the transaction was planned on.
-    read_version: int = 0
     #: `None` when the manifest states none.
     max_fragment_id: int | None = None
     #: `None` when the manifest states none.
@@ -279,9 +277,8 @@ def stage(ref: CommitRef, so: StorageOptions, request: CreateTableVersionRequest
         version=request.version,
         operation=operation,
         properties=properties,
-        transaction_uuid=transaction.uuid,
+        transaction=transaction,
         manifest_digest=commit_rows.manifest_digest(manifest),
-        read_version=transaction.read_version,
         max_fragment_id=manifest_bytes.varint_field(manifest_bytes.manifest_message(manifest), manifest_bytes.MAX_FRAGMENT_ID_FIELD),
         next_row_id=manifest_bytes.varint_field(manifest_bytes.manifest_message(manifest), manifest_bytes.NEXT_ROW_ID_FIELD),
         updates_existing_indices=updates,
@@ -982,8 +979,7 @@ def judge(
         table_location=staged.table_location,
         branch=staged.branch,
         so=so,
-        transaction_uuid=staged.transaction_uuid,
-        read_version=staged.read_version,
+        transaction=staged.transaction,
     )
     _refuse_bases(version, base_judge)
     _refuse_foreign_file_versions(version)
@@ -1096,11 +1092,11 @@ def forget_unlanded_author(table: table_claims.DoorTable, staged: StagedVersion,
     try:
         if commits.committed_manifest_digest(staged.location, so, staged.version) == staged.manifest_digest:
             return
-        table.forget_author(staged.transaction_uuid, version=staged.version)
+        table.forget_author(staged.transaction.uuid, version=staged.version)
     except (OSError, LanceNamespaceError) as exc:
         log.warning(
             "commit_author_unforgotten",
-            extra={"table": table.segments, "transaction": staged.transaction_uuid, "version": staged.version, "error": str(exc)[:300]},
+            extra={"table": table.segments, "transaction": staged.transaction.uuid, "version": staged.version, "error": str(exc)[:300]},
         )
 
 

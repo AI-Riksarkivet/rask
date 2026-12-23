@@ -178,6 +178,7 @@ _TIERED: list[Any] = [
             ("tags-version", "POST", f"/v1/table/{_TIER_TABLE}/tags/version", {"json": {"tag": "t"}}),
             ("version-list", "POST", f"/v1/table/{_TIER_TABLE}/version/list", {"json": {}}),
             ("history", "GET", f"/management/v1/table/{_TIER_TABLE}/history", {}),
+            ("size", "GET", f"/management/v1/table/{_TIER_TABLE}/size", {}),
         )
     ],
 ]
