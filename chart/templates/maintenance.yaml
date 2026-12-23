@@ -86,7 +86,7 @@
 {{- $extra = append $extra (. | replace "s3://" "" | trimSuffix "/") }}
 {{- end }}
 - { name: MAINTENANCE_S3_EXTRA_BUCKETS, value: {{ $extra | uniq | join "," | quote }} }
-- { name: MAINTENANCE_S3_PLATFORM_BUCKETS, value: {{ include "lance.maintenancePlatformBuckets" . | quote }} }
+- { name: MAINTENANCE_S3_PLATFORM_BUCKETS, value: {{ join "," (compact (concat (splitList "," (include "lance.maintenancePlatformBuckets" .)) (include "lance.storeClients" . | fromJson).buckets)) | quote }} }
 - { name: MAINTENANCE_S3_REGION, value: "us-east-1" }
 - { name: LANCE_EXTERNAL_BLOB_BASES, value: {{ include "lance.externalBlobBases" . | quote }} }
 {{- include "lance.databaseEnv" (list $root "maintenance") | nindent 0 }}

@@ -52,10 +52,17 @@ def test_a_renamed_root_is_exempt_under_its_new_name_only() -> None:
 
 
 def test_an_empty_platform_set_adds_no_empty_bucket() -> None:
-    """An empty `objectStore.buckets` splits to one empty name; only the declared data base may remain."""
-    docs = _render("--set", "objectStore.buckets=null", "--set", "catalog.multibase.dataBases[0]=s3://second-store/data")
+    """An empty `objectStore.buckets` splits to one empty name; only the declared data base and the client's bucket may remain."""
+    docs = _render(
+        "--set",
+        "objectStore.buckets=null",
+        "--set",
+        "catalog.multibase.dataBases[0]=s3://second-store/data",
+        "--set",
+        "objectStore.provisioning.clients.client.buckets={client-exports}",
+    )
     found = _maintenance_env(docs, "MAINTENANCE_S3_PLATFORM_BUCKETS")
 
     assert set(found) == set(_MAINTENANCE), f"the platform-bucket env is missing from: {sorted(set(_MAINTENANCE) - set(found))}"
     for name, value in found.items():
-        assert value == "second-store", f"{name} carries an empty or stray platform bucket: {value!r}"
+        assert value == "second-store,client-exports", f"{name} misses a declared bucket, or carries an empty or stray one: {value!r}"

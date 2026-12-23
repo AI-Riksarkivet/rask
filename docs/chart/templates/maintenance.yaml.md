@@ -93,10 +93,10 @@ data, and can write and delete nothing, so a compromised pod cannot undo an eras
 The buckets that hold tables besides the main one. Tables in a bucket that maintenance does not know are never cleaned. A
 warehouse's bucket is read from the catalog's database, so it needs no entry here.
 
-## `- { name: MAINTENANCE_S3_PLATFORM_BUCKETS, value: {{ include "lance.maintenancePlatformBuckets" . | quote }} }`
+## `- { name: MAINTENANCE_S3_PLATFORM_BUCKETS, value: {{ join "," (compact (concat (splitList "," (include "lance.maintenancePlatformBuckets" .)) (include "lance.storeClients" . | fromJson).buckets)) | quote }} }`
 
-Buckets of the platform's own, which no warehouse claims. One left out is reported as drift in every audit, and the trash
-purge then never runs.
+Buckets no warehouse claims: the platform's own, and each client's (`objectStore.provisioning.clients`). One left out is
+reported as drift in every audit, and the trash purge then never runs.
 
 ## `{{- include "lance.databaseEnv" (list $root "maintenance") | nindent 0 }}`
 
