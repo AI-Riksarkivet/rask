@@ -495,13 +495,14 @@ def _commits_of_a_project(after_a_key: str) -> str:
 
     A table belongs to the project of the warehouse its name starts with, and no rename moves it to another warehouse. Its
     provenance outlives its row in `rask.governed_objects`, and once that row is gone the name says nothing: another project
-    may hold a warehouse of the same id. The tables with the newest commits are found first, so a project of many tables
-    costs one index probe a table and reads whole commits of at most `:limit` tables.
+    may hold a warehouse of the same id. A released drop holds no grant, so nobody could see its
+    commits, yet its row stays until its bytes are purged: it is left out here. The tables with the newest commits are found
+    first, so a project of many tables costs one index probe a table and reads whole commits of at most `:limit` tables.
     """
     return (
         "WITH of_project AS (SELECT t.table_uuid, t.name, t.location FROM rask.provenance_tables t"  # noqa: S608 — `after_a_key` is a constant of this module
         " JOIN rask.warehouses w ON w.id = split_part(t.name, '$', 1) COLLATE \"C\""
-        " JOIN rask.governed_objects o ON o.object_uuid = t.table_uuid WHERE w.project = :project"
+        " JOIN rask.governed_objects o ON o.object_uuid = t.table_uuid AND o.released_at IS NULL WHERE w.project = :project"
         " AND (CAST(:among AS uuid[]) IS NULL OR t.table_uuid = ANY(CAST(:among AS uuid[])))"
         " AND (CAST(:outside AS uuid[]) IS NULL OR t.table_uuid <> ALL(CAST(:outside AS uuid[])))),"
         " newest AS (SELECT t.* FROM of_project t CROSS JOIN LATERAL (SELECT p.recorded_at FROM rask.provenance p"
@@ -527,7 +528,7 @@ async def project_commits(
     among: Collection[UUID] | None = None,
     outside: Collection[UUID] | None = None,
 ) -> list[ProjectCommit]:
-    """Up to `limit` recorded commits after `after`, newest first, of the project's tables that still stand or are in the trash.
+    """Up to `limit` recorded commits after `after`, newest first, of the project's tables that stand or whose drop is not released.
 
     Args:
         session: The session to read in.

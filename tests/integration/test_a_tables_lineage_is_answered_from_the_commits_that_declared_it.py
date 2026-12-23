@@ -345,6 +345,10 @@ def test_a_projects_commits_are_its_own_newest_first_without_those_of_a_hidden_t
     assert purged.status_code == 200, purged.text
     catalog.serve_warehouse({"id": "busy-wh", "project": "quiet"})
     after_reuse = _pages_of_one(catalog, door, "bob")
+    # The release revokes every grant on `gone`, and its row stays until its bytes are purged.
+    catalog.store.write((catalog.person("alice"), "reclaimer", "estate:rask"))
+    released = catalog.ok(f"/management/v1/trash/table/{uuids[gone]}/release", "alice")
+    after_release = _pages_of_one(catalog, door, "bob")
 
     everything = [(hidden, 2, None), (shown, on_dev, "dev"), (hidden, 1, None), (shown, 1, None), (gone, 1, None)]
     assert ([(row["table"], row["version"], row["branch"]) for row in whole["commits"]], whole["complete"], whole["page_token"]) == (everything, True, None)
@@ -365,6 +369,8 @@ def test_a_projects_commits_are_its_own_newest_first_without_those_of_a_hidden_t
     assert hidden not in json.dumps(pages) and uuids[hidden] not in json.dumps(pages)
     for listed in (after_reuse, without):
         assert ([row for page in listed for row in page["commits"]], [page["complete"] for page in listed]) == (served, [True] * 3)
+    assert released["stamped"] is True
+    assert ([row for page in after_release for row in page["commits"]], [page["complete"] for page in after_release]) == (served[:2], [True] * 2)
     # Read under another project, a token would tell when the commit it stopped at was made.
     assert (elsewhere.status_code, elsewhere.json().get("code")) == (400, 13), elsewhere.text
     assert [(answer.status_code, answer.json()["code"], answer.json()["detail"]) for answer in refused] == [(404, 1, "project not found: quiet")] * 2

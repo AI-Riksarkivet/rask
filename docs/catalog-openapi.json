@@ -11459,7 +11459,7 @@
         "type": "object"
       },
       "ProjectCommits": {
-        "description": "A page of a project's commits, newest first.\n\n`complete` is false when a commit among these was left out because the caller may not see its table. A table that was\nderegistered, purged or removed with its warehouse is not listed and does not make a page incomplete.",
+        "description": "A page of a project's commits, newest first.\n\n`complete` is false when a commit among these was left out because the caller may not see its table. A table whose drop\nwas released, or that was deregistered or removed with its warehouse, is not listed and does not make a page incomplete.",
         "properties": {
           "commits": {
             "items": {
@@ -22544,7 +22544,7 @@
     },
     "/management/v1/projects/{project_id}/commits": {
       "get": {
-        "description": "List the commits the catalog recorded on a project's tables, newest first, a page at a time.\n\nAnswered to the callers who may read the project; anyone else gets 404, as for a project that does not exist. A\ncommit is listed to a caller with `can_get_metadata` on its table, those of a dropped table included for as long as the\ntable's grants last. `complete` is false when one on this page was left out. A table that was deregistered, purged or\nremoved with its warehouse is not listed and does not make a page incomplete.\n\nA page may be short, or empty, while more commits follow: read on while the answer has a `page_token`.",
+        "description": "List the commits the catalog recorded on a project's tables, newest first, a page at a time.\n\nAnswered to the callers who may read the project; anyone else gets 404, as for a project that does not exist. A\ncommit is listed to a caller with `can_get_metadata` on its table, those of a dropped table included until its drop is\nreleased, which revokes every grant on it. `complete` is false when one on this page was left out. A table whose drop was\nreleased, or that was deregistered or removed with its warehouse, is not listed and does not make a page incomplete.\n\nA page may be short, or empty, while more commits follow: read on while the answer has a `page_token`.",
         "operationId": "ListProjectCommits",
         "parameters": [
           {

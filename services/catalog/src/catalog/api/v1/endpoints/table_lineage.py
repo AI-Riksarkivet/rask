@@ -156,8 +156,8 @@ class CommitOfProject(BaseModel):
 class ProjectCommits(BaseModel):
     """A page of a project's commits, newest first.
 
-    `complete` is false when a commit among these was left out because the caller may not see its table. A table that was
-    deregistered, purged or removed with its warehouse is not listed and does not make a page incomplete.
+    `complete` is false when a commit among these was left out because the caller may not see its table. A table whose drop
+    was released, or that was deregistered or removed with its warehouse, is not listed and does not make a page incomplete.
     """
 
     project: str
@@ -378,9 +378,9 @@ async def list_project_commits(
     """List the commits the catalog recorded on a project's tables, newest first, a page at a time.
 
     Answered to the callers who may read the project; anyone else gets 404, as for a project that does not exist. A
-    commit is listed to a caller with `can_get_metadata` on its table, those of a dropped table included for as long as the
-    table's grants last. `complete` is false when one on this page was left out. A table that was deregistered, purged or
-    removed with its warehouse is not listed and does not make a page incomplete.
+    commit is listed to a caller with `can_get_metadata` on its table, those of a dropped table included until its drop is
+    released, which revokes every grant on it. `complete` is false when one on this page was left out. A table whose drop was
+    released, or that was deregistered or removed with its warehouse, is not listed and does not make a page incomplete.
 
     A page may be short, or empty, while more commits follow: read on while the answer has a `page_token`.
     """
