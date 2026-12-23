@@ -12,7 +12,7 @@ export function warehouse(id: string, over: Partial<Warehouse> = {}): Warehouse 
 		bucket,
 		root_uri: `s3://${bucket}`,
 		status: 'active',
-		created_at: '2026-07-01T00:00:00Z',
+		created_at: '2023-07-01T00:00:00Z',
 		effective_delete_profile: { mode: 'soft', grace_days: 7 },
 		...over,
 	};

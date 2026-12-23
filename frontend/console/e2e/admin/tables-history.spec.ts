@@ -375,9 +375,10 @@ test('a version whose sources or job were not named, or not recorded, says which
 	await expect(panel).toContainText('by nobody the catalog recorded');
 });
 
-test('a version whose sources could not be read says why, and reads them on asking', async ({
+test('a version whose sources could not be read says why, and reads them once the catalog answers', async ({
 	page,
 }) => {
+	await page.clock.install();
 	const door = `${PROVENANCE_DOOR}?version=5`;
 	await seed(page, { [door]: DOWN });
 	await openVersions(page, '&version=5');
@@ -386,7 +387,7 @@ test('a version whose sources could not be read says why, and reads them on aski
 		'What it was made from could not be read: the catalog is unavailable (HTTP 503).',
 	);
 	await seed(page, { [door]: commit(5, { ...RUN, inputs: [SOURCE] }) });
-	await failed.getByRole('button', { name: 'Try again' }).click();
+	await page.clock.fastForward('00:30');
 	await expect(panelOf(page).getByTestId('made-from')).toContainText('src');
 	await expect(failed).toHaveCount(0);
 });

@@ -10,6 +10,8 @@ import { warehouse } from '../warehouse';
 // A project's Tables page: the list with its labels, filters, sizes and sorting, and the form that declares a table or
 // creates it with rows.
 
+test.use({ timezoneId: 'UTC' });
+
 type Body = Record<string, unknown>;
 
 let token: string;
@@ -263,47 +265,6 @@ test('a project’s tables are read from its warehouses alone, to the last one p
 	await expect(page.getByText('No tables visible to you.')).toBeVisible();
 });
 
-test('the label filter narrows the tables to those carrying it, in the URL, and says so when none does', async ({
-	page,
-}) => {
-	await seed(page, {
-		'GET /management/v1/tables': { tables: ['acme$raw$a', 'acme$raw$b', 'acme$curated$c'] },
-	});
-	await seedLabelled(page, [
-		{ id: 'acme$raw$a', labels: { pii: null, owner: 'data-eng' } },
-		{ id: 'acme$curated$c', labels: { owner: 'research' } },
-	]);
-	await page.goto('/projects/acme/tables');
-	const row = (name: string) => page.getByRole('link', { name, exact: true });
-	// The table column shows the table's own name, the namespace column its path inside the warehouse. All rows share the
-	// warehouse, so it stands once above them.
-	await expect(await cellUnder(page, row('a'), 'Table')).not.toContainText('›');
-	await expect(await cellUnder(page, row('a'), 'Namespace')).toHaveText('raw');
-	await expect(page.getByTestId('tables-warehouse')).toHaveText('In warehouse acme');
-	await expect(page.locator('tbody')).not.toContainText('acme ›');
-	await expect(await cellUnder(page, row('a'), 'Labels')).toHaveText(/owner=data-eng\s*pii/);
-	await expect(await cellUnder(page, row('c'), 'Labels')).toHaveText('owner=research');
-
-	await page.getByLabel('Label filter').click();
-	await page.getByRole('option', { name: 'pii' }).click();
-	await expect(page).toHaveURL(/[?&]label=pii(&|$)/);
-	await expect(page.getByRole('link', { name: 'a', exact: true })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'b', exact: true })).toHaveCount(0);
-	await expect(page.getByRole('link', { name: 'c', exact: true })).toHaveCount(0);
-
-	await page.goto('/projects/acme/tables?label=owner');
-	await expect(page.getByRole('link', { name: 'c', exact: true })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'a', exact: true })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'b', exact: true })).toHaveCount(0);
-
-	await page.goto('/projects/acme/tables?label=gdpr');
-	await expect(page.getByText('No table you can see carries the label gdpr.')).toBeVisible();
-	await page.getByLabel('Label filter').click();
-	await page.getByRole('option', { name: 'any label' }).click();
-	await expect(page).not.toHaveURL(/label=/);
-	await expect(page.getByRole('link', { name: 'b', exact: true })).toBeVisible();
-});
-
 test('the declare form is a dialog with labelled fields: it takes the focus, flags rows it cannot read, and Escape closes it back to its toggle', async ({
 	page,
 }) => {
@@ -331,7 +292,7 @@ const figureRoutes = (count: number): Record<string, unknown> => {
 		routes[`GET /management/v1/table/${id}/history?limit=1`] = {
 			table: decodeURIComponent(id),
 			versions: [
-				{ version: i, timestamp: `2026-12-${String(i % 28 || 1).padStart(2, '0')}T10:00:00Z` },
+				{ version: i, timestamp: `2023-12-${String(i % 28 || 1).padStart(2, '0')}T10:00:00Z` },
 			],
 		};
 	}
@@ -347,7 +308,7 @@ test('the list shows each table’s rows, size and last change, 25 a page, read 
 	const first = page.getByRole('link', { name: 't01', exact: true });
 	await expect(await cellUnder(page, first, 'Rows')).toHaveText('10');
 	await expect(await cellUnder(page, first, 'Size')).toHaveText('1 KiB');
-	await expect(await cellUnder(page, first, 'Last modified')).toContainText('2026-12-01');
+	await expect(await cellUnder(page, first, 'Last change')).toHaveText('1 Dec 2023, 10:00');
 	// Only the sizes of the 25 tables on this page are read.
 	await expect(page.locator('tbody tr')).toHaveCount(25);
 	await expect(page.getByText('Page 1 of 2')).toBeVisible();
@@ -362,6 +323,13 @@ test('the list shows each table’s rows, size and last change, 25 a page, read 
 	await expect(page.locator('tbody tr').first()).toContainText('t30');
 	await expect(page.locator('tbody tr').first()).toContainText('30 KiB');
 	expect(new Set(await statsRead()).size).toBe(30);
+
+	// The address holds the order and the page.
+	await page.getByRole('button', { name: 'Next page' }).click();
+	await expect(page).toHaveURL('/projects/acme/tables?sort=-size&page=2');
+	await page.reload();
+	await expect(page.getByText('Page 2 of 2')).toBeVisible();
+	await expect(page.locator('tbody tr').first()).toContainText('t05');
 });
 
 test('a figure sort over more tables than it reads says so, and the tables it did not read say not read', async ({
@@ -375,7 +343,7 @@ test('a figure sort over more tables than it reads says so, and the tables it di
 		routes[`POST /v1/table/db1%24${name}/stats`] = tableStats(i * 10, i * 1024);
 		routes[`GET /management/v1/table/db1%24${name}/history?limit=1`] = {
 			table: `db1$${name}`,
-			versions: [{ version: i, timestamp: '2026-12-01T10:00:00Z' }],
+			versions: [{ version: i, timestamp: '2023-12-01T10:00:00Z' }],
 		};
 	}
 	await seed(page, { 'GET /management/v1/tables': { tables: ids }, ...routes });
@@ -390,7 +358,7 @@ test('a figure sort over more tables than it reads says so, and the tables it di
 	await page.goto('/projects/acme/tables');
 	await page.getByRole('button', { name: 'Size', exact: true }).click();
 	await expect(page.getByTestId('figure-sort-bound')).toContainText(
-		'Sorted by the figures of the first 200 of 230 tables, in name order',
+		'The sort reads the figures of the first 200 of these 230 tables, in name order. A table whose figures are not read comes last.',
 	);
 	// The list reads the sizes of a limited number of tables. The 30 after that are not read and sort last.
 	for (let p = 1; p < 10; p += 1) await page.getByRole('button', { name: 'Next page' }).click();

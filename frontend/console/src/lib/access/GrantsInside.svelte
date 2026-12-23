@@ -15,7 +15,7 @@
 	import { Button } from '@ui-kit/core/button';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import * as Table from '@ui-kit/core/table';
-	import { formatZoned } from '@ui-kit/core/utils';
+	import Moment from '#lib/Moment.svelte';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import { endsInWords, notDone, refusalReason } from './levels.ts';
 	import { principalKey } from './principal.ts';
@@ -135,12 +135,13 @@
 					</Table.Cell>
 					<Table.Cell class="align-baseline whitespace-normal [overflow-wrap:anywhere]">
 						{#if g.trashed}
-							{@const deadline = Date.parse(g.trashed.expires_at)}
+							{@const { expires_at: deadline } = g.trashed}
 							{g.kind}
 							{catalogPath(g.name)}
 							<Badge variant="secondary">Dropped</Badge>
 							<span class="text-muted-foreground block">
-								{deadline <= Date.now() ? 'could' : 'can'} be restored until {formatZoned(deadline)}
+								{Date.parse(deadline) <= Date.now() ? 'could' : 'can'} be restored until
+								<Moment at={deadline} />
 							</span>
 						{:else if g.kind === 'table' || g.kind === 'namespace'}
 							<Link class={TEXT_LINK} href={objectHref(scopeOf(page.params), g.kind, g.name)}>

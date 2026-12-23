@@ -10,7 +10,6 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import type { ApiFailure } from '#lib/api/client.ts';
 	import { Subject } from '#lib/access/identity/index.ts';
-	import { refusalReason } from '#lib/access/levels.ts';
 	import { principalKey } from '#lib/access/principal.ts';
 	import Since from '#lib/access/Since.svelte';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
@@ -30,12 +29,12 @@
 	} from '#lib/remote/people.api.ts';
 	import PrincipalField from './PrincipalField.svelte';
 	import { refusedInWords } from './refused.ts';
-	import WriteGateNote from './WriteGateNote.svelte';
 	import NothingHere from '#lib/NothingHere.svelte';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { capitalised } from '#lib/capitalised.ts';
 	import { CopyButton } from '@ui-kit/core/copy-button';
 	import Link from '#lib/Link.svelte';
-	import { projectHref } from '#lib/scope.ts';
+	import { roleHref } from '#lib/scope.ts';
 
 	let { project }: { project: string } = $props();
 
@@ -153,7 +152,7 @@
 	{:else}
 		<span class="inline-flex items-center gap-1">
 			Role
-			<Link class="underline underline-offset-2" href={projectHref(project, 'roles')}
+			<Link class="underline underline-offset-2" href={roleHref(project, role)}
 				>{roleNames.get(role) ?? role}</Link
 			>
 			<CopyButton value={principalKey(user)} label="role key" />
@@ -164,15 +163,10 @@
 <section class="flex flex-col gap-3 text-sm" data-testid="project-members">
 	{#if answer === undefined}
 		<Spinner label="Reading the members…" showLabel />
+	{:else if !answer.ok && [403, 404].includes(answer.status)}
+		<NothingHere>Who holds access on this project is for its security admins to see.</NothingHere>
 	{:else if !answer.ok}
-		<Alert.Root variant="warning" size="sm" data-testid="members-unread">
-			<Alert.Title>
-				The members of project <strong>{project}</strong> could not be listed: {refusalReason(
-					answer.status,
-					answer.detail,
-				)}. Listing them is a security admin's.
-			</Alert.Title>
-		</Alert.Root>
+		<ReadFailed what="The members" failure={answer} onretry={() => void read.refresh()} />
 	{:else if members.length === 0}
 		<NothingHere>No one holds access directly on this project.</NothingHere>
 	{:else}
@@ -229,8 +223,6 @@
 			</Table.Body>
 		</Table.Root>
 	{/if}
-
-	<WriteGateNote gates={gates.all} />
 
 	{#if grantable.length > 0}
 		<form

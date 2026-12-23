@@ -1,22 +1,21 @@
 <script lang="ts">
 	// Adds, renames, drops or changes the type of a table's columns. Each change writes a new version and needs write
-	// access. The backfill control is always disabled; `./unavailable` says why.
+	// access.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import * as Field from '@ui-kit/core/field';
-	import { GatedAction } from '@ui-kit/core/gated-action';
 	import { Input } from '@ui-kit/core/input';
 	import { Select } from '@ui-kit/core/select';
 	import * as Table from '@ui-kit/core/table';
-	import { ArrowDownToLine, Check, Pencil, Replace, Trash2, X } from '@lucide/svelte';
+	import { Check, Pencil, Replace, Trash2, X } from '@lucide/svelte';
 	import { tick } from 'svelte';
 	import type { ApiFailure, ApiResult } from '#lib/api/client.ts';
 	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
 	import { RETYPE_TYPES } from '../catalog';
 	import { addColumn, dropColumn, renameColumn, retypeColumn } from '../remote/catalog.api';
 	import { typeName, type SchemaField } from './type-name';
-	import { BACKFILL_UNAVAILABLE } from './unavailable';
 
 	let {
 		table,
@@ -35,6 +34,13 @@
 	let dropOpen = $state(false);
 	let dropError = $state<string | null>(null);
 	let rowsEl = $state<HTMLElement | null>(null);
+
+	formInPanel({
+		typed: () =>
+			[addName, addExpr].some((text) => text.trim() !== '') ||
+			(editing !== null && [renameTo, retypeTo].some((text) => text.trim() !== '')),
+		busy: () => busy,
+	});
 
 	const refusal = (failure: ApiFailure): string =>
 		writeFailed(failure, {
@@ -225,16 +231,6 @@
 											disabled={busy}
 											onclick={() => open(f.name, 'retype')}><Replace aria-hidden="true" /></Button
 										>
-										<!-- Without the native `disabled`, which would keep the tooltip with the reason from showing. -->
-										<GatedAction
-											allowed={false}
-											action="Backfill column"
-											reason={BACKFILL_UNAVAILABLE}
-										>
-											<Button variant="ghost" size="icon-xs" aria-label="Backfill {f.name}"
-												><ArrowDownToLine aria-hidden="true" /></Button
-											>
-										</GatedAction>
 										<Button
 											variant="ghost"
 											size="icon-xs"

@@ -1,14 +1,15 @@
 <script lang="ts">
-	// The workbench: panels that the reader arranges. The arrangement is saved in this browser after every change and can
+	// The workbench: one table's rows, versions and lineage beside each other, in panels that the reader arranges. The arrangement is saved in this browser after every change and can
 	// also be kept as a named view.
 	import { onMount } from 'svelte';
 	import type { LayoutConfig } from 'horizon-layout';
 	import { Button } from '@ui-kit/core/button';
 	import * as Alert from '@ui-kit/core/alert';
 	import { auth } from '#lib/auth.svelte.ts';
+	import BenchTable from '#lib/dock/BenchTable.svelte';
 	import Dock from '#lib/dock/Dock.svelte';
 	import ViewSidebar from '#lib/dock/ViewSidebar.svelte';
-	import { eventFeed } from '#lib/dock/bench.svelte.ts';
+	import { eventFeed, putOnBench, tableOnBench } from '#lib/dock/bench.svelte.ts';
 	import { defaultLayout } from '#lib/dock/layout.ts';
 	import { startWorkbench, type WorkbenchSession } from '#lib/dock/session.ts';
 	import { openWorkbenchStore } from '#lib/dock/store.ts';
@@ -24,6 +25,19 @@
 	const store = $derived(session?.store ?? null);
 	const autosave = $derived(session?.autosave ?? null);
 	const views = $derived(session?.views ?? null);
+
+	const table = $derived(tableOnBench());
+	// The address names the table, so that a link brings another reader to the same one. Without a name in it, the last
+	// visit's table is opened.
+	$effect(() => {
+		if (store === null) return;
+		if (table !== null) {
+			store.saveTable(table);
+			return;
+		}
+		const last = store.loadTable();
+		if (last !== null) putOnBench(last, { replace: true });
+	});
 
 	onMount(() => {
 		void eventFeed.poll();
@@ -124,6 +138,7 @@
 				</Alert.Title>
 			</Alert.Root>
 		{/if}
+		<BenchTable {table} />
 		{#if layout}
 			<Dock bind:layout />
 		{/if}

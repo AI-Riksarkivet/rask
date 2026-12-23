@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { postsTo, seed as seedFor } from '../mock-client';
+import { pasteSubject } from '../principal-field';
 import { warehouse } from '../warehouse';
 
 // Creating a project sends three writes: the project, its first warehouse and the grant for its admin. Any of them can fail
@@ -46,8 +47,7 @@ test('creates the project and its warehouse and grants the initial admin, with t
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Project name').fill('acme');
 	await dialog.getByLabel('Name of its first warehouse').fill('acme-wh');
-	// The signed-in person, from `/management/v1/me`.
-	await expect(dialog.getByLabel('Its admin')).toHaveValue('alice');
+	await pasteSubject(page, dialog, 'Its admin', 'dex~bob');
 	// Read after the create.
 	await seed(page, {
 		'GET /management/v1/projects': {
@@ -66,10 +66,10 @@ test('creates the project and its warehouse and grants the initial admin, with t
 	await expect(page.getByText('Its first warehouse is acme-wh.', { exact: true })).toBeVisible();
 	await expect
 		.poll(async () => warehousePosts(page))
-		.toEqual([{ id: 'acme-wh', project: 'acme', bucket: null, protected: false }]);
+		.toEqual([{ id: 'acme-wh', project: 'acme', bucket: null }]);
 	await expect
 		.poll(async () => writtenTuples(page))
-		.toEqual([{ user: 'alice', relation: 'admin', object: 'project:acme' }]);
+		.toEqual([{ user: 'dex~bob', relation: 'admin', object: 'project:acme' }]);
 	await expect(page.locator('a[href="/projects/acme"]')).toContainText('1 warehouse');
 });
 
@@ -91,12 +91,12 @@ test('without another admin no grant is sent, and the form says what it still ne
 	);
 	await dialog.getByLabel('Name of its first warehouse').fill('solo-wh');
 	await dialog.getByLabel('Bucket').fill('solo-bucket');
-	await dialog.getByLabel('Its admin').clear();
+	await expect(dialog).toContainText('You are its admin in any case.');
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	// Wait for the message first: only then is it certain that no grant follows.
 	await expect(page.getByText('Created the project solo', { exact: true })).toBeVisible();
 	expect(await warehousePosts(page)).toEqual([
-		{ id: 'solo-wh', project: 'solo', bucket: 'solo-bucket', protected: false },
+		{ id: 'solo-wh', project: 'solo', bucket: 'solo-bucket' },
 	]);
 	expect(await writtenTuples(page)).toEqual([]);
 });
@@ -146,7 +146,7 @@ test('a create that is not confirmed keeps its question open and says so, and th
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Project name').fill('acme');
 	await dialog.getByLabel('Name of its first warehouse').fill('acme-wh');
-	await dialog.getByLabel('Its admin').fill('dex~bob');
+	await pasteSubject(page, dialog, 'Its admin', 'dex~bob');
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	await page.keyboard.press('Escape');
 	await expect(page.locator('a[href="/projects/acme"]')).toHaveCount(0);
@@ -179,6 +179,7 @@ test('a failed admin grant is said beside the project that was made, not reporte
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Project name').fill('acme');
 	await dialog.getByLabel('Name of its first warehouse').fill('acme-wh');
+	await pasteSubject(page, dialog, 'Its admin', 'dex~bob');
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	await expect(
 		page.getByText('Created the project acme, without its other admin', { exact: true }),

@@ -6,19 +6,19 @@
 	// A section with an editor, a draft or a typed confirmation must sit under `{#key table}`, or it carries over when
 	// the reader goes to another table.
 	import ObjectAccess from '#lib/access/ObjectAccess.svelte';
-	import { ShieldAlert } from '@lucide/svelte';
+	import { LayoutDashboard, ShieldAlert } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
+	import { Button } from '@ui-kit/core/button';
 	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatBytes } from '@ui-kit/core/utils';
 	import { page } from '$app/state';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
-	import { partErrored, type TableStats, type TableDetail, type TableTag } from './catalog';
+	import { partErrored, type TableStats, type TableDetail } from './catalog';
 	import { fetchTableDetail } from './remote/catalog.api';
 	import { fetchWarehouse } from './remote/warehouses.api.ts';
-	import CatalogName from './CatalogName.svelte';
-	import { KIND_ICONS } from '#lib/kind-icons.ts';
+	import ObjectHead from './ObjectHead.svelte';
 	import ConnectSnippets from './ConnectSnippets.svelte';
 	import { addressTab } from './address-tab.svelte.ts';
 	import DetailTabs from './DetailTabs.svelte';
@@ -33,12 +33,13 @@
 	import ScopeCheck from '#lib/pages/ScopeCheck.svelte';
 	import ExistingAncestors from '#lib/pages/ExistingAncestors.svelte';
 	import { markMissing } from '#lib/pages/missing-object.svelte.ts';
-	import type { Scope } from '#lib/scope.ts';
+	import { workbenchHref, type Scope } from '#lib/scope.ts';
 	import DeclaredTable from './table-detail/DeclaredTable.svelte';
 	import InTheTrash from './table-detail/InTheTrash.svelte';
 	import SchemaSection from './table-detail/SchemaSection.svelte';
 	import TableHealth from './table-detail/TableHealth.svelte';
 	import TableSettings from './table-detail/TableSettings.svelte';
+	import { branchesIn, tagsIn } from './table-parts.ts';
 	import type { SchemaField } from './table-detail/type-name';
 	import Fact from '#lib/Fact.svelte';
 	import { figure } from '#lib/plural.ts';
@@ -49,6 +50,8 @@
 	const TABS = ['overview', 'preview', 'versions', 'lineage', 'connect', 'access'] as const;
 	/** The catalog answers these metadata keys and refuses to have one written. */
 	const RESERVED_PREFIX = 'rask.';
+	/** Those of a table that has no version yet. */
+	const DECLARED_TABS = ['overview', 'connect', 'access'] as const;
 	const address = addressTab(TABS);
 	const tab = $derived(address.active);
 
@@ -96,22 +99,8 @@
 		),
 	);
 	const tableDescription = $derived((tableMeta.description ?? '').trim());
-	const tags = $derived(
-		partErrored(detail?.tags)
-			? null
-			: Object.entries((detail?.tags?.tags ?? {}) as Record<string, TableTag[1]>),
-	);
-	// `createAt` is in seconds, `manifestSize` in bytes.
-	const branches = $derived(
-		partErrored(detail?.branches)
-			? null
-			: Object.entries(
-					(detail?.branches?.branches ?? {}) as Record<
-						string,
-						{ createAt?: number; manifestSize?: number | null }
-					>,
-				),
-	);
+	const tags = $derived(tagsIn(detail));
+	const branches = $derived(branchesIn(detail));
 	const indexes = $derived(
 		partErrored(detail?.indexes)
 			? null
@@ -132,17 +121,29 @@
 	</Empty.Root>
 {/snippet}
 
+{#snippet access()}
+	<section aria-labelledby="access-heading" class="flex flex-col gap-2">
+		<h2 id="access-heading" class="text-base">Access</h2>
+		{#key table}
+			<ObjectAccess kind="table" id={table} />
+		{/key}
+	</section>
+{/snippet}
+
 <ScopeCheck {scope} kind="table" id={table} />
 <div class="flex w-full min-w-0 flex-col gap-6 px-6 py-6">
 	<header class="flex flex-col gap-1.5">
-		<div class="flex flex-wrap items-center gap-2.5">
-			<KIND_ICONS.table aria-hidden="true" class="text-muted-foreground size-4" />
-			<CatalogName id={table} kind="table" />
-			{#if detail?.describe.version != null}
-				<Badge variant="secondary">v{detail.describe.version}</Badge>
-			{/if}
-			{#if detail !== null && !detail.declared}
-				<div class="ml-auto">
+		<ObjectHead id={table} kind="table">
+			{#snippet beside()}
+				{#if detail?.describe.version != null}
+					<Badge variant="secondary">v{detail.describe.version}</Badge>
+				{/if}
+			{/snippet}
+			{#snippet actions()}
+				{#if detail !== null && !detail.declared}
+					<Button variant="ghost" size="sm" href={workbenchHref(table)}>
+						<LayoutDashboard aria-hidden="true" /> Open in the Workbench
+					</Button>
 					{#key table}
 						<TableSettings
 							{table}
@@ -157,9 +158,9 @@
 							onchanged={load}
 						/>
 					{/key}
-				</div>
-			{/if}
-		</div>
+				{/if}
+			{/snippet}
+		</ObjectHead>
 		{#if tableDescription}
 			<p
 				class="text-muted-foreground max-w-[78ch] text-sm whitespace-pre-wrap"
@@ -203,9 +204,21 @@
 	{:else if detail === null}
 		<Spinner label="Reading the table…" showLabel />
 	{:else if detail.declared}
-		{#key table}
-			<DeclaredTable {table} onwritten={load} />
-		{/key}
+		{@const active = DECLARED_TABS.find((known) => known === tab) ?? DECLARED_TABS[0]}
+		<div class="flex flex-col gap-4">
+			<DetailTabs tabs={[...DECLARED_TABS]} {active} onselect={address.select} />
+			<!-- Hidden on the other tabs, so that rows being typed are kept. -->
+			<div hidden={active !== 'overview'}>
+				{#key table}
+					<DeclaredTable {table} onwritten={load} />
+				{/key}
+			</div>
+			{#if active === 'connect'}
+				<ConnectSnippets id={table} kind="table" />
+			{:else if active === 'access'}
+				{@render access()}
+			{/if}
+		</div>
 	{:else}
 		<div class="flex flex-col gap-4">
 			<DetailTabs tabs={[...TABS]} active={tab} onselect={address.select} />
@@ -231,12 +244,7 @@
 			{:else if tab === 'connect'}
 				<ConnectSnippets id={table} kind="table" />
 			{:else if tab === 'access'}
-				<section aria-labelledby="access-heading" class="flex flex-col gap-2">
-					<h2 id="access-heading" class="text-base">Access</h2>
-					{#key table}
-						<ObjectAccess kind="table" id={table} />
-					{/key}
-				</section>
+				{@render access()}
 			{:else}
 				<div class="flex flex-col gap-7">
 					<section aria-labelledby="stats-heading" class="flex flex-col gap-2">

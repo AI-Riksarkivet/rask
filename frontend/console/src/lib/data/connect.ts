@@ -1,5 +1,5 @@
 /**
- * Python snippets that open a table or namespace through the catalog's Lance REST namespace
+ * Python snippets that open a table, a namespace or a warehouse through the catalog's Lance REST namespace
  * (`lance_docs/ns_catalog/namespace/supported-catalogs/lance-rest.md`). A snippet never holds a secret: the
  * bearer is read from the environment.
  */
@@ -13,7 +13,7 @@ export type ConnectRequest = {
 	/** The catalog's public base, the namespace client's `uri`. */
 	catalogUrl: string;
 	id: string;
-	kind: 'table' | 'namespace';
+	kind: 'table' | 'namespace' | 'warehouse';
 	signIn: SignIn;
 };
 
@@ -25,11 +25,16 @@ function pyList(items: readonly string[]): string {
 	return `[${items.map((item) => JSON.stringify(item)).join(', ')}]`;
 }
 
+const READS = {
+	table: 'Reads the table',
+	namespace: 'Lists the tables of the namespace',
+	warehouse: 'Lists the namespaces of the warehouse',
+} as const satisfies Record<ConnectRequest['kind'], string>;
+
 /** The comment above a snippet. */
 function header({ id, kind, signIn }: ConnectRequest): string {
-	const reads = kind === 'table' ? 'Reads the table' : 'Lists the tables of the namespace';
 	const lines = [
-		`# ${reads} ${catalogPath(id)} through the lakehouse's catalog, a Lance REST namespace.`,
+		`# ${READS[kind]} ${catalogPath(id)} through the lakehouse's catalog, a Lance REST namespace.`,
 	];
 	if (signIn === null) {
 		lines.push('# This lakehouse signs nobody in, so no bearer is sent.');
@@ -67,20 +72,24 @@ export function connectSnippets(request: ConnectRequest): { pylance: string; lan
 	const name = segments.at(-1) ?? '';
 	const parent = pyList(segments.slice(0, -1));
 
-	const pylanceUse =
-		request.kind === 'table'
-			? `table = lance.dataset(namespace_client=catalog, table_id=${pyList(segments)})\nprint(table.count_rows())\n`
-			: `print(catalog.list_tables(ListTablesRequest(id=${pyList(segments)})).tables)\n`;
-	const pylanceImports =
-		request.kind === 'table'
-			? 'import lance\nimport lance_namespace\n'
-			: 'import lance_namespace\nfrom lance_namespace import ListTablesRequest\n';
+	const id = pyList(segments);
+	const pylanceUse = {
+		table: `table = lance.dataset(namespace_client=catalog, table_id=${id})\nprint(table.count_rows())\n`,
+		namespace: `print(catalog.list_tables(ListTablesRequest(id=${id})).tables)\n`,
+		warehouse: `print(catalog.list_namespaces(ListNamespacesRequest(id=${id})).namespaces)\n`,
+	}[request.kind];
+	const pylanceImports = {
+		table: 'import lance\nimport lance_namespace\n',
+		namespace: 'import lance_namespace\nfrom lance_namespace import ListTablesRequest\n',
+		warehouse: 'import lance_namespace\nfrom lance_namespace import ListNamespacesRequest\n',
+	}[request.kind];
 	const pylance = `${head}\n${imports}${pylanceImports}\ncatalog = lance_namespace.connect(\n    "rest",\n    ${props},\n)\n${pylanceUse}`;
 
-	const lancedbUse =
-		request.kind === 'table'
-			? `table = db.open_table(${JSON.stringify(name)}, namespace_path=${parent})\nprint(table.count_rows())\n`
-			: `print(db.list_tables(namespace_path=${pyList(segments)}).tables)\n`;
+	const lancedbUse = {
+		table: `table = db.open_table(${JSON.stringify(name)}, namespace_path=${parent})\nprint(table.count_rows())\n`,
+		namespace: `print(db.list_tables(namespace_path=${id}).tables)\n`,
+		warehouse: `print(db.list_namespaces(namespace_path=${id}).namespaces)\n`,
+	}[request.kind];
 	const lancedb = `${head}\n${imports}import lancedb\n\ndb = lancedb.connect_namespace(\n    "rest",\n    ${props},\n)\n${lancedbUse}`;
 
 	return { pylance, lancedb };

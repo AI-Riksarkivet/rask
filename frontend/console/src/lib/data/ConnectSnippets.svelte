@@ -1,15 +1,15 @@
 <script lang="ts">
-	// The Connect tab: a pylance and a LanceDB snippet that open this table or namespace.
+	// The Connect tab: a pylance and a LanceDB snippet that open this table, namespace or warehouse.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import * as CodeBlock from '@ui-kit/core/code-block';
-	import { formatZoned } from '@ui-kit/core/utils';
 	import { KeyRound } from '@lucide/svelte';
 	import { auth, expired, renew } from '#lib/auth.svelte.ts';
+	import { shortMoment } from '#lib/moment.ts';
 	import { CATALOG_API } from '#lib/upstreams.ts';
-	import { connectSnippets } from './connect';
+	import { connectSnippets, type ConnectRequest } from './connect';
 
-	let { id, kind }: { id: string; kind: 'table' | 'namespace' } = $props();
+	let { id, kind }: { id: string; kind: ConnectRequest['kind'] } = $props();
 
 	const snippets = $derived(
 		connectSnippets({
@@ -25,7 +25,7 @@
 	]);
 
 	const ending = (expiresAt: number): string =>
-		expiresAt > 0 ? `until ${formatZoned(expiresAt * 1000)}` : 'without an end';
+		expiresAt > 0 ? `until ${shortMoment(expiresAt * 1000)}` : 'without an end';
 
 	let copied = $state.raw<{ ok: boolean; text: string } | null>(null);
 

@@ -13,30 +13,30 @@ import {
 const registry: ReadonlyMap<Id, true> = new Map(PANELS.map((p) => [p.id, true] as const));
 
 describe('the panel registry and the default layout', () => {
-	it('names each panel once, and the first visit opens every panel side by side', () => {
+	it('names each panel once, and the first visit opens one table from its three sides', () => {
 		expect(new Set(PANELS.map((p) => p.id)).size).toBe(PANELS.length);
 		const layout = defaultLayout();
 		expect(() => validateConfig(layout, registry)).not.toThrow();
-		expect(closedPanels(layout)).toEqual([]);
+		expect(closedPanels(layout)).toEqual(['tables', 'events']);
 	});
 });
 
 describe('closing and opening a panel', () => {
 	it('closes a panel out of its split and opens it again beside the panel whose control was used', () => {
-		const closed = closePanel(defaultLayout(), 'events');
-		expect(closed.root).toEqual({ tabs: ['tables'], activeTabIndex: 0 });
-		expect(closedPanels(closed)).toEqual(['events']);
+		const closed = closePanel(closePanel(defaultLayout(), 'lineage'), 'versions');
+		expect(closed.root).toEqual({ tabs: ['rows'], activeTabIndex: 0 });
+		expect(closedPanels(closed)).toEqual(['versions', 'lineage', 'tables', 'events']);
 
-		const reopened = openPanel(closed, 'events', 'tables');
-		expect(reopened.root).toEqual({ tabs: ['tables', 'events'], activeTabIndex: 1 });
+		const reopened = openPanel(closed, 'versions', 'rows');
+		expect(reopened.root).toEqual({ tabs: ['rows', 'versions'], activeTabIndex: 1 });
 		expect(() => validateConfig(reopened, registry)).not.toThrow();
 	});
 
 	it('counts a popped-out panel as open, and closing it drops the window', () => {
-		const out = popOut(defaultLayout(), 'events');
-		expect(out.popouts).toEqual(['events']);
-		expect(closedPanels(out)).toEqual([]);
-		expect(closePanel(out, 'events').popouts).toBeUndefined();
+		const out = popOut(defaultLayout(), 'rows');
+		expect(out.popouts).toEqual(['rows']);
+		expect(closedPanels(out)).toEqual(['tables', 'events']);
+		expect(closePanel(out, 'rows').popouts).toBeUndefined();
 	});
 });
 

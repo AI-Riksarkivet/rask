@@ -52,7 +52,7 @@
 	role="listbox"
 	aria-label="Versions, newest first"
 	tabindex="-1"
-	class="divide-border/60 relative max-h-128 divide-y overflow-y-auto"
+	class="divide-border/60 relative max-h-64 divide-y @2xl:max-h-128 overflow-y-auto"
 	onkeydown={move}
 	data-testid="version-list"
 	{@attach showChosen}

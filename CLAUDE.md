@@ -335,8 +335,8 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
   - The console holds the code only it uses: `console/src/lib/shell` (the shell every page renders in: the sidebar,
     the top bar, the bell, the account menu), `console/src/lib/api` (the typed `/api/*` client with the bearer
     supplied by a provider the app installs, and the OpenAPI types generated from
-    `docs/*-openapi.json`), `console/src/lib/flow` (the graph views the governance pages draw with, and the project
-    hierarchy) and `console/src/lib/dock` (the workbench's dock, on horizon-layout, ADR 0200).
+    `docs/*-openapi.json`), `console/src/lib/flow` (the canvas and the layout the graph views draw with) and
+    `console/src/lib/dock` (the workbench's dock, on horizon-layout, ADR 0200).
 - `operator/` — **the Go plane**: the rask operator (ADR 0235), its own Go module (`rask.dev/operator`,
   controller-runtime), image (`.docker/operator.dockerfile`) and Helm releases (`operator/charts/rask-operator-crds`, the
   resource definitions, kept on uninstall; `operator/charts/rask-operator`). Its resources are `rask.dev/v1alpha1`. It

@@ -9,6 +9,7 @@
 	import ConfirmByName from '#lib/ConfirmByName.svelte';
 	import { failedInWords } from '#lib/failed-in-words.ts';
 	import { plural } from '#lib/plural.ts';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
 	import type { GcPreview } from '../catalog';
 	import { keptByTags, versionsInWords } from '../commit-words.ts';
@@ -26,6 +27,8 @@
 	const bounded = $derived(days !== null || newest !== null);
 	const name = $derived(leafSegment(table));
 	const going = $derived(preview?.eligible_versions ?? []);
+
+	formInPanel({ typed: () => bounded && done === null, busy: () => busy });
 
 	/** Drops the preview, whose versions the bounds no longer name. */
 	function change(next: () => void): void {

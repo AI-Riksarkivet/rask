@@ -5,12 +5,14 @@
  * the object's state: the catalog can still refuse the write, as it does in a deactivated warehouse.
  */
 import * as v from 'valibot';
-import { SvelteMap } from 'svelte/reactivity';
+import { untrack } from 'svelte';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import type { ApiResult } from '#lib/api/client.ts';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
 import { catalogJSON, parsed } from '#lib/doors.ts';
 import { planCalls, type PermissionItem } from '#lib/access/my-permissions.ts';
-import { refusalReason } from '#lib/access/levels.ts';
+import { query } from '#lib/reads.svelte.ts';
 
 type Wire = components['schemas'];
 
@@ -29,12 +31,9 @@ const BatchSchema = mirrors<Wire['MyPermissionsBatchResponse']>()(
 	}),
 );
 
-/** Whether the reader may make a write. `unanswered` means that the call failed. */
-export type Gate =
-	| { state: 'pending' }
-	| { state: 'allowed' }
-	| { state: 'refused' }
-	| { state: 'unanswered'; reason: string };
+/** Whether the reader may make a write. `unanswered` means that the call failed: `OutOfDate.svelte` says so and asks
+ *  again. */
+export type Gate = 'pending' | 'allowed' | 'refused' | 'unanswered';
 
 /** `uuid` names a dropped object, whose name another one may have by now. */
 type Named = Pick<PermissionItem, 'kind' | 'id' | 'uuid'>;
@@ -43,67 +42,69 @@ const objectKey = ({ kind, id, uuid }: Named): string => [kind, id, uuid ?? ''].
 const pairKey = (object: Named, relation: string): string =>
 	`${objectKey(object)}\u0000${relation}`;
 
-const verdicts = new SvelteMap<string, Gate>();
-const asked = new Set<string>();
+/** What the reader may do, by object. */
+type Rights = ReadonlyMap<string, Readonly<Record<string, boolean>>>;
 
-async function send(items: PermissionItem[]): Promise<void> {
-	const result = parsed(
-		await catalogJSON('/management/v1/access/my-permissions', {
-			method: 'POST',
-			body: JSON.stringify({
-				items: items.map(({ kind, id, uuid, relations }) => ({ kind, id, uuid, relations })),
+const fetchRights = query(
+	'unchecked',
+	async (items: readonly PermissionItem[]): Promise<ApiResult<Rights>> => {
+		const result = parsed(
+			await catalogJSON('/management/v1/access/my-permissions', {
+				method: 'POST',
+				body: JSON.stringify({
+					items: items.map(({ kind, id, uuid, relations }) => ({ kind, id, uuid, relations })),
+				}),
 			}),
-		}),
-		BatchSchema,
-	);
-	if (!result.ok) {
-		const reason = refusalReason(result.status, result.detail);
-		for (const item of items)
-			for (const relation of item.relations)
-				verdicts.set(pairKey(item, relation), { state: 'unanswered', reason });
-		return;
-	}
-	const answers = new Map(
-		result.data.results.map((r) => [
-			objectKey({ kind: r.kind, id: r.id, uuid: r.uuid ?? undefined }),
-			r.permissions,
-		]),
-	);
-	for (const item of items) {
-		const permissions = answers.get(objectKey(item));
-		for (const relation of item.relations) {
-			const allowed = permissions?.[relation];
-			verdicts.set(
-				pairKey(item, relation),
-				allowed === undefined
-					? { state: 'unanswered', reason: 'the catalog did not answer this action' }
-					: { state: allowed ? 'allowed' : 'refused' },
-			);
-		}
-	}
-}
+			BatchSchema,
+		);
+		if (!result.ok) return result;
+		const rights = result.data.results.map(
+			({ kind, id, uuid, permissions }) =>
+				[objectKey({ kind, id, uuid: uuid ?? undefined }), permissions] as const,
+		);
+		return { ...result, data: new Map(rights) };
+	},
+);
+type Question = ReturnType<typeof fetchRights>;
+
+const questions = new SvelteSet<Question>();
+/** The question that asks each pair. */
+const asked = new SvelteMap<string, Question>();
+
+/** Where authorization is off the catalog answers 406 and allows everything. */
+const allowsAll = ({ current }: Question): boolean =>
+	current?.ok === false && current.status === 406;
+const failed = (question: Question): boolean =>
+	question.error !== undefined || (question.current?.ok === false && !allowsAll(question));
+
+/** The questions whose call failed. */
+export const unanswered = (): Question[] => [...questions].filter(failed);
 
 /** Asks for what was not asked yet. Call it from an effect over the rows on screen. */
 export function judge(items: readonly PermissionItem[]): void {
-	const fresh: PermissionItem[] = [];
-	for (const item of items) {
-		const unasked = item.relations.filter((r) => !asked.has(pairKey(item, r)));
-		if (unasked.length === 0) continue;
-		for (const r of unasked) asked.add(pairKey(item, r));
-		fresh.push({ ...item, relations: unasked });
-	}
-	for (const call of planCalls(fresh)) {
-		void send(call).catch((err: unknown) => {
-			const reason = err instanceof Error ? err.message : String(err);
+	untrack(() => {
+		const fresh = items
+			.map((item) => ({
+				...item,
+				relations: item.relations.filter((r) => !asked.has(pairKey(item, r))),
+			}))
+			.filter((item) => item.relations.length > 0);
+		for (const call of planCalls(fresh)) {
+			const question = fetchRights(call);
+			questions.add(question);
 			for (const item of call)
-				for (const relation of item.relations)
-					verdicts.set(pairKey(item, relation), { state: 'unanswered', reason });
-		});
-	}
+				for (const relation of item.relations) asked.set(pairKey(item, relation), question);
+		}
+	});
 }
 
 export function gateOf(object: Named, relation: string): Gate {
-	return verdicts.get(pairKey(object, relation)) ?? { state: 'pending' };
+	const question = asked.get(pairKey(object, relation));
+	if (question === undefined) return 'pending';
+	if (failed(question)) return 'unanswered';
+	if (allowsAll(question)) return 'allowed';
+	if (!question.current?.ok) return 'pending';
+	return question.current.data.get(objectKey(object))?.[relation] ? 'allowed' : 'refused';
 }
 
 /** The reader's gates on one object, asked for by an effect, so call it while a component is set up. `object` answers null
@@ -118,13 +119,7 @@ export function gatesFor<const R extends string>(
 	});
 	const of = (relation: R): Gate => {
 		const named = object();
-		return named === null ? { state: 'pending' } : gateOf(named, relation);
+		return named === null ? 'pending' : gateOf(named, relation);
 	};
-	return {
-		of,
-		may: (relation: R): boolean => of(relation).state === 'allowed',
-		get all(): Gate[] {
-			return relations.map(of);
-		},
-	};
+	return { of, may: (relation: R): boolean => of(relation) === 'allowed' };
 }

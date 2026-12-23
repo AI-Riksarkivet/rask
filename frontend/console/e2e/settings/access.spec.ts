@@ -254,7 +254,7 @@ test('the graph starts with what the reader holds, and a name opens the grants a
 	await expect(panel.getByRole('listitem')).toHaveText([
 		/^\s*alice\s+owner/,
 		/^\s*bob\s+reader/,
-		/^\s*contractor\s+reader for 4h, until 2026-07-29 13:00:00 UTC/,
+		/^\s*contractor\s+reader for 4h, until 29 Jul 2023, 13:00/,
 	]);
 	// Every read names an object or a person; none asks for the whole store.
 	expect(reads.length).toBeGreaterThan(0);
@@ -596,13 +596,13 @@ test('the page opens on a person: what they hold, a line for each grant, and one
 		...over,
 	});
 	const tuples = [
-		held('reader', TABLE, { since: '2026-07-20T10:15:00Z' }),
-		held('tagger', TABLE, { since: '2026-07-21T10:15:00Z' }),
+		held('reader', TABLE, { since: '2023-07-20T10:15:00Z' }),
+		held('tagger', TABLE, { since: '2023-07-21T10:15:00Z' }),
 		held('admin', 'project:acme'),
 		held('writer', 'warehouse:acme', {
 			condition: {
 				name: 'non_expired_grant',
-				context: { grant_time: '2026-07-29T09:00:00Z', grant_duration: '4h' },
+				context: { grant_time: '2023-07-29T09:00:00Z', grant_duration: '4h' },
 			},
 		}),
 		held('assignee', `role:${ROLE}`),
@@ -637,13 +637,13 @@ test('the page opens on a person: what they hold, a line for each grant, and one
 
 	const row = (text: string) => person.getByRole('row').filter({ hasText: text });
 	// One line for each grant, under the object's one name.
-	await expect(row('acme › gold › orders').first()).toContainText(/Reader.*2026-07-20/s);
+	await expect(row('acme › gold › orders').first()).toContainText(/Reader.*20 Jul 2023/s);
 	await expect(
-		person.getByRole('cell', { name: '2026-07-20', exact: true }).locator('time'),
-	).toHaveAttribute('title', '2026-07-20 10:15:00 UTC');
-	await expect(row('Tagger').getByRole('cell', { name: '2026-07-21', exact: true })).toBeVisible();
+		person.getByRole('cell', { name: '20 Jul 2023', exact: true }).locator('time'),
+	).toHaveAttribute('title', '2023-07-20 10:15:00 UTC');
+	await expect(row('Tagger').getByRole('cell', { name: '21 Jul 2023', exact: true })).toBeVisible();
 	await expect(row('curators')).toContainText('Member');
-	await expect(row('Warehouse')).toContainText('Writer for 4h, until 2026-07-29 13:00:00 UTC');
+	await expect(row('Warehouse')).toContainText('Writer for 4h, until 29 Jul 2023, 13:00');
 	await expect(row('Project')).toContainText('Admin');
 
 	await person.getByRole('button', { name: 'Take all access away' }).click();

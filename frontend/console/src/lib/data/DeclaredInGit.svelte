@@ -17,19 +17,18 @@
 </script>
 
 <script lang="ts">
-	// A "Declared in git" badge with the reason as its tooltip. Name its `id` in a disabled control's
-	// `aria-describedby`, so that a screen reader says the reason.
+	// A "Declared in git" badge with the reason as its tooltip.
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Tooltip from '@ui-kit/core/tooltip';
 
-	let { id, reason = DECLARED_IN_GIT_REASON }: { id?: string; reason?: string } = $props();
+	let { reason = DECLARED_IN_GIT_REASON }: { reason?: string } = $props();
 </script>
 
 <Tooltip.Provider>
 	<Tooltip.Root>
 		<Tooltip.Trigger>
 			{#snippet child({ props })}
-				<Badge variant="outline" {...props} {...id ? { id } : {}} tabindex={0}
+				<Badge variant="outline" {...props} tabindex={0}
 					>Declared in git<span class="sr-only">. {reason}</span></Badge
 				>
 			{/snippet}

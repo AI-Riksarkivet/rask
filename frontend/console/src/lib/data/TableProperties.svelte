@@ -10,6 +10,7 @@
 	import { Select } from '@ui-kit/core/select';
 	import { Textarea } from '@ui-kit/core/textarea';
 	import { untrack } from 'svelte';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
 	import type { CatalogResult } from './catalog';
 	import { setFieldMetadata, setTableProperties } from './remote/catalog.api';
@@ -53,6 +54,14 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let savedMsg = $state<string | null>(null);
+
+	const drafted = (): string => JSON.stringify([rows, description]);
+	/** What the table's own properties were when they were last saved, or read. */
+	let kept = $state(drafted());
+	formInPanel({
+		typed: () => drafted() !== kept || colKey.trim() !== '',
+		busy: () => busy,
+	});
 
 	let selectedCol = $state('');
 	let colKey = $state('');
@@ -108,10 +117,14 @@
 		const desc = description.trim();
 		if (desc) map[DESCRIPTION] = description;
 		else if (seeded.description) map[DESCRIPTION] = null;
+		const sent = drafted();
 		void run(
 			() => setTableProperties({ table, metadata: map }),
 			WRITER,
-			() => (savedMsg = 'Saved.'),
+			() => {
+				kept = sent;
+				savedMsg = 'Saved.';
+			},
 		);
 	}
 

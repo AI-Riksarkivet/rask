@@ -5,10 +5,12 @@
 	import { Button } from '@ui-kit/core/button';
 	import * as Command from '@ui-kit/core/command';
 	import { Kbd } from '@ui-kit/core/kbd';
+	import { leafSegment, parentNamespace } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
 	import { tableHref, type Scope } from '#lib/scope.ts';
 	import { failedRead } from '#lib/sidebar/tree.ts';
+	import Matched from './Matched.svelte';
 	import { SettledText } from '#lib/settled-text.svelte.ts';
 
 	let { scope }: { scope: Scope } = $props();
@@ -88,8 +90,20 @@
 				href={tableHref(scope, table.name)}
 				onSelect={() => openChange(false)}
 			>
-				<span class="truncate">{catalogPath(table.name)}</span>
+				<span class="flex min-w-0 items-baseline gap-2" title={catalogPath(table.name)}>
+					<span class="max-w-full shrink-0 truncate"
+						><Matched text={leafSegment(table.name)} match={text.settled} /></span
+					>
+					<span class="text-muted-foreground truncate text-xs"
+						><Matched text={catalogPath(parentNamespace(table.name))} match={text.settled} /></span
+					>
+				</span>
 			</Command.LinkItem>
 		{/each}
 	</Command.List>
+	{#if answer?.ok && answer.data.more}
+		<p class="text-muted-foreground border-t px-3 py-2 text-xs" role="status">
+			The first {tables.length} matches. Type more of the name.
+		</p>
+	{/if}
 </Command.Dialog>

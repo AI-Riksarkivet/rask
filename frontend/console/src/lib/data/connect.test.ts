@@ -49,6 +49,19 @@ print(table.count_rows())
 		expect(lancedb).toContain('print(db.list_tables(namespace_path=["acme", "bronze"]).tables)');
 	});
 
+	it('lists a warehouse’s namespaces with both clients', () => {
+		const { pylance, lancedb } = connectSnippets({
+			catalogUrl: 'https://lake.example/api/catalog',
+			id: 'acme',
+			kind: 'warehouse',
+			signIn: SIGN_IN,
+		});
+		expect(pylance).toContain(
+			'print(catalog.list_namespaces(ListNamespacesRequest(id=["acme"])).namespaces)',
+		);
+		expect(lancedb).toContain('print(db.list_namespaces(namespace_path=["acme"]).namespaces)');
+	});
+
 	it('names no audience where the release names none', () => {
 		const { pylance } = connectSnippets({
 			catalogUrl: 'https://lake.example/api/catalog',

@@ -2,14 +2,17 @@
 	// Confirms a warehouse's delete, for which its name must be typed. Mount it afresh for each opening, or a choice made
 	// for one warehouse carries over to the next.
 	//
-	// The first try asks for nothing more. A refusal then offers what would lift it: `cascade`, which drops the
-	// warehouse's namespaces with every table and namespace inside them and ends the restoring of what was dropped
-	// before, or `force`, which overrides deletion protection, of the warehouse and of what a cascade drops, but no
-	// permission. A cascade does not lift the refusal over files that wait for the purge. `purge_bucket` deletes the
-	// files too, so the bucket's name must be typed as well.
-	import { holdOf, protectedObject, type Hold } from '#lib/api/client.ts';
+	// The first try asks for nothing more. A refusal over what the warehouse holds then offers `cascade`, which drops its
+	// namespaces with every table and namespace inside them and ends the restoring of what was dropped before. A cascade
+	// does not lift the refusal over files that wait for the purge, nor the protection of something inside. `purge_bucket`
+	// deletes the files too, so the bucket's name must be typed as well.
+	import { goto } from '$app/navigation';
+	import { holdOf, protectedObject, type Hold, type Protected } from '#lib/api/client.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
+	import Link, { TEXT_LINK } from '#lib/Link.svelte';
 	import { plural } from '#lib/plural.ts';
+	import { namespaceHref, projectHref, tableHref } from '#lib/scope.ts';
+	import { onThisPage } from '#lib/this-page.ts';
 	import { unlessBusy } from '#lib/unless-busy.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
 	import * as Alert from '@ui-kit/core/alert';
@@ -26,49 +29,52 @@
 	let {
 		open = $bindable(false),
 		warehouse,
-		ondeleted,
+		onprotected,
 	}: {
 		open?: boolean;
-		/** `null` draws an empty dialog. */
-		warehouse: Warehouse | null;
-		ondeleted?: () => void;
+		warehouse: Warehouse;
+		/** The catalog says that the warehouse is protected, which its record did not. */
+		onprotected: () => void;
 	} = $props();
 
 	let busy = $state(false);
 	let problem = $state<string | null>(null);
 	/** What the last refusal over the warehouse's contents named. */
 	let hold = $state.raw<Hold | null>(null);
-	let blockedByProtection = $state(false);
+	/** What is protected inside the warehouse. */
+	let inside = $state.raw<Protected | null>(null);
 	let cascade = $state(false);
-	let force = $state(false);
 	let purge = $state(false);
 	let bucketTyped = $state('');
 	let typed = $state('');
 	let nameField = $state<HTMLInputElement | null>(null);
 	const armed = $derived(
-		warehouse !== null &&
-			namesMatch(typed, warehouse.id) &&
-			(!purge || namesMatch(bucketTyped, warehouse.bucket)),
+		namesMatch(typed, warehouse.id) && (!purge || namesMatch(bucketTyped, warehouse.bucket)),
 	);
 
 	async function submit(): Promise<void> {
 		const target = warehouse;
-		if (busy || !target || !armed) return;
+		if (busy || !armed) return;
 		busy = true;
 		problem = null;
+		inside = null;
+		// The reader can be on another page by the time this is answered.
+		const stillHere = onThisPage();
 		try {
 			const res = await deleteWarehouse({
 				id: target.id,
 				cascade,
 				purgeBucket: purge,
-				force,
 			});
 			if (res.ok) {
 				toast.success(`Deleted the warehouse ${res.data.id}`, {
 					description: doneInWords(res.data),
 				});
 				open = false;
-				ondeleted?.();
+				// Back must not open the page of a warehouse that is gone.
+				if (stillHere())
+					// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
+					await goto(projectHref(target.project, 'warehouses'), { replace: true });
 				return;
 			}
 			problem = writeFailed(
@@ -89,12 +95,12 @@
 					cascade = false;
 				}
 				const stopped = protectedObject(res);
-				if (stopped) {
-					blockedByProtection = true;
-					problem =
-						stopped.id === target.id
-							? 'Not deleted: the warehouse is protected.'
-							: `Not deleted: the ${stopped.kind === 'table' ? 'table' : 'namespace'} ${catalogPath(stopped.id)} in it is protected.`;
+				if (stopped?.id === target.id) {
+					onprotected();
+					problem = 'Not deleted: the warehouse is protected.';
+				} else if (stopped) {
+					inside = stopped;
+					problem = `Not deleted: a ${stopped.kind === 'table' ? 'table' : 'namespace'} in it is protected.`;
 				}
 			}
 		} finally {
@@ -144,123 +150,115 @@
 			nameField?.focus();
 		}}
 	>
-		{#if warehouse}
-			<Dialog.Title>Delete warehouse {warehouse.id}</Dialog.Title>
-			<Dialog.Description>
-				The warehouse leaves the catalog, with who may reach it. Its bucket <strong
-					>{warehouse.bucket}</strong
-				> and the files in it stay unless you delete them below, and nobody else can take the name or
-				the bucket. Creating the warehouse again opens it on the same bucket, without what is deleted
-				with it now.
-			</Dialog.Description>
+		<Dialog.Title>Delete warehouse {warehouse.id}</Dialog.Title>
+		<Dialog.Description>
+			The warehouse leaves the catalog, with who may reach it. Its bucket <strong
+				>{warehouse.bucket}</strong
+			> and the files in it stay unless you delete them below, and nobody else can take the name or the
+			bucket. Creating the warehouse again opens it on the same bucket, without what is deleted with it
+			now.
+		</Dialog.Description>
 
-			<div class="text-muted-foreground flex flex-col gap-3 text-sm">
-				{#if problem}
-					<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm">
-						<Alert.Title data-testid="delete-problem">{problem}</Alert.Title>
-					</Alert.Root>
-				{/if}
+		<div class="text-muted-foreground flex flex-col gap-3 text-sm">
+			{#if problem}
+				<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm">
+					<Alert.Title data-testid="delete-problem">{problem}</Alert.Title>
+				</Alert.Root>
+			{/if}
 
-				{#if hold}
-					<section class={OPTION} data-testid="delete-hold">
-						{#if hold.kind === 'children'}
-							<label class={CHECK}>
-								<Checkbox bind:checked={cascade} />
-								<span>Delete these too, and everything in them</span>
-							</label>
-						{:else if hold.kind === 'trash'}
-							<label class={CHECK}>
-								<Checkbox bind:checked={cascade} />
-								<span>Give up restoring these</span>
-							</label>
-						{:else}
-							<p class="text-foreground m-0">
-								Dropped for good, with files that are still in the bucket
-							</p>
-						{/if}
-						<ul class="text-foreground m-0 pl-[18px]" data-testid="hold-names">
-							{#each hold.names as name, i (i)}
-								<li>{catalogPath(name)}</li>
-							{/each}
-						</ul>
-						<p class="m-0">
-							{#if hold.kind === 'children'}
-								None of it can be restored afterwards, and neither can what was dropped in this
-								warehouse before. While the bucket stays, its files stay too, and a table can be
-								registered again from them.
-							{:else if hold.kind === 'trash'}
-								Once the warehouse is deleted, they can no longer be restored. While the bucket
-								stays, their files stay too, and a table can be registered again from them. To keep
-								one, close this and restore it from the trash on the warehouse’s page.
-							{:else}
-								Try again once maintenance has deleted them, or delete the bucket too.
-							{/if}
-						</p>
-					</section>
-				{/if}
-
-				{#if blockedByProtection}
-					<section class={OPTION}>
+			{#if hold}
+				<section class={OPTION} data-testid="delete-hold">
+					{#if hold.kind === 'children'}
 						<label class={CHECK}>
-							<Checkbox bind:checked={force} />
-							<span>Delete them although they are protected</span>
+							<Checkbox bind:checked={cascade} />
+							<span>Delete these too, and everything in them</span>
 						</label>
-						<p class="m-0">
-							Protection stops a delete by mistake. This overrides it, for the warehouse and for
-							everything in it.
+					{:else if hold.kind === 'trash'}
+						<label class={CHECK}>
+							<Checkbox bind:checked={cascade} />
+							<span>Give up restoring these</span>
+						</label>
+					{:else}
+						<p class="text-foreground m-0">
+							Dropped for good, with files that are still in the bucket
 						</p>
-					</section>
-				{/if}
-
-				<section class="{OPTION} border-destructive/40">
-					<label class={CHECK}>
-						<Checkbox bind:checked={purge} />
-						<span>Delete its bucket too, for good</span>
-					</label>
-					<p class="m-0">
-						Everything in {warehouse.bucket} is deleted then, and so is what its tables keep elsewhere.
-						It cannot be undone, and nothing else here deletes data.
-					</p>
-					{#if purge}
-						<Field.Root label="Type {warehouse.bucket} to confirm" class="mt-1">
-							{#snippet children(control)}
-								<Input
-									{...control}
-									bind:value={bucketTyped}
-									autocomplete="off"
-									spellcheck={false}
-								/>
-							{/snippet}
-						</Field.Root>
 					{/if}
+					<ul class="text-foreground m-0 pl-[18px]" data-testid="hold-names">
+						{#each hold.names as name, i (i)}
+							<li>{catalogPath(name)}</li>
+						{/each}
+					</ul>
+					<p class="m-0">
+						{#if hold.kind === 'children'}
+							None of it can be restored afterwards, and neither can what was dropped in this
+							warehouse before. While the bucket stays, its files stay too, and a table can be
+							registered again from them.
+						{:else if hold.kind === 'trash'}
+							Once the warehouse is deleted, they can no longer be restored. While the bucket stays,
+							their files stay too, and a table can be registered again from them. To keep one,
+							close this and restore it from the trash on the warehouse’s page.
+						{:else}
+							Try again once maintenance has deleted them, or delete the bucket too.
+						{/if}
+					</p>
 				</section>
-			</div>
+			{/if}
 
-			<form
-				class="flex flex-col gap-4"
-				onsubmit={(e) => {
-					e.preventDefault();
-					void submit();
-				}}
-			>
-				<Field.Root label="Type {warehouse.id} to confirm">
-					{#snippet children(control)}
-						<Input
-							{...control}
-							bind:ref={nameField}
-							bind:value={typed}
-							autocomplete="off"
-							spellcheck={false}
-						/>
-					{/snippet}
-				</Field.Root>
-				<div class="flex justify-end gap-2">
-					<Button variant="ghost" disabled={busy} onclick={() => (open = false)}>Cancel</Button>
-					<Button type="submit" variant="destructive" disabled={busy || !armed}>
-						{busy ? 'Deleting…' : purge ? 'Delete warehouse and bucket' : 'Delete warehouse'}
-					</Button>
-				</div>
-			</form>
-		{/if}
+			{#if inside}
+				<p class="text-foreground m-0" data-testid="delete-protected">
+					First clear the protection of <Link
+						class={TEXT_LINK}
+						href={(inside.kind === 'table' ? tableHref : namespaceHref)(
+							warehouse.project,
+							inside.id,
+						)}>{catalogPath(inside.id)}</Link
+					>, under Settings on its page.
+				</p>
+			{/if}
+
+			<section class="{OPTION} border-destructive/40">
+				<label class={CHECK}>
+					<Checkbox bind:checked={purge} />
+					<span>Delete its bucket too, for good</span>
+				</label>
+				<p class="m-0">
+					Everything in {warehouse.bucket} is deleted then, and so is what its tables keep elsewhere.
+					It cannot be undone, and nothing else here deletes data.
+				</p>
+				{#if purge}
+					<Field.Root label="Type {warehouse.bucket} to confirm" class="mt-1">
+						{#snippet children(control)}
+							<Input {...control} bind:value={bucketTyped} autocomplete="off" spellcheck={false} />
+						{/snippet}
+					</Field.Root>
+				{/if}
+			</section>
+		</div>
+
+		<form
+			class="flex flex-col gap-4"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void submit();
+			}}
+		>
+			<Field.Root label="Type {warehouse.id} to confirm">
+				{#snippet children(control)}
+					<Input
+						{...control}
+						bind:ref={nameField}
+						bind:value={typed}
+						autocomplete="off"
+						spellcheck={false}
+					/>
+				{/snippet}
+			</Field.Root>
+			<div class="flex justify-end gap-2">
+				<Button variant="ghost" disabled={busy} onclick={() => (open = false)}>Cancel</Button>
+				<Button type="submit" variant="destructive" disabled={busy || !armed}>
+					{busy ? 'Deleting…' : purge ? 'Delete warehouse and bucket' : 'Delete warehouse'}
+				</Button>
+			</div>
+		</form>
 	</Dialog.Content>
 </Dialog.Root>

@@ -166,7 +166,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 					source: ALICE,
 					target: TABLE_OBJ,
 					relation: 'owner',
-					since: '2026-12-03T10:15:00Z',
+					since: '2023-12-03T10:15:00Z',
 				},
 				{ source: ROLE_SUBJECT, target: TABLE_OBJ, relation: 'reader' },
 				{ source: TABLE_OBJ, target: SUB_OBJ, relation: 'parent' },
@@ -241,7 +241,7 @@ test('a table lists who can do what and through what, and an open row says why a
 	await expect(why).toContainText(
 		'dex~dana can see and read this table because they are a reader of namespace gold › sub, and everything in it inherits that.',
 	);
-	await expect(why).toContainText('Until 2099-01-02 03:04:05 UTC');
+	await expect(why).toContainText('Until 2 Jan 2099, 03:04');
 	await expect(why.getByTestId('access-path').getByRole('listitem')).toHaveText([
 		'Person dex~dana',
 		'reader Namespace sub',
@@ -341,15 +341,15 @@ test('the grants as they are stored and the catalog’s own action names stand b
 	await expect(heldBy('dex~alice')).toContainText('owner');
 	await expect(heldBy('dex~alice')).toContainText('this table');
 	await expect(
-		heldBy('dex~alice').getByRole('cell', { name: '2026-12-03', exact: true }).locator('time'),
-	).toHaveAttribute('title', '2026-12-03 10:15:00 UTC');
+		heldBy('dex~alice').getByRole('cell', { name: '3 Dec 2023', exact: true }).locator('time'),
+	).toHaveAttribute('title', '2023-12-03 10:15:00 UTC');
 	// The catalog gave no time for this one.
 	await expect(heldBy('dex~wendy').locator('time')).toHaveCount(0);
 	await expect(heldBy('role stewards').filter({ hasText: 'this table' })).toContainText('reader');
 	// Dana's grant is on the namespace, so it must not be listed for the table as well.
 	await expect(heldBy('dex~dana')).toHaveCount(1);
 	await expect(heldBy('dex~dana')).not.toContainText('this table');
-	await expect(heldBy('dex~dana')).toContainText('until 2099-01-02 03:04:05 UTC');
+	await expect(heldBy('dex~dana')).toContainText('until 2 Jan 2099, 03:04');
 	await expect(heldBy('dex~dana').getByRole('link')).toHaveText('namespace acme-wh › gold › sub');
 	await expect(heldBy('dex~dana').getByRole('link')).toHaveAttribute(
 		'href',
@@ -358,7 +358,7 @@ test('the grants as they are stored and the catalog’s own action names stand b
 	await expect(heldBy('dex~wendy')).toContainText('manage_grants');
 	await expect(
 		heldBy('dex~wendy').getByRole('link', { name: 'warehouse acme-wh' }),
-	).toHaveAttribute('href', '/projects/acme/warehouses/acme-wh');
+	).toHaveAttribute('href', '/projects/acme/warehouses/acme-wh?tab=access');
 	await expect(heldBy('role stewards').getByRole('link', { name: 'project acme' })).toHaveAttribute(
 		'href',
 		'/projects/acme/access',
@@ -455,24 +455,22 @@ test('a warehouse lists the grants on what is in it, and one on a dropped table 
 			changed: true,
 		},
 	});
-	await page.goto('/projects/acme/warehouses/acme-wh');
+	await page.goto('/projects/acme/warehouses/acme-wh?tab=access');
 	await page.getByRole('button', { name: /^As the catalog stores it/ }).click();
 	const within = page.getByTestId('grants-within');
 	const rowOf = (who: string) => within.getByRole('row').filter({ hasText: who });
-	await expect(rowOf('dex~alice')).toContainText('ended 2020-01-02 03:04:05 UTC');
+	await expect(rowOf('dex~alice')).toContainText('ended 2 Jan 2020, 03:04');
 	await expect(rowOf('dex~alice').getByRole('link')).toHaveText('table acme-wh › gold › sub › t');
 	await expect(
-		rowOf('dex~alice').getByRole('cell', { name: '2020-01-01', exact: true }),
+		rowOf('dex~alice').getByRole('cell', { name: '1 Jan 2020', exact: true }),
 	).toBeVisible();
 	await within.getByRole('button', { name: 'Show more grants' }).click();
-	await expect(rowOf('dex~erin')).toContainText(
-		'Dropped can be restored until 2099-02-03 04:05:06 UTC',
-	);
+	await expect(rowOf('dex~erin')).toContainText('Dropped can be restored until 3 Feb 2099, 04:05');
 	await expect(rowOf('dex~wendy')).toHaveCount(0);
 	await expect(within).toContainText(
 		'restoring it brings back all but the ones you take back here',
 	);
-	await expect(rowOf('dex~frank')).toContainText('could be restored until 2020-02-03 04:05:06 UTC');
+	await expect(rowOf('dex~frank')).toContainText('could be restored until 3 Feb 2020, 04:05');
 	const confirm = (name: string) =>
 		page.getByRole('alertdialog', { name }).getByRole('button', { name: 'Take back' }).click();
 	await rowOf('dex~frank')
@@ -545,7 +543,7 @@ test('the dialog offers the project’s roles and people, says what a level adds
 		'GET /management/v1/projects/acme/members': { status: 403, body: { detail: 'forbidden' } },
 		'GET /management/v1/projects/acme/roles': { status: 403, body: { detail: 'forbidden' } },
 	});
-	await page.goto('/projects/acme/warehouses/acme-wh');
+	await page.goto('/projects/acme/warehouses/acme-wh?tab=access');
 	await give.click();
 	await expect(dialog).toContainText(
 		'Project acme does not list its members: not visible to you; its roles: not visible to you. Paste an id for anyone else.',

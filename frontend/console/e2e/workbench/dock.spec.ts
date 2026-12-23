@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 import { tablesDoor } from '../mock-tables';
 import { warehouse } from '../warehouse';
 
-// The workbench, with sign-in off. The reads are answered with `page.route`, because without a bearer the state in the mock
+// The workbench's dock, with sign-in off, on a layout that the browser stored: the Tables and the Events panel side by side. The reads are answered with `page.route`, because without a bearer the state in the mock
 // catalog is shared with `catalog/shell-responsive.spec.ts`.
 
 const TABLES = ['db1$t', 'db1$u'];
@@ -20,10 +20,10 @@ const EVENTS = {
 				source: 'urn:rask:catalog',
 				type: 'rask.lineage.run.complete.v1',
 				subject: 'table:9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43',
-				time: '2026-11-11T10:00:00Z',
+				time: '2023-11-11T10:00:00Z',
 				data: {
 					eventType: 'COMPLETE',
-					eventTime: '2026-11-11T10:00:00+00:00',
+					eventTime: '2023-11-11T10:00:00+00:00',
 					run: { runId: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10', facets: {} },
 					job: { namespace: 'pipelines', name: 'bronze.ingest' },
 					outputs: [{ namespace: 'lance-namespace://localhost/api/catalog', name: 'db1$t' }],
@@ -58,6 +58,20 @@ async function answerReads(page: Page): Promise<{ hold: () => void }> {
 	return { hold: () => (held = true) };
 }
 
+test.beforeEach(async ({ context }) => {
+	await context.addInitScript(() => {
+		const key = 'rask-workbench:local';
+		const side = (tab: string) => ({ tabs: [tab], activeTabIndex: 0 });
+		const root = {
+			direction: 'horizontal',
+			views: [side('tables'), side('events')],
+			splitPoints: [0.5],
+		};
+		if (localStorage.getItem(key) === null)
+			localStorage.setItem(key, JSON.stringify({ layout: { root } }));
+	});
+});
+
 const tab = (page: Page, title: string) => page.getByRole('tab', { name: new RegExp(`^${title}`) });
 
 /** The titles of a tab list's tabs. The list names them in `aria-owns`; they are not inside it in the DOM. */
@@ -88,12 +102,14 @@ async function open(page: Page): Promise<{ hold: () => void }> {
 	return reads;
 }
 
-test('both panels render their data, side by side', async ({ page }) => {
+test('a layout stored with other panels than the first one’s is shown as it was, with their data', async ({
+	page,
+}) => {
 	await open(page);
 	await expect(page.getByRole('tablist')).toHaveCount(2);
 	await expect(tab(page, 'Tables')).toBeVisible();
 	await expect(tab(page, 'Events')).toBeVisible();
-	await expect(page.getByText('2026-11-11 10:00:00 UTC', { exact: true })).toBeVisible();
+	await expect(page.getByText('11 Nov 2023, 10:00', { exact: true })).toBeVisible();
 });
 
 test('a closed panel is offered by the panel picker and opens again', async ({ page }) => {
@@ -243,7 +259,7 @@ test("a panel's data is there again after its tab was switched away and back", a
 	await expect(page.getByRole('link', { name: leaf(TABLES[1]), exact: true })).toBeVisible();
 });
 
-test('the tables panel lists the first tables with their projects, says there may be more, and searches the rest', async ({
+test('the tables panel lists the first tables, each of which goes on the bench, says there may be more, and searches the rest', async ({
 	page,
 }) => {
 	await page.route('**/api/catalog/management/v1/projects', (route) =>
@@ -274,25 +290,37 @@ test('the tables panel lists the first tables with their projects, says there ma
 	// A table's id starts with its warehouse, which names its project.
 	const many = Array.from({ length: 130 }, (_, i) => `acme-wh$db1$t${String(i).padStart(3, '0')}`);
 	const asked: URLSearchParams[] = [];
-	await page.route(TABLES_READ, (route) => {
-		asked.push(new URL(route.request().url()).searchParams);
+	let answer = (): void => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	await page.route(TABLES_READ, async (route) => {
+		const { searchParams } = new URL(route.request().url());
+		// The field that names the table asks for fewer.
+		if (searchParams.get('limit') === '100') asked.push(searchParams);
+		if (searchParams.get('q') === 'DB2') await held;
 		return foundTables(route, [...many, 'globex-wh$db2$u']);
 	});
 	await page.goto('/workbench');
 	await expect(page.getByRole('link', { name: 't000', exact: true })).toHaveAttribute(
 		'href',
-		'/projects/acme/tables/acme-wh%24db1%24t000',
+		'/workbench?table=acme-wh%24db1%24t000',
 	);
-	await expect(page.getByTestId('tables-more')).toContainText('The first 100 tables by name.');
+	const more = page.getByTestId('tables-more');
+	await expect(more).toContainText('The list stops at 100 tables, in name order.');
 	// Five pages of 20, and nothing after the hundredth table.
 	expect(asked).toHaveLength(5);
 
+	const searched = page.waitForRequest((request) => request.url().includes('q=DB2'));
 	await page.getByPlaceholder('Search tables…').fill('DB2');
+	await searched;
+	// The tables of before stay until the search is answered, and how many there are is still not known.
+	await expect(more).toBeVisible();
+	await expect(page.getByTestId('list-count')).toHaveCount(0);
+	answer();
 	await expect(page.getByRole('link', { name: 'u', exact: true })).toHaveAttribute(
 		'href',
-		'/projects/globex/tables/globex-wh%24db2%24u',
+		'/workbench?table=globex-wh%24db2%24u',
 	);
-	await expect(page.getByTestId('tables-more')).toHaveCount(0);
+	await expect(more).toHaveCount(0);
 	await page.getByPlaceholder('Search tables…').fill('nothing');
 	await expect(page.getByText('No table you can see has “nothing” in its name.')).toBeVisible();
 });

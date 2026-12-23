@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
 import type { ApiResult } from '#lib/api/client.ts';
+import { ProtectionSchema, type Protection } from '#lib/data/protection.svelte.ts';
 import { catalogJSON, catalogListing, parsed } from '#lib/doors.ts';
 import type { ProjectSummary } from '../catalog';
 
@@ -30,6 +31,11 @@ const ProjectSchema = mirrors<Wire['ProjectResponse']>()(
 			}),
 		),
 		admins: v.array(v.string()),
+		/** The admins could not be read, so that an empty list says nothing. */
+		admins_unanswered: v.optional(v.boolean()),
+		/** The catalog refuses to delete it. */
+		protected: v.optional(v.boolean()),
+		protected_by: v.optional(v.nullable(v.string())),
 		/** The catalog refuses to delete or protect a project that is managed by `git`. */
 		managed_by: v.optional(v.picklist(['git', 'self'])),
 	}),
@@ -66,22 +72,34 @@ export const createProject = command(
 	},
 );
 
+/** A protected project cannot be deleted until the protection is cleared. Needs `can_administer`, and answers 403 for a
+ *  project that git declares. */
+export const setProjectProtection = command(
+	({ project, protect }) => `${protect ? 'Protect' : 'Clear the protection of'} project ${project}`,
+	v.object({ project: v.string(), protect: v.boolean() }),
+	async ({ project, protect }): Promise<ApiResult<Protection>> => {
+		const result = parsed(
+			await catalogJSON(`/management/v1/projects/${enc(project)}/protection`, {
+				method: 'POST',
+				body: JSON.stringify({ protected: protect }),
+			}),
+			ProtectionSchema,
+		);
+		fetchProject.refreshIfRead(project);
+		return result;
+	},
+);
+
 /** Deletes an empty project; its warehouses must be deleted first. Needs `can_administer`.
  *
  *  A 409 means that it still holds warehouses, listed in the problem's `holds`, or that it is protected. A 404 also
  *  covers a project the reader may not delete. The caller must leave the project's page. */
 export const deleteProject = command(
-	({ project, force }) => `${force ? 'Force-delete' : 'Delete'} project ${project}`,
-	v.object({
-		project: v.string(),
-		/** Deletes the project even when it is protected; it still has to be empty. */
-		force: v.optional(v.boolean()),
-	}),
-	async ({ project, force }): Promise<ApiResult<{ project: string; tuples_revoked: number }>> => {
+	(project) => `Delete project ${project}`,
+	v.string(),
+	async (project): Promise<ApiResult<{ project: string; tuples_revoked: number }>> => {
 		const result = parsed(
-			await catalogJSON(`/management/v1/projects/${enc(project)}${force ? '?force=true' : ''}`, {
-				method: 'DELETE',
-			}),
+			await catalogJSON(`/management/v1/projects/${enc(project)}`, { method: 'DELETE' }),
 			DeleteProjectSchema,
 		);
 		fetchVisibleProjects.refreshIfRead();

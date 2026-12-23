@@ -7,7 +7,7 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import Link, { TEXT_LINK } from '#lib/Link.svelte';
 	import { fetchObjectTuples, fetchStoredRole } from '#lib/remote/access.api.ts';
-	import { accessHref, projectHref } from '#lib/scope.ts';
+	import { accessHref, roleHref } from '#lib/scope.ts';
 	import { MANAGED_SWITCH, type Tuple } from '../access.ts';
 	import { kindWords } from './asked-words.ts';
 	import { idType } from './graph.ts';
@@ -63,9 +63,7 @@
 
 	const roleRead = $derived(type === 'role' ? fetchStoredRole(id) : null);
 	const project = $derived(roleRead?.current?.project ?? null);
-	const href = $derived(
-		project === null ? accessHref(null, kind, id) : projectHref(project, 'roles'),
-	);
+	const href = $derived(project === null ? accessHref(null, kind, id) : roleHref(project, id));
 
 	let outcome = $state<{ ok: boolean; text: string } | null>(null);
 	let leaving = $state.raw<Tuple | null>(null);

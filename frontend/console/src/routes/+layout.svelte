@@ -17,8 +17,8 @@
 	import { ancestorReads } from '#lib/pages/ancestors.ts';
 	import { missingObject } from '#lib/pages/missing-object.svelte.ts';
 	import { isEstateAdmin } from '#lib/estate-admin.ts';
-	import { fetchServedWarehouses, fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
-	import { estateWarehouseIds } from '#lib/data/project-of.ts';
+	import { fetchEstateWarehouses } from '#lib/data/remote/warehouses.api.ts';
+	import { fetchProject } from '#lib/remote/warehouses.api.ts';
 	import ProjectSwitcher from '#lib/sidebar/ProjectSwitcher.svelte';
 	import { ancestorNodes, rowOf } from '#lib/sidebar/tree.ts';
 	import WarehouseTree from '#lib/sidebar/WarehouseTree.svelte';
@@ -30,20 +30,19 @@
 
 	/** The open project. Only the address decides it (ADR 0236). */
 	const project = $derived(page.params.project ?? null);
+	const projectRead = $derived(project === null ? null : fetchProject(project));
+	/** The open project for the menus, which offer nothing of one that the catalog does not show this reader. */
+	const shownProject = $derived.by(() => {
+		const answer = projectRead?.current;
+		return answer?.ok === false && [403, 404].includes(answer.status) ? null : project;
+	});
 
-	// The estate's own warehouses, which belong to no project: the root lists them and the registry does not. Only an
-	// estate admin sees them in the sidebar.
-	const estateReads = $derived(
-		isEstateAdmin(data.me)
-			? { served: fetchServedWarehouses(), registered: fetchWarehouses() }
-			: null,
-	);
-	const estateWarehouses = $derived(
-		estateWarehouseIds(estateReads?.served.current, estateReads?.registered.current) ?? [],
-	);
+	// Only an estate admin sees the estate's own warehouses in the sidebar.
+	const estateRead = $derived(isEstateAdmin(data.me) ? fetchEstateWarehouses() : null);
+	const estateWarehouses = $derived(estateRead?.current?.ok ? estateRead.current.data : []);
 
 	const pageNav = $derived(
-		consoleSidebar(data.me, project, { tree: warehouseTree, estateWarehouses }),
+		consoleSidebar(data.me, shownProject, { tree: warehouseTree, estateWarehouses }),
 	);
 
 	// Kept here, so that the tree is as the reader left it when they come back from a page without it.
@@ -63,7 +62,7 @@
 		};
 	});
 	const pane = $derived(
-		inCatalog(page.route.id)
+		inCatalog(page.route.id) && shownProject === project
 			? { title: PROJECT_PAGE_NAMES.warehouses, content: warehouseTree }
 			: null,
 	);
@@ -153,7 +152,7 @@
 {/snippet}
 
 {#snippet switcher()}
-	<ProjectSwitcher me={data.me} {project} />
+	<ProjectSwitcher me={data.me} project={shownProject} />
 {/snippet}
 
 {#if signingIn}

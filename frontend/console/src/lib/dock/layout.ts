@@ -11,6 +11,9 @@ import {
 
 /** In the order the panel picker lists them. */
 export const PANELS = [
+	{ id: 'rows', title: 'Rows', keywords: ['rows', 'preview', 'data', 'columns'] },
+	{ id: 'versions', title: 'Versions', keywords: ['versions', 'history', 'commits'] },
+	{ id: 'lineage', title: 'Lineage', keywords: ['lineage', 'sources', 'jobs'] },
 	{ id: 'tables', title: 'Tables', keywords: ['tables', 'catalog', 'registry', 'namespace'] },
 	{ id: 'events', title: 'Events', keywords: ['events', 'feed', 'commits', 'log'] },
 ] as const satisfies readonly { id: string; title: string; keywords: readonly string[] }[];
@@ -23,15 +26,23 @@ export function isPanelId(id: string): id is PanelId {
 	return PANEL_IDS.has(id);
 }
 
+/** One table from three sides. The other panels are closed, and the picker offers them. */
 export function defaultLayout(): LayoutConfig {
 	return {
 		root: {
 			direction: 'horizontal',
 			views: [
-				{ tabs: ['tables'], activeTabIndex: 0 },
-				{ tabs: ['events'], activeTabIndex: 0 },
+				{ tabs: ['rows'], activeTabIndex: 0 },
+				{
+					direction: 'vertical',
+					views: [
+						{ tabs: ['versions'], activeTabIndex: 0 },
+						{ tabs: ['lineage'], activeTabIndex: 0 },
+					],
+					splitPoints: [0.55],
+				},
 			],
-			splitPoints: [0.5],
+			splitPoints: [0.55],
 		},
 	};
 }

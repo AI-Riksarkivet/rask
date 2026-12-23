@@ -1,7 +1,6 @@
 <script lang="ts">
 	// A project's own maintenance policy, to set, edit or remove, and the table and namespace policies inside
-	// the project that override it. The caller keys this section by project, or a draft opened on one project
-	// would be saved on another.
+	// the project that override it.
 	//
 	// A failed read never shows as "no policy": saving then would overwrite a stored policy nobody saw. The catalog
 	// lists the policies only to whoever may set the project's, so the controls ask nothing more.
@@ -19,6 +18,7 @@
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import PolicyBadges from '#lib/data/PolicyBadges.svelte';
 	import PolicyFields from '#lib/data/PolicyFields.svelte';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import {
 		ALWAYS_KEPT,
@@ -48,8 +48,7 @@
 	const answer = $derived(read.current);
 	const policies = $derived(answer?.ok ? answer.data : null);
 	const part = $derived.by((): 'loading' | 'ok' | 'denied' | 'unavailable' => {
-		if (read.error !== undefined) return 'unavailable';
-		if (answer === undefined) return 'loading';
+		if (answer === undefined) return read.error === undefined ? 'loading' : 'unavailable';
 		if (answer.ok) return 'ok';
 		if (answer.status === 401 || answer.status === 403) return 'denied';
 		return 'unavailable';
@@ -70,6 +69,11 @@
 	let writeError = $state<string | null>(null);
 	let opened = $state.raw<PolicyDraft>(policyDraftOf(null));
 	let draft = $state<PolicyDraft>(policyDraftOf(null));
+
+	formInPanel({
+		typed: () => editing && JSON.stringify(draft) !== JSON.stringify(opened),
+		busy: () => busy,
+	});
 
 	function startEdit(): void {
 		opened = policyDraftOf(ownPolicy);
@@ -123,8 +127,7 @@
 	}
 </script>
 
-<section class="mb-6 flex flex-col gap-2">
-	<h2 class="text-base">Maintenance</h2>
+<section class="flex flex-col gap-2">
 	<p class="text-muted-foreground max-w-[78ch] text-sm">
 		The project’s policy covers every table in all its warehouses, those added later included,
 		unless the table or a namespace above it has a policy. <strong

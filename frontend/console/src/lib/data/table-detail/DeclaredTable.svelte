@@ -5,7 +5,6 @@
 	import * as Field from '@ui-kit/core/field';
 	import { Textarea } from '@ui-kit/core/textarea';
 	import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';
-	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
 	import { createTableWithRows } from '../catalog';
@@ -82,7 +81,6 @@
 		first write fixes its schema. Whoever may add tables to its namespace makes it, here or through
 		the catalog's Lance REST namespace from any client.
 	</p>
-	<WriteGateNote gates={gates.all} />
 	{#if gates.may('can_create_table')}<form
 			class="flex flex-col gap-1.5"
 			onsubmit={(e) => {

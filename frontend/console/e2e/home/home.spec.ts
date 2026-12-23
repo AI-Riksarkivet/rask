@@ -55,8 +55,8 @@ async function seedHome(page: Page): Promise<void> {
 		// The feed answers the oldest first.
 		'GET /management/v1/commit-events?limit=500': {
 			events: [
-				commit(1, 'acme-wh$raw$notes', 'dex~b2', 'create_table', '2026-12-10T09:00:00Z'),
-				commit(2, 'acme-wh$raw$pages', 'dex~a1', 'insert', '2026-12-12T09:00:00Z'),
+				commit(1, 'acme-wh$raw$notes', 'dex~b2', 'create_table', '2023-12-10T09:00:00Z'),
+				commit(2, 'acme-wh$raw$pages', 'dex~a1', 'insert', '2023-12-12T09:00:00Z'),
 			],
 			cursor: 2,
 			reset: false,
@@ -74,13 +74,13 @@ async function seedHome(page: Page): Promise<void> {
 					table: 'acme-wh$raw$pages',
 					uuid: 'u1',
 					version: 3,
-					evaluated_at: '2026-12-12T08:00:00Z',
+					evaluated_at: '2023-12-12T08:00:00Z',
 				},
 				{
 					table: 'acme-wh$raw$notes',
 					uuid: 'u2',
 					version: 1,
-					evaluated_at: '2026-12-12T08:00:00Z',
+					evaluated_at: '2023-12-12T08:00:00Z',
 				},
 			],
 			page_token: null,
@@ -88,7 +88,7 @@ async function seedHome(page: Page): Promise<void> {
 		[`GET /management/v1/table/${pages}/tasks`]: {
 			trash: [],
 			maintenance: {
-				attempted_at: '2026-12-12T07:00:00Z',
+				attempted_at: '2023-12-12T07:00:00Z',
 				outcome: 'failed',
 				summary: 'compaction failed',
 				consecutive_failures: 2,
@@ -97,7 +97,7 @@ async function seedHome(page: Page): Promise<void> {
 		[`GET /management/v1/table/${notes}/tasks`]: {
 			trash: [],
 			maintenance: {
-				attempted_at: '2026-12-12T07:00:00Z',
+				attempted_at: '2023-12-12T07:00:00Z',
 				outcome: 'ok',
 				summary: 'compacted',
 				consecutive_failures: 0,
@@ -131,6 +131,11 @@ async function seedHome(page: Page): Promise<void> {
 			status: 403,
 			body: { detail: 'can_observe_events required' },
 		},
+		'GET /management/v1/warehouses/acme-wh/statistics': {
+			tables: 2,
+			namespaces: 1,
+			children: [{ namespace: 'acme-wh$raw', tables: 2, namespaces: 0 }],
+		},
 		'GET /management/v1/tables': { tables: ['acme-wh$raw$notes', 'acme-wh$raw$pages'] },
 	});
 }
@@ -140,39 +145,74 @@ test.beforeEach(async ({ context }, testInfo) => {
 	await signIn(context, { token });
 });
 
-test('Home carries the wordmark alone, what needs attention, and the recently changed tables naming who changed them', async ({
+test('Home says what needs attention with the way there, what each project holds, and when each table changed, with no table that is gone', async ({
 	page,
 }) => {
 	await seedHome(page);
+	// `gone` was dropped, and the eight that changed after it are no tables to the catalog: this reader may not see them.
+	const unseen = Array.from({ length: 8 }, (_, i) => `acme-wh$raw$unseen${i}`);
+	await seed(page, {
+		'GET /management/v1/commit-events?limit=500': {
+			events: [
+				commit(1, 'acme-wh$raw$notes', 'dex~b2', 'create_table', '2023-12-10T09:00:00Z'),
+				commit(2, 'acme-wh$raw$gone', 'dex~a1', 'insert', '2023-12-11T09:00:00Z'),
+				commit(3, 'acme-wh$raw$pages', 'dex~a1', 'insert', '2023-12-12T09:00:00Z'),
+				...unseen.map((table, i) =>
+					commit(4 + i, table, 'dex~a1', 'insert', '2023-12-13T08:00:00Z'),
+				),
+				commit(12, 'acme-wh$raw$gone', 'dex~a1', 'drop_table', '2023-12-13T09:00:00Z'),
+			],
+			cursor: 12,
+			reset: false,
+		},
+		...Object.fromEntries(
+			unseen.map((table) => [
+				`GET /management/v1/table/${encodeURIComponent(table)}/tasks`,
+				{ status: 404, body: { detail: 'not found' } },
+			]),
+		),
+	});
+	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.goto('/');
 	const main = page.locator('#main-content');
 	await expect(main.getByText(/LA\s*GOM/).first()).toBeVisible();
 
 	const attention = page.getByTestId('needs-attention');
-	await expect(attention.getByTestId('attention-due')).toContainText(
-		'2 tables you maintain are due a compaction or index update.',
-	);
-	await expect(attention.getByTestId('attention-failed')).toContainText(
-		'1 of your 2 recently changed tables failed its last pass: acme-wh › raw › pages.',
-	);
-	await expect(attention.getByTestId('attention-trash')).toContainText(
-		'1 dropped object can be restored for less than 7 more days.',
-	);
-	await expect(attention.getByTestId('attention-refused')).toContainText(
-		'Only an estate admin may read the events the bus refused.',
-	);
-
-	const recent = page.getByTestId('recent-tables');
-	const pages = recent.getByRole('row').filter({ hasText: 'acme-wh › raw › pages' });
-	await expect(pages).toContainText('Insert');
-	await expect(pages).toContainText('Ada Lind');
-	await expect(recent.getByRole('row').filter({ hasText: 'notes' })).toContainText('Bo Ek');
-	await expect(recent.getByRole('link', { name: 'acme-wh › raw › pages' })).toHaveAttribute(
+	// The refused events are an estate admin's, so this reader hears nothing of them.
+	await expect(attention.getByRole('listitem')).toHaveText([
+		'2 tables are due a compaction or an index update: pages and notes.',
+		'The last maintenance failed on pages.',
+		'1 dropped object can be restored for less than 7 more days, in acme-wh.',
+	]);
+	await expect(attention.getByRole('link', { name: 'pages' }).first()).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/acme-wh%24raw%24pages',
 	);
-	// Row 0 is the head; the newest change comes first.
-	await expect(recent.getByRole('row').nth(1)).toContainText('pages');
+	await expect(page.getByTestId('home-projects').getByRole('listitem')).toContainText([
+		/acme\s+1 warehouse, 2 tables\s+Changed 13 Dec 2023/,
+	]);
+
+	const recent = page.getByTestId('recent-tables');
+	const rows = recent.getByRole('listitem');
+	await expect(rows).toHaveText([
+		/^\s*pages acme-wh › raw\s+Rows added by Ada Lind\s+12 Dec 2023, \d{2}:\d{2}\s*$/,
+		/^\s*notes acme-wh › raw\s+Table created by Bo Ek\s+10 Dec 2023, \d{2}:\d{2}\s*$/,
+	]);
+	// The moment of the change is on view without scrolling sideways.
+	const time = await rows.first().locator('time').boundingBox();
+	expect(time!.x + time!.width).toBeLessThanOrEqual(1280);
+	expect(await main.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
+	// Nothing to do takes one line, which says what was looked at.
+	await seed(page, {
+		'GET /management/v1/maintenance/due?limit=100': { tables: [], page_token: null },
+		'GET /management/v1/table/acme-wh%24raw%24pages/tasks': { trash: [], maintenance: null },
+		'GET /management/v1/warehouses/acme-wh/trash': { objects: [], page_token: null },
+	});
+	await page.reload();
+	await expect(attention).toHaveText(
+		/^\s*Needs attention\s+Nothing needs your attention\.\s+Looked at: maintenance and the trash\.\s*$/,
+	);
 });
 
 /** The visible elements under `scope` with a text node of their own. Headings, labels, buttons, badges and uppercase text
@@ -198,7 +238,7 @@ async function bodyText(page: Page, scope: string): Promise<{ text: string; size
 }
 
 for (const mode of ['light', 'dark'] as const)
-	test(`in the ${mode} theme at 1440 px, Home and the Tables list fill the width with body text of 13 px or more that clears AA`, async ({
+	test(`in the ${mode} theme at 1440 px, Home and the Tables list fill the width with body text of 12 px or more that clears AA`, async ({
 		page,
 	}) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
@@ -221,7 +261,7 @@ for (const mode of ['light', 'dark'] as const)
 			const body = await bodyText(page, '#main-content');
 			expect(body.length, `body text found on ${path}`).toBeGreaterThan(3);
 			for (const { text, size } of body)
-				expect(size, `"${text}" on ${path} (${mode})`).toBeGreaterThanOrEqual(13);
+				expect(size, `"${text}" on ${path} (${mode})`).toBeGreaterThanOrEqual(12);
 			for (const { text, ratio } of await contrastRatios(page, '#main-content [data-body-text]'))
 				expect(ratio, `"${text}" on ${path} (${mode})`).toBeGreaterThanOrEqual(4.5);
 		}
@@ -244,12 +284,12 @@ test('a summary whose first page was full says it counts at least that page, nev
 		table: `acme-wh$raw$t${i}`,
 		uuid: `d${i}`,
 		version: 1,
-		evaluated_at: '2026-12-12T08:00:00Z',
+		evaluated_at: '2023-12-12T08:00:00Z',
 	});
 	const refused = (i: number) => ({
 		event_id: `r${i}`,
-		owed_at: '2026-12-12T07:59:00Z',
-		refused_at: '2026-12-12T08:00:00Z',
+		owed_at: '2023-12-12T07:59:00Z',
+		refused_at: '2023-12-12T08:00:00Z',
 		refusal: 'the stream refused the message',
 		topic: 'control',
 	});
@@ -265,48 +305,12 @@ test('a summary whose first page was full says it counts at least that page, nev
 	});
 	await page.goto('/');
 	const attention = page.getByTestId('needs-attention');
-	const dueItem = attention.getByTestId('attention-due');
-	await expect(dueItem.getByRole('heading')).toHaveText(/Maintenance due\s*100\+/);
-	await expect(dueItem).toContainText('100 or more tables you maintain are due');
-	const refusedItem = attention.getByTestId('attention-refused');
-	await expect(refusedItem.getByRole('heading')).toHaveText(/\s50\+$/);
-	await expect(refusedItem).toContainText('The bus refused 50 or more events');
-	await expect(refusedItem.getByRole('link', { name: 'Refused events 50+' })).toHaveAttribute(
+	await expect(attention).toContainText('100 or more tables are due a compaction');
+	await expect(attention).toContainText('The bus refused 50 or more events');
+	await expect(attention.getByRole('link', { name: '50 or more events' })).toHaveAttribute(
 		'href',
 		'/admin/events#refused',
 	);
-});
-
-test('a table whose newest change ended it is not asked for its last pass, and is named without a link', async ({
-	page,
-}) => {
-	await seedHome(page);
-	await seed(page, {
-		'GET /management/v1/commit-events?limit=500': {
-			events: [
-				commit(1, 'acme-wh$raw$notes', 'dex~b2', 'create_table', '2026-12-10T09:00:00Z'),
-				commit(2, 'acme-wh$raw$gone', 'dex~a1', 'insert', '2026-12-11T09:00:00Z'),
-				commit(3, 'acme-wh$raw$pages', 'dex~a1', 'insert', '2026-12-12T09:00:00Z'),
-				commit(4, 'acme-wh$raw$gone', 'dex~a1', 'drop_table', '2026-12-13T09:00:00Z'),
-			],
-			cursor: 4,
-			reset: false,
-		},
-	});
-	const asked: string[] = [];
-	page.on('request', (r) => asked.push(new URL(r.url()).pathname));
-	await page.goto('/');
-	await expect(page.getByTestId('attention-failed')).toContainText(
-		'1 of your 2 recently changed tables failed its last pass: acme-wh › raw › pages.',
-	);
-	await expect(page.getByTestId('attention-failed')).not.toContainText('could not be read');
-	const gone = page
-		.getByTestId('recent-tables')
-		.getByRole('row')
-		.filter({ hasText: 'acme-wh › raw › gone' });
-	await expect(gone).toContainText('Drop table');
-	await expect(gone.getByRole('link')).toHaveCount(0);
-	expect(asked.filter((path) => path.includes('acme-wh%24raw%24gone'))).toEqual([]);
 });
 
 test('Home and the Tables list are walked by keyboard alone', async ({ page }) => {

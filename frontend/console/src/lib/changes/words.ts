@@ -5,7 +5,14 @@ import { catalogPath } from '#lib/catalog-trail.ts';
 import { leafSegment, warehouseOf } from '#lib/api/identifiers.ts';
 import { versionSearch } from '#lib/data/provenance.ts';
 import { figure, plural } from '#lib/plural.ts';
-import { objectHref, projectHref, tableHref, warehouseHref, type Scope } from '#lib/scope.ts';
+import {
+	objectHref,
+	projectHref,
+	roleHref,
+	tableHref,
+	warehouseHref,
+	type Scope,
+} from '#lib/scope.ts';
 import { listed, type Piece } from '#lib/sentence.ts';
 import type { Actor, Change, Thing, ThingKind } from './change.ts';
 
@@ -23,9 +30,9 @@ const ofKind = (n: number, kind: ThingKind): string => plural(n, kind, PLURALS[k
 
 const idOf = (ref: string): string => ref.slice(ref.indexOf(':') + 1);
 
-function hrefOf({ kind, page, project }: Thing, names: Names): string | undefined {
+function hrefOf({ kind, ref, page, project }: Thing, names: Names): string | undefined {
 	if (kind === 'role')
-		return page === null || project === null ? undefined : projectHref(project, 'roles');
+		return page === null || project === null ? undefined : roleHref(project, idOf(ref));
 	if (page === null) return undefined;
 	switch (kind) {
 		case 'project':

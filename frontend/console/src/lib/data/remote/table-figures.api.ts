@@ -3,20 +3,22 @@
  * so read them only for the rows on screen.
  */
 import * as v from 'valibot';
-import type { ApiResult } from '#lib/api/client.ts';
+import type { ApiFailure, ApiResult } from '#lib/api/client.ts';
 import { catalogJSON, parsed } from '#lib/doors.ts';
+import { query } from '#lib/reads.svelte.ts';
 
 /** Tables read at once, across every list on the page. */
 const FIGURES_IN_FLIGHT = 4;
 
-/** `null` where the table has none: a declared table holds no data. */
+/** Each is `null` where the table has none, as a declared one holds no data, and `undefined` where it could not be
+ *  read. */
 export type TableFigures = {
-	rows: number | null;
-	bytes: number | null;
+	rows: number | null | undefined;
+	bytes: number | null | undefined;
 	/** The newest version's commit time. */
-	modified: string | null;
-	/** The commit log could not be read, so `modified` is unknown. */
-	modifiedUnread: boolean;
+	modified: string | null | undefined;
+	/** The requests behind this that failed, for the data layer, which looks for one that got no answer. */
+	failed: readonly ApiFailure[];
 };
 
 const StatsSchema = v.looseObject({
@@ -43,10 +45,17 @@ async function seat<T>(run: () => Promise<T>): Promise<T> {
 
 const enc = encodeURIComponent;
 
-/** One table's figures. A 404 means a declared table with no data; any other failure of the stats read is
- *  returned. */
-export function readTableFigures(table: string): Promise<ApiResult<TableFigures>> {
-	return seat(async () => {
+/** A 404 is a declared table, which holds no data. */
+function figureOf<T, F>(
+	answer: ApiResult<T>,
+	pick: (data: T) => F | null | undefined,
+): F | null | undefined {
+	if (answer.ok) return pick(answer.data) ?? null;
+	return answer.status === 404 ? null : undefined;
+}
+
+export const fetchTableFigures = query(v.string(), (table): Promise<TableFigures> =>
+	seat(async () => {
 		const [stats, newest] = await Promise.all([
 			catalogJSON(`/v1/table/${enc(table)}/stats`, { method: 'POST' }).then((res) =>
 				parsed(res, StatsSchema),
@@ -55,15 +64,11 @@ export function readTableFigures(table: string): Promise<ApiResult<TableFigures>
 				parsed(res, NewestSchema),
 			),
 		]);
-		if (!stats.ok && stats.status !== 404) return stats;
 		return {
-			ok: true,
-			data: {
-				rows: stats.ok ? (stats.data.num_rows ?? null) : null,
-				bytes: stats.ok ? (stats.data.total_bytes ?? null) : null,
-				modified: newest.ok ? (newest.data.versions[0]?.timestamp ?? null) : null,
-				modifiedUnread: !newest.ok && newest.status !== 404,
-			},
+			rows: figureOf(stats, (s) => s.num_rows),
+			bytes: figureOf(stats, (s) => s.total_bytes),
+			modified: figureOf(newest, (n) => n.versions[0]?.timestamp),
+			failed: [stats, newest].flatMap((answer) => (answer.ok ? [] : [answer])),
 		};
-	});
-}
+	}),
+);

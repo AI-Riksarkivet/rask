@@ -2,7 +2,7 @@
  * The project a catalog object belongs to: every id begins with its warehouse, and a warehouse's record names
  * its project. The estate's own warehouse has no record and belongs to no project.
  */
-import type { ApiResult } from '#lib/api/client.ts';
+
 import { warehouseOf } from '#lib/api/identifiers.ts';
 import type { Warehouse } from './catalog.ts';
 
@@ -43,17 +43,4 @@ export function readFailure(read: string, failure: { status: number; detail: str
 	if (failure.status === 0) return `the ${read} read could not reach the catalog`;
 	const detail = failure.detail ? `: ${failure.detail}` : '';
 	return `the ${read} read answered HTTP ${failure.status}${detail}`;
-}
-
-/**
- * The warehouses no project owns: those the root listing (`served`) names and the registry holds no record of.
- * No door names the estate's own warehouse. Null until both reads answered.
- */
-export function estateWarehouseIds(
-	served: ApiResult<{ namespaces: readonly string[] }> | undefined,
-	registered: ApiResult<readonly { id: string }[]> | undefined,
-): string[] | null {
-	if (!served?.ok || !registered?.ok) return null;
-	const known = new Set(registered.data.map((w) => w.id));
-	return served.data.namespaces.filter((id) => !known.has(id));
 }

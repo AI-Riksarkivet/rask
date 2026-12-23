@@ -7,6 +7,7 @@ import type { ApiResult } from '#lib/api/client.ts';
 import type { Me } from '#lib/api/me.ts';
 import { fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
 import { failedInWords } from '#lib/failed-in-words.ts';
+import { plural } from '#lib/plural.ts';
 import { fetchVisibleProjects } from '#lib/remote/warehouses.api.ts';
 
 /** `role` is null when the reader reaches the project by a grant or as an estate observer; `warehouses`
@@ -16,6 +17,10 @@ export type ReachableProject = {
 	role: 'admin' | 'member' | null;
 	warehouses: number | null;
 };
+
+/** How many warehouses a project has, as `2 warehouses`. */
+export const warehousesInWords = (n: number): string =>
+	n === 0 ? 'No warehouse yet' : plural(n, 'warehouse');
 
 /** A listing that did not answer, and why, in words. */
 export type FailedListing = { listing: string; reason: string };
@@ -57,7 +62,7 @@ function reachableProjects(
 }
 
 /** The reachable projects as the listings answer; `retry` reads both again. */
-export function readReachable(me: Me): { readonly state: Reachable; retry: () => void } {
+export function readReachable(me: Me): { readonly state: Reachable; retry: () => Promise<void> } {
 	const visible = fetchVisibleProjects();
 	const warehouses = fetchWarehouses();
 	// A read that threw has no answer: said as unreachable, or the page would wait for ever.
@@ -68,9 +73,8 @@ export function readReachable(me: Me): { readonly state: Reachable; retry: () =>
 		get state() {
 			return reachableProjects(me, settled(visible), settled(warehouses));
 		},
-		retry: () => {
-			void visible.refresh();
-			void warehouses.refresh();
+		retry: async () => {
+			await Promise.all([visible.refresh(), warehouses.refresh()]);
 		},
 	};
 }

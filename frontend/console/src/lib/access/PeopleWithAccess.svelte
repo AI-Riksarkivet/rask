@@ -16,7 +16,7 @@
 	import Link, { TEXT_LINK } from '#lib/Link.svelte';
 	import { roleIdOf } from '#lib/remote/people.api.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
-	import { accessHref, projectHref, scopeOf } from '#lib/scope.ts';
+	import { accessHref, projectHref, roleHref, scopeOf } from '#lib/scope.ts';
 	import { endsInWords } from './levels.ts';
 	import OneWay from './OneWay.svelte';
 	import OpeningRow from './OpeningRow.svelte';
@@ -201,7 +201,7 @@
 	{@const role = way.roles[0]}
 	{@const above = level && accessHref(scopeOf(page.params), level.kind, level.id)}
 	{#if role !== undefined && reach.project !== null}
-		<Link class={TEXT_LINK} href={projectHref(reach.project, 'roles')}>Who is in the role</Link>
+		<Link class={TEXT_LINK} href={roleHref(reach.project, role)}>Who is in the role</Link>
 	{/if}
 	{#if level?.kind === 'project'}
 		<Link class={TEXT_LINK} href={projectHref(level.id, role === undefined ? 'members' : 'access')}>

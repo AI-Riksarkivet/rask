@@ -21,7 +21,7 @@ const FOUND = [
 	{ name: 'acme-gold$sales$catalog_v2', uuid: '6f1c8a52-1d0e-4a4b-9a55-0b5d0c3f9e02' },
 ].map((table) => ({ ...table, protected: false }));
 
-test('⌘K or Ctrl+K opens the palette, the catalog finds the tables by name, and Enter goes to one', async ({
+test('⌘K or Ctrl+K opens the palette, the catalog finds the tables by name, says when there are more, and Enter goes to one', async ({
 	page,
 }) => {
 	const searched: string[] = [];
@@ -32,6 +32,15 @@ test('⌘K or Ctrl+K opens the palette, the catalog finds the tables by name, an
 		if (path === '/management/v1/tables') {
 			const q = url.searchParams.get('q') ?? '';
 			searched.push(q);
+			if (q === 'many')
+				return json(route, {
+					tables: Array.from({ length: 21 }, (_, i) => ({
+						name: `acme-gold$sales$many_${i}`,
+						uuid: `many-${i}`,
+						protected: false,
+					})),
+					page_token: null,
+				});
 			return json(route, { tables: FOUND.filter((t) => t.name.includes(q)), page_token: null });
 		}
 		if (path === '/management/v1/warehouses/acme-gold') return json(route, WAREHOUSE);
@@ -50,9 +59,10 @@ test('⌘K or Ctrl+K opens the palette, the catalog finds the tables by name, an
 
 	await palette.getByLabel('Jump to a table').fill('catalog');
 	await expect(palette.getByRole('option')).toHaveText([
-		'acme-gold › sales › catalog',
-		'acme-gold › sales › catalog_v2',
+		'catalog acme-gold › sales',
+		'catalog_v2 acme-gold › sales',
 	]);
+	await expect(palette.getByRole('option').last().locator('mark')).toHaveText('catalog');
 	// One search, sent when the typing has stopped.
 	expect(searched).toEqual(['catalog']);
 	await expect(palette.getByRole('option').first()).toHaveAttribute(
@@ -65,11 +75,16 @@ test('⌘K or Ctrl+K opens the palette, the catalog finds the tables by name, an
 	await expect(palette.getByRole('option')).toHaveCount(0);
 	await page.keyboard.press('Enter');
 	await expect(page).toHaveURL(/\/projects\/acme$/);
-	await expect(palette.getByRole('option')).toHaveText(['acme-gold › sales › catalog_v2']);
+	await expect(palette.getByRole('option')).toHaveText(['catalog_v2 acme-gold › sales']);
 	expect(searched).toEqual(['catalog', 'catalog_v']);
+
+	await palette.getByLabel('Jump to a table').fill('many');
+	await expect(palette.getByRole('option')).toHaveCount(20);
+	await expect(palette).toContainText('The first 20 matches. Type more of the name.');
 
 	await palette.getByLabel('Jump to a table').fill('catalog');
 	await expect(palette.getByRole('option')).toHaveCount(2);
+	await expect(palette).not.toContainText('The first');
 	await page.keyboard.press('Enter');
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/acme-gold%24sales%24catalog$/);
 	await expect(palette).toHaveCount(0);

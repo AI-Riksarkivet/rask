@@ -37,7 +37,7 @@ type World = {
 const NAME = /^[a-z0-9][a-z0-9_-]{0,62}(\.[a-z0-9][a-z0-9_-]{0,62}){0,3}$/;
 const DEFINED_AT = '2026-11-15T12:00:00Z';
 /** Who set a label, and when, where a test does not say. */
-const SET = { set_at: '2026-11-16T08:30:00Z', set_by: 'user:e2e' };
+const SET = { set_at: '2023-11-16T08:30:00Z', set_by: 'user:e2e' };
 
 const worlds = new Map<string, World>();
 const worldOf = (bearer: string): World => {

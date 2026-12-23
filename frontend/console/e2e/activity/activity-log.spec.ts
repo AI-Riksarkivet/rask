@@ -1,11 +1,12 @@
 import { test, expect, type Page } from '@playwright/test';
 import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { seed } from '../mock-client';
+import { openSettings } from '../page-settings';
 
-// The bell lists the reader's own writes in this tab and how each ended. The test deletes a protected project: refused,
-// then forced without a certain answer, then forced again.
+// The bell lists the reader's own writes in this tab and how each ended. The test deletes a project: refused, then without a
+// certain answer, then done.
 
-/** The catalog's refusal to delete a protected project without `force`. */
+/** The catalog's refusal to delete a protected project. */
 const PROTECTED_DETAIL =
 	"project 'acme' is protected against deletion. Pass force=true to override (protection only — the " +
 	'same authorization is still required), or clear the flag first.';
@@ -32,22 +33,25 @@ test('the bell logs each write with its outcome, keeps it across a reload, and f
 				detail: PROTECTED_DETAIL,
 			},
 		},
-		'DELETE /management/v1/projects/acme?force=true': { status: 503, body: { detail: 'down' } },
 		'GET /management/v1/projects': { projects: [] },
 	});
 
 	await page.goto('/projects/acme');
 	await expect(bell(page)).toHaveAccessibleName('Activity');
-	await page.getByRole('button', { name: 'Delete project' }).click();
+	const settings = await openSettings(page, 'Protect or delete');
+	await settings.getByRole('button', { name: 'Delete project' }).click();
 	const dialog = page.getByRole('alertdialog');
 	const submit = dialog.getByRole('button', { name: 'Delete project' });
 	await dialog.getByLabel('Type acme to confirm').fill('acme');
 	await submit.click();
-	await dialog.getByRole('checkbox', { name: 'Delete it although it is protected' }).check();
+	await expect(dialog.getByRole('alert')).toContainText('the project is protected');
+	await seed(page, token, {
+		'DELETE /management/v1/projects/acme': { status: 503, body: { detail: 'down' } },
+	});
 	await submit.click();
 	await expect(dialog.getByRole('alert')).toContainText('Not confirmed');
 	await seed(page, token, {
-		'DELETE /management/v1/projects/acme?force=true': { project: 'acme', tuples_revoked: 1 },
+		'DELETE /management/v1/projects/acme': { project: 'acme', tuples_revoked: 1 },
 	});
 	await submit.click();
 	await expect(page).toHaveURL(/\/projects$/);
@@ -64,7 +68,7 @@ test('the bell logs each write with its outcome, keeps it across a reload, and f
 	const entries = panel.locator('[data-slot="activity-entry"]');
 	await expect(entries).toHaveCount(3);
 	// Newest first.
-	await expect(entries.nth(0)).toContainText('Force-delete project acme');
+	await expect(entries.nth(0)).toContainText('Delete project acme');
 	await expect(entries.nth(0)).toContainText('Succeeded');
 	const time = entries.nth(0).locator('time');
 	await expect(time).toHaveText(/^\d{2}:\d{2}$/);
@@ -72,7 +76,7 @@ test('the bell logs each write with its outcome, keeps it across a reload, and f
 		'title',
 		/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC([+-]\d{2}:\d{2})?$/,
 	);
-	await expect(entries.nth(1)).toContainText('Force-delete project acme');
+	await expect(entries.nth(1)).toContainText('Delete project acme');
 	await expect(entries.nth(1)).toContainText('Not confirmed (HTTP 503)');
 	await expect(entries.nth(2)).toContainText('Delete project acme');
 	await expect(entries.nth(2)).toContainText('Failed (HTTP 409)');

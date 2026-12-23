@@ -1,8 +1,9 @@
 /**
- * Keeps a person's workbench layout and named views in `localStorage`, or in memory where the browser refuses storage.
+ * Keeps a person's workbench layout, named views and last table in `localStorage`, or in memory where the browser
+ * refuses storage.
  *
- * Signing out does not clear them, so the key holds a hash of the person's id, and nothing from the lakehouse may be
- * stored here. What is stored but cannot be read is not overwritten until the person resets it.
+ * Signing out does not clear them, so the key holds a hash of the person's id, and of the lakehouse only that table's id
+ * may be stored here, never what a read answered. What is stored but cannot be read is not overwritten until the person resets it.
  */
 import type { LayoutConfig } from 'horizon-layout';
 import { readStoredLayout, type LayoutRead } from './layout.ts';
@@ -26,6 +27,7 @@ export type ViewsRead =
 interface Document {
 	layout?: unknown;
 	views?: unknown;
+	table?: unknown;
 }
 
 function isView(value: unknown): value is StoredView {
@@ -106,6 +108,17 @@ export class WorkbenchStore {
 	/** False when the stored document is not JSON; nothing is written then. */
 	saveViews(views: readonly StoredView[]): boolean {
 		return this.#update((doc) => ({ ...doc, views: [...views] }));
+	}
+
+	/** The table that was on the bench last; null where none was, or where the document cannot be read. */
+	loadTable(): string | null {
+		const read = this.#read();
+		return 'doc' in read && typeof read.doc.table === 'string' ? read.doc.table : null;
+	}
+
+	/** False when the stored document is not JSON; nothing is written then. */
+	saveTable(table: string): boolean {
+		return this.#update((doc) => ({ ...doc, table }));
 	}
 
 	/** Replaces the stored layout. A document that is not JSON is replaced whole, its views with it. */

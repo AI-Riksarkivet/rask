@@ -3,6 +3,7 @@
 	// of the reader's own. Read only; `OldVersions` sets the table's policy.
 	import * as Alert from '@ui-kit/core/alert';
 	import { cardVariants } from '@ui-kit/core/card';
+	import * as CodeBlock from '@ui-kit/core/code-block';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatBytes } from '@ui-kit/core/utils';
 	import { capitalised } from '#lib/capitalised.ts';
@@ -17,6 +18,7 @@
 		DUE_PAGES,
 		fetchLastPass,
 		fetchTableDue,
+		type DueTable,
 	} from '../remote/table-health.api';
 
 	let {
@@ -38,6 +40,35 @@
 	const gates = gatesFor(() => ({ kind: 'table', id: table }), ['can_maintain']);
 	const dueRead = $derived(gates.may('can_maintain') ? fetchTableDue(table) : null);
 	const due = $derived(dueRead?.current);
+	const jobs = $derived(due?.ok ? (due.data.record?.jobs ?? []) : []);
+	/** The jobs as calls of Lance's Python. */
+	const calls = $derived(
+		[
+			'# ds is this table, opened as the Connect tab shows',
+			...jobs.map((job) => {
+				if (job.operation === 'compact') {
+					const rows = job.options.target_rows_per_fragment;
+					return `ds.optimize.compact_files(${rows ? `target_rows_per_fragment=${rows}` : ''})`;
+				}
+				const { index_names: names, num_indices_to_merge: parts } = job.options;
+				const merge = typeof parts === 'number' ? `, num_indices_to_merge=${parts}` : '';
+				return `ds.optimize.optimize_indices(index_names=${JSON.stringify(names)}${merge})`;
+			}),
+		].join('\n'),
+	);
+	/** What an index on the due list lacks. */
+	function lacks({ name, segments, unindexed_rows: rows }: DueTable['indices'][number]): string {
+		const merged = jobs.some(
+			(job) =>
+				job.operation === 'optimize_indices' &&
+				job.options.index_names.includes(name) &&
+				typeof job.options.num_indices_to_merge === 'number',
+		);
+		return [
+			...(rows > 0 ? [`does not cover ${plural(rows, 'newer row')}`] : []),
+			...(merged ? [`is in ${plural(segments, 'part')}, which every search reads`] : []),
+		].join(' and ');
+	}
 	const removal = $derived(pass?.ok ? (pass.data?.last_removal ?? null) : null);
 	/** What the last run itself removed. One that failed or stopped on a branch can have removed something of main. */
 	const removedNow = $derived(pass?.ok && removal?.at === pass.data?.attempted_at ? removal : null);
@@ -115,9 +146,9 @@
 
 		<div class={TILE} data-testid="health-due">
 			<h3>For your own job</h3>
-			{#if gates.of('can_maintain').state === 'refused'}
+			{#if gates.of('can_maintain') === 'refused'}
 				<p class={NOTE}>What waits is shown to those who may maintain the table.</p>
-			{:else if gates.of('can_maintain').state === 'unanswered'}
+			{:else if gates.of('can_maintain') === 'unanswered'}
 				<p class={NOTE}>What waits could not be read.</p>
 			{:else if due === undefined}
 				<Spinner label="Reading what waits…" showLabel />
@@ -133,20 +164,28 @@
 				{@const { compaction, indices, version } = due.data.record}
 				{#if compaction}
 					<p>
-						{figure(compaction.candidate_fragments)} of its {plural(compaction.fragments, 'file')} are
-						small enough to merge. Lance does it with <code>compact_files()</code>.
+						A compaction would rewrite {figure(compaction.candidate_fragments)} of its {plural(
+							compaction.fragments,
+							'file',
+						)}.
 					</p>
 				{/if}
 				{#each indices as index (index.name)}
-					<p>
-						The index <strong>{index.name}</strong> does not cover {plural(
-							index.unindexed_rows,
-							'newer row',
-						)}. Lance does it with <code>optimize_indices()</code>.
-					</p>
+					<p>The index <strong>{index.name}</strong> {lacks(index)}.</p>
 				{/each}
 				<p class={NOTE}>As counted at v{version}.</p>
 			{/if}
 		</div>
 	</div>
+	{#if jobs.length > 0}
+		<CodeBlock.Root data-testid="health-jobs">
+			<CodeBlock.Header>
+				<CodeBlock.Title>What your job runs, in this order</CodeBlock.Title>
+				<CodeBlock.Actions
+					><CodeBlock.CopyButton value={calls} label="the calls" /></CodeBlock.Actions
+				>
+			</CodeBlock.Header>
+			<CodeBlock.Content code={calls} aria-label="The calls of your job" />
+		</CodeBlock.Root>
+	{/if}
 </section>

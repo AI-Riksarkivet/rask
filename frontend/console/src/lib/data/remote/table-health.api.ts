@@ -8,6 +8,7 @@ import { catalogPath } from '#lib/catalog-trail.ts';
 import { catalogJSON, parsed } from '#lib/doors.ts';
 import { command, query } from '#lib/reads.svelte.ts';
 import { TableDescribeSchema } from '../catalog';
+import { ProtectionSchema, type Protection } from '../protection.svelte.ts';
 import type { SchemaField } from '../table-detail/type-name';
 import { tableListsChanged } from './catalog.api.ts';
 
@@ -36,15 +37,35 @@ export const LastPassSchema = mirrors<components['schemas']['LastMaintenancePass
 export type LastPass = v.InferOutput<typeof LastPassSchema>;
 
 /** The table's last maintenance pass, or `null` when none ran or the reader may not describe the table. */
-export const fetchLastPass = query(v.string(), async (table): Promise<ApiResult<LastPass | null>> =>
+export const readLastPass = async (table: string): Promise<ApiResult<LastPass | null>> =>
 	parsed(
 		await catalogJSON(`/management/v1/table/${enc(table)}/tasks`),
 		v.pipe(
 			v.looseObject({ maintenance: v.optional(v.nullable(LastPassSchema)) }),
 			v.transform((tasks) => tasks.maintenance ?? null),
 		),
-	),
-);
+	);
+
+/** {@link readLastPass} as a shared read. */
+export const fetchLastPass = query(v.string(), readLastPass);
+
+/** A job of the due list, in the words of Lance's own calls. */
+const DueJobSchema = v.variant('operation', [
+	v.object({
+		operation: v.literal('optimize_indices'),
+		options: v.object({
+			index_names: v.array(v.string()),
+			num_indices_to_merge: v.optional(v.nullable(v.number())),
+		}),
+	}),
+	v.object({
+		operation: v.literal('compact'),
+		options: v.optional(
+			v.object({ target_rows_per_fragment: v.optional(v.nullable(v.number())) }),
+			{},
+		),
+	}),
+]);
 
 /** What made a compaction or an index update due on a table. */
 export const DueTableSchema = mirrors<components['schemas']['DueTable']>()(
@@ -75,6 +96,8 @@ export const DueTableSchema = mirrors<components['schemas']['DueTable']>()(
 			),
 			[],
 		),
+		/** In the order they must run. */
+		jobs: v.optional(v.array(DueJobSchema), []),
 	}),
 );
 export type DueTable = v.InferOutput<typeof DueTableSchema>;
@@ -110,16 +133,6 @@ export const fetchTableDue = query(v.string(), async (table): Promise<ApiResult<
 	return { ok: true, data: { record: null, complete: false } };
 });
 
-/** The deletion protection. Reading it needs `can_get_metadata`, and setting it `can_set_protection`. */
-export const ProtectionSchema = mirrors<components['schemas']['ProtectionResponse']>()(
-	v.object({
-		id: v.string(),
-		protected: v.boolean(),
-		set_by: v.optional(v.nullable(v.string())),
-	}),
-);
-export type Protection = v.InferOutput<typeof ProtectionSchema>;
-
 export const fetchTableProtection = query(
 	v.string(),
 	async (table): Promise<ApiResult<Protection>> =>
@@ -139,6 +152,7 @@ export const setTableProtection = command(
 			}),
 			ProtectionSchema,
 		);
+		fetchTableProtection.refreshIfRead(table);
 		tableListsChanged(table);
 		return result;
 	},

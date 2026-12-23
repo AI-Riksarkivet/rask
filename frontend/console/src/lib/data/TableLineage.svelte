@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The Lineage tab: the tables this one was written from and those written from it, with the jobs between, as far as the
+	// The tables this one was written from and those written from it, with the jobs between, as far as the
 	// reader may see.
 	import { Spinner } from '@ui-kit/core/spinner';
 	import * as ToggleGroup from '@ui-kit/core/toggle-group';
@@ -8,6 +8,7 @@
 	import NothingHere from '#lib/NothingHere.svelte';
 	import { plural } from '#lib/plural.ts';
 	import ReadFailed from '#lib/ReadFailed.svelte';
+	import { tableHref } from '#lib/scope.ts';
 	import type { Piece } from '#lib/sentence.ts';
 	import Sentence from '#lib/Sentence.svelte';
 	import { partErrored, type PartError } from './catalog.ts';
@@ -24,8 +25,19 @@
 	import type { VersionProvenance } from './provenance.ts';
 	import { fetchTableLineage } from './remote/catalog.api.ts';
 
-	let { table, lastWrite }: { table: string; lastWrite: VersionProvenance | PartError | null } =
-		$props();
+	let {
+		table,
+		lastWrite,
+		frame = 'page',
+		hrefOf = tableHref,
+	}: {
+		table: string;
+		lastWrite: VersionProvenance | PartError | null;
+		/** In a panel the tab above has the heading. */
+		frame?: 'page' | 'panel';
+		/** Where the other tables lead; their own pages unless given. */
+		hrefOf?: typeof tableHref;
+	} = $props();
 
 	const lineageRead = (direction: LineageDirection) =>
 		fetchTableLineage({ table, direction, depth: LINEAGE_MAX_DEPTH });
@@ -134,7 +146,7 @@
 <section class="flex flex-col gap-3" aria-labelledby="lineage-heading" data-testid="table-lineage">
 	<div class="flex items-start gap-4">
 		<div class="flex min-w-0 flex-col gap-1">
-			<h2 id="lineage-heading" class="text-base">Lineage</h2>
+			<h2 id="lineage-heading" class={['text-base', { 'sr-only': frame === 'panel' }]}>Lineage</h2>
 			{#if sentence !== null}
 				<p class="max-w-[100ch] text-sm" data-testid="lineage-sentence">
 					<Sentence pieces={sentence} />
@@ -165,7 +177,7 @@
 		<Spinner label="Reading the lineage…" showLabel />
 	{:else if lineage !== null}
 		{#if drawn && drawing !== null}
-			<LineageCanvas {drawing} own={lineage.root} />
+			<LineageCanvas {drawing} own={lineage.root} {hrefOf} />
 		{:else if answers.length === 2 && !incomplete}
 			<NothingHere data-testid="lineage-empty">
 				{#if lastWrite === null || partErrored(lastWrite)}

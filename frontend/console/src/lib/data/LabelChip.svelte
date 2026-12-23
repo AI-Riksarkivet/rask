@@ -2,8 +2,9 @@
 	// One label as a chip, `name` or `name=value`. Pressing it says who set the label and when.
 	import { badgeVariants } from '@ui-kit/core/badge';
 	import * as Popover from '@ui-kit/core/popover';
-	import { cn, formatZoned } from '@ui-kit/core/utils';
+	import { cn } from '@ui-kit/core/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
+	import Moment from '#lib/Moment.svelte';
 	import { labelChip, type LabelAttachment } from './labels.ts';
 
 	let {
@@ -30,9 +31,7 @@
 	>
 		{#if attachment}
 			<p>Set by <Subject value={attachment.set_by} fallback="nobody on record" /></p>
-			<p class="text-muted-foreground">
-				<time datetime={attachment.set_at}>{formatZoned(attachment.set_at)}</time>
-			</p>
+			<p class="text-muted-foreground"><Moment at={attachment.set_at} /></p>
 		{:else}
 			<p>The catalog did not say who set it.</p>
 		{/if}

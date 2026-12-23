@@ -1,5 +1,6 @@
 // What a version did to its table, in words, from the catalog's own name for the operation where it recorded one, else
 // from Lance's.
+import { capitalised } from '#lib/capitalised.ts';
 import { shortMoment } from '#lib/moment.ts';
 import { figure, plural } from '#lib/plural.ts';
 import type { HistoryRow } from './catalog.ts';
@@ -83,6 +84,20 @@ export function kindOf(commit: Commit): CommitKind {
 	if (recorded !== undefined) return recorded;
 	if (commit.version === 1 && commit.operation === 'Overwrite') return 'created';
 	return LANCE[commit.operation ?? ''] ?? 'unnamed';
+}
+
+/** The operations that make no version, which the feed of commits tells too. */
+const PLACED: Readonly<Record<string, string>> = {
+	declare_table: 'Table declared',
+	register_table: 'Table registered',
+	rename_table: 'Table renamed',
+};
+
+/** What a commit of the feed did, by the catalog's name for the operation. */
+export function operationWords(operation: string): string {
+	const recorded = RECORDED[operation];
+	if (recorded !== undefined) return KIND_WORDS[recorded];
+	return PLACED[operation] ?? capitalised(operation.replaceAll('_', ' '));
 }
 
 const COLUMN_KINDS: ReadonlySet<CommitKind> = new Set([

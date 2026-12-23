@@ -94,7 +94,7 @@ test('a level on a warehouse that lets its holder do nothing with the data is li
 		[`POST ${ACCESS}/grant`]: { ...change, granted: true, changed: true },
 		[`POST ${ACCESS}/revoke`]: { ...change, granted: false, changed: true },
 	});
-	await page.goto('/projects/acme/warehouses/acme-wh');
+	await page.goto('/projects/acme/warehouses/acme-wh?tab=access');
 	const people = peopleOn(page, 'warehouse');
 	await expectPerson(people, 'dex~alice', {
 		can: ['Give access'],

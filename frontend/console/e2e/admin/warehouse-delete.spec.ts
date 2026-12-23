@@ -1,10 +1,11 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { openSettings } from '../page-settings';
 import { warehouse } from '../warehouse';
 
-// Deleting a warehouse, for which its name is typed. The first delete carries no option. `cascade` and `force` are
-// offered only after the refusal that asks for them, and `purge_bucket` waits for the bucket's name as well. The success
+// Deleting a warehouse from its page, for which its name is typed. The first delete carries no option. `cascade` is
+// offered only after the refusal that asks for it, and `purge_bucket` waits for the bucket's name as well. The success
 // message must come from the answer, because the catalog can delete the warehouse and keep the bucket.
 //
 // Each seed names the full query, so a delete with other options gets the mock's 404.
@@ -22,9 +23,7 @@ const BOUND_DETAIL =
 	'Drop them first, or pass ?cascade=true to drop exactly those with the warehouse.';
 
 /** The catalog's words when the warehouse is protected, a 409 as well. */
-const PROTECTED_DETAIL =
-	"warehouse 'acme-wh' is protected against deletion. Pass force=true to override " +
-	'(protection only — the same authorization is still required), or clear the flag first.';
+const PROTECTED_DETAIL = "warehouse 'acme-wh' is protected against deletion. Clear the flag first.";
 
 /** The catalog repeats a problem's `detail` as `error`. */
 const worded = (detail: string) => ({ detail, error: detail });
@@ -92,7 +91,6 @@ const PROTECTED_INSIDE = {
 	protected: 'acme-wh$bronze$pages',
 	detail: "table 'acme-wh$bronze$pages' is protected against deletion",
 };
-const FORCE = 'Delete them although they are protected';
 const PURGE = 'Delete its bucket too, for good';
 
 let token: string;
@@ -121,13 +119,15 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await mockMe(page);
 	await seed(page, {
 		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
+		'GET /management/v1/warehouses/acme-wh': WAREHOUSE,
 		'GET /management/v1/projects/acme': PROJECT,
 	});
 });
 
 async function openDialog(page: Page) {
-	await page.goto('/projects/acme/warehouses');
-	await page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true }).click();
+	await page.goto('/projects/acme/warehouses/acme-wh');
+	const panel = await openSettings(page, 'Protect or delete');
+	await panel.getByRole('button', { name: 'Delete warehouse' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Delete warehouse acme-wh' });
 	await expect(dialog).toBeVisible();
 	return dialog;
@@ -279,38 +279,40 @@ test('deleting the bucket too asks for its name as well, and only while it is ti
 	expect(await deletePaths(page)).toEqual(['/management/v1/warehouses/acme-wh?purge_bucket=true']);
 });
 
-test('overriding protection is offered only once it stopped the delete, whether of the warehouse or of a table in it', async ({
+test('a delete that protection stops says what is protected and where to clear it, and offers no way past it', async ({
 	page,
 }) => {
 	const door = 'DELETE /management/v1/warehouses/acme-wh';
 	await seed(page, {
 		[door]: { status: 409, body: BOUND },
 		[`${door}?cascade=true`]: { status: 409, body: PROTECTED_INSIDE },
-		[`${door}?cascade=true&force=true`]: DELETED,
 	});
 	const dialog = await openNamed(page);
-	const force = dialog.getByRole('checkbox', { name: FORCE });
 	await plainDelete(dialog).click();
 	await dialog.getByRole('checkbox', { name: CASCADE }).click();
-	await expect(force).toHaveCount(0);
 	await plainDelete(dialog).click();
 	await expect(dialog.getByTestId('delete-problem')).toHaveText(
-		'Not deleted: the table acme-wh › bronze › pages in it is protected.',
+		'Not deleted: a table in it is protected.',
 	);
-	await expect(force).not.toBeChecked();
+	await expect(
+		dialog.getByTestId('delete-protected').getByRole('link', { name: 'acme-wh › bronze › pages' }),
+	).toHaveAttribute('href', '/projects/acme/tables/acme-wh%24bronze%24pages');
+	await expect(dialog.getByRole('checkbox')).toHaveCount(2);
 
-	await seed(page, { [`${door}?cascade=true`]: { status: 409, body: PROTECTED } });
+	// Somebody protected the warehouse itself since the page was read.
+	await seed(page, {
+		[`${door}?cascade=true`]: { status: 409, body: PROTECTED },
+		[door]: { status: 409, body: PROTECTED },
+		'GET /management/v1/warehouses/acme-wh': { ...WAREHOUSE, protected: true },
+	});
 	await plainDelete(dialog).click();
 	await expect(dialog.getByTestId('delete-problem')).toHaveText(
 		'Not deleted: the warehouse is protected.',
 	);
-
-	await force.click();
-	await plainDelete(dialog).click();
-	await expect(page.getByText('Deleted the warehouse acme-wh', { exact: true })).toBeVisible();
-	expect((await deletePaths(page)).at(-1)).toBe(
-		'/management/v1/warehouses/acme-wh?cascade=true&force=true',
-	);
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	const panel = page.getByTestId('settings-panel');
+	await expect(panel.getByRole('switch', { name: 'Protected' })).toBeChecked();
+	await expect(panel.getByRole('button', { name: 'Delete warehouse' })).toBeDisabled();
 });
 
 for (const { what, answer, says } of [
@@ -331,24 +333,38 @@ for (const { what, answer, says } of [
 		const dialog = await openNamed(page);
 		const inTree = page.getByRole('treeitem', { name: 'acme-wh', includeHidden: true });
 		await expect(inTree).toHaveCount(1);
+		if (says !== undefined) {
+			await plainDelete(dialog).click();
+			await expect(dialog.getByTestId('delete-problem')).toHaveText(says);
+		}
 		// Only the reads that the delete makes itself can remove the rows: this test reloads nothing and sends no event.
 		await seed(page, {
 			'GET /management/v1/warehouses': { warehouses: [] },
+			'GET /management/v1/warehouses/acme-wh': {
+				status: 404,
+				body: { detail: 'warehouse not found: acme-wh' },
+			},
 			'GET /management/v1/projects/acme': { ...PROJECT, warehouses: [] },
 			'GET /v1/namespace/%24/list': { namespaces: ['lance_catalog'] },
+		});
+		// A warehouse that is listed and has no record is the estate's own, which a deleted one must not pass for while
+		// that list is still an old one.
+		let release = (): void => {};
+		const held = new Promise<void>((resolve) => (release = resolve));
+		await page.route('**/api/catalog/v1/namespace/%24/list', async (route) => {
+			await held;
+			await route.continue();
 		});
 
 		await plainDelete(dialog).click();
 		if (says !== undefined) {
-			await expect(dialog.getByTestId('delete-problem')).toHaveText(says);
-			await page.keyboard.press('Escape');
-		}
+			// It was done after all, which the page behind the question reads again.
+			await expect(page.getByTestId('warehouse-not-visible')).toBeVisible();
+		} else await expect(page).toHaveURL('/projects/acme/warehouses');
+		release();
 		await expect(page.getByRole('dialog')).toHaveCount(0);
-		await expect(
-			page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true }),
-		).toHaveCount(0);
+		await expect(page.locator('tbody').getByText('acme-wh')).toHaveCount(0);
 		await expect(inTree).toHaveCount(0);
-		// A warehouse that is served and has no record is the estate's own, which a deleted one must not pass for.
 		const pages = page.getByRole('navigation', { name: 'Pages' });
 		await expect(pages.getByRole('link', { name: 'lance_catalog' })).toBeVisible();
 		await expect(pages.getByRole('link', { name: 'acme-wh' })).toHaveCount(0);
@@ -369,10 +385,10 @@ test('no choice survives a close: the next opening starts from the plain delete 
 	await expect(dialog.getByRole('button', { name: 'Delete warehouse and bucket' })).toBeEnabled();
 
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
-	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await expect(dialog).toHaveCount(0);
 
-	const row = page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true });
-	await row.click();
+	const panel = page.getByTestId('settings-panel');
+	await panel.getByRole('button', { name: 'Delete warehouse' }).click();
 	await expect(dialog.getByTestId('delete-problem')).toHaveCount(0);
 	await expect(dialog.getByRole('checkbox', { name: CASCADE })).toHaveCount(0);
 	await expect(dialog.getByRole('checkbox', { name: PURGE })).not.toBeChecked();
@@ -409,28 +425,28 @@ test('Escape does not close the question while its delete is out, and the refusa
 	await expect(dialog).toHaveCount(0);
 });
 
-test('a warehouse git declares says so, and offers no lifecycle control its doors refuse', async ({
+test('a warehouse git declares says so in the list and on its page, which has no settings its doors refuse', async ({
 	page,
 }) => {
 	// The catalog refuses these writes on a warehouse that git declares. The estate's own warehouse is in the root listing
 	// but has no record, so the project's list must not show it.
+	const declared = { ...WAREHOUSE, managed_by: 'git' };
 	await seed(page, {
-		'GET /management/v1/warehouses': { warehouses: [{ ...WAREHOUSE, managed_by: 'git' }] },
+		'GET /management/v1/warehouses': { warehouses: [declared] },
+		'GET /management/v1/warehouses/acme-wh': declared,
 		'GET /v1/namespace/%24/list': { namespaces: ['acme-wh', 'lance_catalog'] },
 	});
 	await page.goto('/projects/acme/warehouses');
 
-	const marker = page.locator('#git-acme-wh');
-	await expect(marker).toContainText('Declared in git');
-	for (const name of ['Delete warehouse acme-wh', 'Deactivate']) {
-		const control = page.getByRole('button', { name, exact: true });
-		await expect(control).toBeDisabled();
-		await expect(control).toHaveAttribute('aria-describedby', 'git-acme-wh');
-	}
-
+	await expect(page.locator('tbody tr', { hasText: 'acme-wh' })).toContainText('Declared in git');
 	await expect(page.locator('tbody tr', { hasText: 'lance_catalog' })).toHaveCount(0);
 	await expect(
 		page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'lance_catalog' }),
 	).toHaveAttribute('href', '/estate/warehouses/lance_catalog');
-	expect(await deletePaths(page)).toEqual([]);
+
+	await page.goto('/projects/acme/warehouses/acme-wh');
+	await expect(page.locator('#main-content').getByText('Declared in git')).toBeVisible();
+	await expect(page.getByText('s3://acme-bucket')).toBeVisible();
+	await page.waitForLoadState('networkidle');
+	await expect(page.getByRole('button', { name: 'Settings' })).toHaveCount(0);
 });

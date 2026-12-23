@@ -5,7 +5,6 @@
 	import { Button } from '@ui-kit/core/button';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import Moment from '#lib/Moment.svelte';
-	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
 	import { MODIFIERS_ONLY } from '#lib/write-failed.ts';
 	import Deadline from './Deadline.svelte';
@@ -77,7 +76,7 @@
 				After the deadline their data is deleted.
 			{/if}
 		</p>
-		{#if gate.state === 'refused' && !entry.expired}
+		{#if gate === 'refused' && !entry.expired}
 			<p>You may not restore it: {MODIFIERS_ONLY}.</p>
 		{/if}
 		{#if problem}
@@ -85,7 +84,7 @@
 				<Alert.Title>{problem}</Alert.Title>
 			</Alert.Root>
 		{/if}
-		{#if gate.state === 'allowed' && !entry.expired}
+		{#if gate === 'allowed' && !entry.expired}
 			<Button size="sm" disabled={busy} onclick={run}>
 				<Undo2 aria-hidden="true" />
 				{busy ? 'Restoring…' : `Restore this ${entry.kind}`}
@@ -93,4 +92,3 @@
 		{/if}
 	</Alert.Description>
 </Alert.Root>
-{#if !entry.expired}<WriteGateNote gates={[gate]} />{/if}

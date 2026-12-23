@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { facts, grant, NOW } from './test-facts.ts';
-import { formatZoned } from '@ui-kit/core/utils';
+import { shortMoment } from '#lib/moment.ts';
 import {
 	alsoWords,
 	doInWords,
@@ -263,7 +263,7 @@ describe('idleWords', () => {
 		[
 			'its grant has ended',
 			care('reader', ['dex~ann'], { expiresAt: new Date(NOW).toISOString() }),
-			`The role care was a reader of this table. That grant ended ${formatZoned(NOW)}.`,
+			`The role care was a reader of this table. That grant ended ${shortMoment(NOW)}.`,
 		],
 	])('says why a role shows on no row: %s', (_, said, expected) => {
 		expect(said).toBe(expected);

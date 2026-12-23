@@ -9,8 +9,6 @@ export type GalleryData = {
 	identityUnavailable: boolean;
 	estateAdmin: boolean;
 	canCreateProject: boolean;
-	/** The caller's principal key (`<idp-id>~<user id>`), empty when the identity is not resolved. */
-	meSubject: string;
 	/** Whether the listings are still out. */
 	pending: boolean;
 	projects: ReachableProject[];
@@ -31,7 +29,6 @@ export function galleryOf(
 			identityUnavailable: hasSession,
 			estateAdmin: false,
 			canCreateProject: false,
-			meSubject: '',
 			pending: false,
 			projects: [],
 			failed: [],
@@ -42,7 +39,6 @@ export function galleryOf(
 		identityUnavailable: false,
 		estateAdmin: isEstateAdmin(me),
 		canCreateProject: me.can_create_project,
-		meSubject: me.sub,
 		pending: reachable.kind === 'pending',
 		projects: reachable.kind === 'read' ? reachable.projects : [],
 		failed: reachable.kind === 'read' ? reachable.failed : [],

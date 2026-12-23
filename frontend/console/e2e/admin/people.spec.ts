@@ -21,13 +21,13 @@ const role = (id: string, name: string, managed_by: 'git' | 'self', people: Body
 	project: 'acme',
 	name,
 	description: managed_by === 'git' ? 'declared by the platform' : 'curate the gold tables',
-	created_at: '2026-12-01T00:00:00Z',
+	created_at: '2023-12-01T00:00:00Z',
 	created_by: 'user:dex~e2e',
 	managed_by,
 	...people,
 });
 
-const holder = (key: string, since = '2026-12-02T10:15:00Z') => ({ user: `user:${key}`, since });
+const holder = (key: string, since = '2023-12-02T10:15:00Z') => ({ user: `user:${key}`, since });
 
 const MEMBERS = {
 	grantable: ['admin', 'member'],
@@ -36,7 +36,7 @@ const MEMBERS = {
 			user: `user:${GINA}`,
 			relation: 'member',
 			managed_by: 'self',
-			since: '2026-12-03T10:15:00Z',
+			since: '2023-12-03T10:15:00Z',
 		},
 		{ user: `user:${OLLE}`, relation: 'admin', managed_by: 'git' },
 		{
@@ -83,12 +83,12 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			'self',
 		),
 		[`GET /management/v1/projects/acme/roles/${ROLE}`]: role(ROLE, 'stewards', 'self', {
-			assignees: [holder(GINA, '2026-12-04T10:15:00Z')],
-			owners: [holder(OLLE, '2026-12-05T10:15:00Z')],
+			assignees: [holder(GINA, '2023-12-04T10:15:00Z')],
+			owners: [holder(OLLE, '2023-12-05T10:15:00Z')],
 		}),
 		[`PUT /management/v1/projects/acme/roles/${ROLE}/assignees`]: role(ROLE, 'stewards', 'self', {
-			assignees: [holder(GINA, '2026-12-04T10:15:00Z')],
-			owners: [holder(OLLE, '2026-12-05T10:15:00Z')],
+			assignees: [holder(GINA, '2023-12-04T10:15:00Z')],
+			owners: [holder(OLLE, '2023-12-05T10:15:00Z')],
 		}),
 		[`DELETE /management/v1/projects/acme/roles/${ROLE}/assignees`]: role(ROLE, 'stewards', 'self'),
 		[`PUT /management/v1/projects/acme/roles/${ROLE}/owners`]: role(ROLE, 'stewards', 'self'),
@@ -134,8 +134,8 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 	const gina = rows.filter({ hasText: 'Gina Ek' });
 	await expect(gina).toContainText('Member');
 	await expect(
-		gina.getByRole('cell', { name: '2026-12-03', exact: true }).locator('time'),
-	).toHaveAttribute('title', '2026-12-03 10:15:00 UTC');
+		gina.getByRole('cell', { name: '3 Dec 2023', exact: true }).locator('time'),
+	).toHaveAttribute('title', '2023-12-03 10:15:00 UTC');
 	await expect(gina).not.toContainText(GINA);
 	await expect(gina.getByRole('button', { name: `Copy ${GINA}` })).toBeVisible();
 	// A ServiceAccount's name is in its key, so the catalog is not asked for it.
@@ -240,7 +240,64 @@ test('a member git declares is marked so and offers no write control', async ({ 
 	await expect(gina.getByRole('button', { name: `Remove ${GINA} as member` })).toBeVisible();
 });
 
-test('Roles lists, creates, fills, empties and deletes through the role doors, and a role git declares offers nothing', async ({
+test('a closed role says who is in it, and its link opens it', async ({ page }) => {
+	const crowd = ['dex~a', 'dex~b', 'dex~c', 'dex~d', GINA].map((key) => holder(key));
+	await seed(page, {
+		[`GET /management/v1/projects/acme/roles/${ROLE}`]: role(ROLE, 'stewards', 'self', {
+			assignees: crowd,
+		}),
+		[`GET /management/v1/projects/acme/roles/${GIT_ROLE}`]: role(GIT_ROLE, 'platform', 'git'),
+	});
+	await page.goto('/projects/acme/roles');
+	const row = (name: string) => page.getByTestId('role-row').filter({ hasText: name });
+	await expect(row('stewards').getByTestId('role-line')).toHaveText('dex~a, dex~b and 3 more');
+	await expect(row('platform').getByTestId('role-line')).toHaveText('Nobody yet');
+	await expect(page.getByTestId('assignee').first()).toBeHidden();
+	await page.goto(`/projects/acme/roles?role=${ROLE}`);
+	await expect(row('stewards').getByTestId('assignee').first()).toBeVisible();
+	await expect(row('platform').getByRole('button').first()).toHaveAttribute(
+		'aria-expanded',
+		'false',
+	);
+});
+
+test('New role makes the role and puts in the people picked, and the next try adds only who is missing', async ({
+	page,
+}) => {
+	const made = role('7a7a7a7a-0000-4000-8000-000000000001', 'auditors', 'self');
+	const people = `/management/v1/projects/acme/roles/${made.id}/assignees`;
+	await seed(page, { [`PUT ${people}`]: { status: 503, body: { detail: 'Service Unavailable' } } });
+	await page.goto('/projects/acme/roles');
+	await page.getByRole('button', { name: 'New role' }).click();
+	const dialog = page.getByRole('dialog', { name: 'New role' });
+	await dialog.getByLabel('Role name').fill('stewards');
+	await expect(dialog).toContainText('This project has a role stewards already.');
+	await expect(dialog.getByRole('button', { name: 'Create role' })).toBeDisabled();
+	await dialog.getByLabel('Role name').fill('auditors');
+	await dialog.getByLabel('What it is for (optional)').fill('read every table');
+	await pasteSubject(page, dialog, 'Who is in it', GINA, 'Gina Ek');
+	await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(dialog.getByRole('button', { name: 'Leave out Gina Ek' })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Create role' }).click();
+	await expect(dialog.getByRole('alert')).toContainText('auditors');
+	await expect(dialog.getByLabel('Role name')).toBeDisabled();
+
+	await seed(page, { [`PUT ${people}`]: { ...made, assignees: [holder(GINA)] } });
+	await dialog.getByRole('button', { name: 'Add the others' }).click();
+	await expect(page.getByText('Created role auditors', { exact: true })).toBeVisible();
+	await expect(dialog).toHaveCount(0);
+	expect(
+		(await callsTo(page, '/management/v1/projects/acme/roles'))
+			.filter((c) => c.method === 'POST')
+			.map((c) => c.body),
+	).toEqual([{ name: 'auditors', description: 'read every table' }]);
+	expect((await callsTo(page, people)).map((c) => [c.method, c.body])).toEqual([
+		['PUT', { user: GINA }],
+		['PUT', { user: GINA }],
+	]);
+});
+
+test('Roles lists, fills, empties and deletes through the role doors, and a role git declares offers nothing', async ({
 	page,
 }) => {
 	await page.goto('/projects/acme/roles');
@@ -249,24 +306,20 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 	const platform = page.getByTestId('role-row').filter({ hasText: 'platform' });
 	await expect(platform).toContainText('Declared in git');
 	await expect(platform.getByRole('button', { name: 'Delete role platform' })).toHaveCount(0);
-	await platform.getByRole('button', { name: 'platform', exact: true }).click();
+	await platform.getByRole('button', { name: /^platform/ }).click();
 	await expect(platform.getByTestId('assignee')).toContainText('Olle Ås');
 	await expect(platform.getByTestId('role-owner')).toContainText('Gina Ek');
 	await expect(platform.getByRole('button', { name: /^Describe role/ })).toHaveCount(0);
 	await expect(platform.getByRole('button', { name: /^Remove / })).toHaveCount(0);
 	await expect(platform.getByRole('form')).toHaveCount(0);
 
-	await page.getByLabel('Role name').fill('auditors');
-	await page.getByRole('button', { name: 'Create role' }).click();
-	await expect(page.getByTestId('roles-message')).toHaveText('Created role auditors.');
-
-	await stewards.getByRole('button', { name: 'stewards', exact: true }).click();
+	await stewards.getByRole('button', { name: /^stewards/ }).click();
 	await expect(stewards.getByTestId('assignee')).toContainText('Gina Ek');
-	await expect(stewards.getByTestId('assignee').getByText('2026-12-04')).toHaveAttribute(
+	await expect(stewards.getByTestId('assignee').getByText('4 Dec 2023')).toHaveAttribute(
 		'title',
-		'2026-12-04 10:15:00 UTC',
+		'2023-12-04 10:15:00 UTC',
 	);
-	await expect(stewards.getByTestId('role-owner')).toContainText('since 2026-12-05');
+	await expect(stewards.getByTestId('role-owner')).toContainText('since 5 Dec 2023');
 	await pasteSubject(page, stewards, 'Principal to add to role stewards', OLLE, 'Olle Ås');
 	await stewards.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(stewards).toContainText('Added to role stewards.');
@@ -318,11 +371,6 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 	);
 
 	expect(
-		(await callsTo(page, '/management/v1/projects/acme/roles'))
-			.filter((c) => c.method === 'POST')
-			.map((c) => c.body),
-	).toEqual([{ name: 'auditors' }]);
-	expect(
 		(await callsTo(page, `/management/v1/projects/acme/roles/${ROLE}/assignees`)).map((c) => [
 			c.method,
 			c.body,
@@ -370,24 +418,24 @@ test('a reader the self-view refuses sees the people and no write control, and f
 	await expect(page.getByTestId('member-row').filter({ hasText: 'rask-operator' })).toBeVisible();
 	await expect(page.getByRole('button', { name: /^(Make|Remove) / })).toHaveCount(0);
 	await expect(page.getByLabel('Member to add')).toHaveCount(0);
-	await expect(page.getByTestId('permissions-unanswered')).toHaveCount(0);
+	await expect(page.getByTestId('out-of-date')).toHaveCount(0);
 
 	await page.goto('/projects/acme/roles');
 	const stewards = page.getByTestId('role-row').filter({ hasText: 'stewards' });
-	await stewards.getByRole('button', { name: 'stewards', exact: true }).click();
+	await stewards.getByRole('button', { name: /^stewards/ }).click();
 	await expect(stewards.getByTestId('assignee')).toContainText('Gina Ek');
 	await expect(page.getByRole('button', { name: /^(Remove|Delete role) / })).toHaveCount(0);
-	await expect(page.getByLabel('Role name')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'New role' })).toHaveCount(0);
 
 	// The self-view answers about the project, which does not know who owns one of its roles.
 	await seed(page, {
 		[`GET /management/v1/projects/acme/roles/${ROLE}`]: role(ROLE, 'stewards', 'self', {
-			assignees: [holder(GINA, '2026-12-04T10:15:00Z')],
+			assignees: [holder(GINA, '2023-12-04T10:15:00Z')],
 			owners: [holder('e2e')],
 		}),
 	});
 	await page.reload();
-	await stewards.getByRole('button', { name: 'stewards', exact: true }).click();
+	await stewards.getByRole('button', { name: /^stewards/ }).click();
 	await stewards.getByRole('button', { name: `Remove ${GINA} from role stewards` }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
 	await expect(stewards).toContainText('Removed from role stewards.');
@@ -412,17 +460,35 @@ test('a reader the self-view refuses sees the people and no write control, and f
 	await expect(page.getByRole('button', { name: /^(Describe role|Delete role)/ })).toHaveCount(0);
 });
 
-test('an unanswered self-view offers no write control, and says so', async ({ page }) => {
-	await seed(page, {
-		'POST /management/v1/access/my-permissions': { status: 503, body: { detail: 'openfga down' } },
-	});
+test('an unanswered self-view offers no write control, says so, and offers them once it is answered', async ({
+	page,
+}) => {
+	const door = 'POST /management/v1/access/my-permissions';
+	await seed(page, { [door]: { status: 503, body: { detail: 'openfga down' } } });
+	await page.clock.install();
 	await page.goto('/projects/acme/members');
-	await expect(page.getByTestId('permissions-unanswered')).toContainText(
-		'What you may change here could not be read (HTTP 503: openfga down), so no write control is offered.',
+	const notice = page.getByTestId('out-of-date');
+	await expect(notice).toContainText(
+		'Some of your rights could not be read, so actions you are allowed may be missing here.',
 	);
 	await expect(page.getByTestId('member-row').filter({ hasText: 'Gina Ek' })).toBeVisible();
 	await expect(page.getByRole('button', { name: /^(Make|Remove) / })).toHaveCount(0);
 	await expect(page.getByLabel('Member to add')).toHaveCount(0);
+
+	const permissions = { can_grant_admin: true, can_grant_member: true };
+	await seed(page, { [door]: { results: [{ kind: 'project', id: 'acme', permissions }] } });
+	await page.clock.fastForward('00:10');
+	await expect(page.getByLabel('Member to add')).toBeVisible();
+	await expect(notice).toHaveCount(0);
+});
+
+test('where authorization is off, every write control is offered', async ({ page }) => {
+	await seed(page, {
+		'POST /management/v1/access/my-permissions': { status: 406, body: { detail: 'off' } },
+	});
+	await page.goto('/projects/acme/members');
+	await expect(page.getByLabel('Member to add')).toBeVisible();
+	await expect(page.getByTestId('out-of-date')).toHaveCount(0);
 });
 
 test('Members, Roles and Access use the width at 1440 px, and their body text is at least 13 px', async ({

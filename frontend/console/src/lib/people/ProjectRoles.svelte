@@ -1,19 +1,16 @@
 <script lang="ts">
 	// A project's roles, with the controls the reader may use to create, describe, fill and delete them. A role that git
 	// declares has none.
-	import { ChevronRight, Pencil, Trash2 } from '@lucide/svelte';
+	import { ChevronRight, Pencil, Plus, Trash2 } from '@lucide/svelte';
 	import ConfirmByName from '#lib/ConfirmByName.svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as Collapsible from '@ui-kit/core/collapsible';
-	import * as Field from '@ui-kit/core/field';
-	import { Input } from '@ui-kit/core/input';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import { refusalReason } from '#lib/access/levels.ts';
+	import { page } from '$app/state';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import {
-		createRole,
 		deleteRole,
 		describeRole,
 		fetchProjectRoles,
@@ -23,9 +20,15 @@
 	} from '#lib/remote/people.api.ts';
 	import OneFieldDialog from '#lib/OneFieldDialog.svelte';
 	import { refusedInWords, roleRefusedInWords } from './refused.ts';
+	import { headActions } from '#lib/list/list-head.svelte.ts';
+	import { ListView } from '#lib/list/list-view.svelte.ts';
+	import ListBar from '#lib/list/ListBar.svelte';
+	import Pager from '#lib/list/Pager.svelte';
+	import RoleCreateDialog from './RoleCreateDialog.svelte';
+	import RoleLine from './RoleLine.svelte';
 	import RolePeople from './RolePeople.svelte';
-	import WriteGateNote from './WriteGateNote.svelte';
 	import NothingHere from '#lib/NothingHere.svelte';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 
 	let { project }: { project: string } = $props();
 
@@ -42,37 +45,34 @@
 	/** Whether the reader is a security admin of the project, who holds every action on its roles. The catalog's
 	 *  `my-permissions` answers nothing about a role itself. */
 	const manageGate = $derived(gates.of('can_read_assignments'));
-	const mayManage = $derived(manageGate.state === 'allowed');
+	const mayManage = $derived(manageGate === 'allowed');
 
-	let name = $state('');
-	let description = $state('');
+	const view = new ListView();
+	const kept = $derived.by(() => {
+		const q = view.q.toLowerCase();
+		return roles.filter((r) => `${r.name} ${r.description ?? ''}`.toLowerCase().includes(q));
+	});
+
+	/** The role a link opens. */
+	const linked = $derived(page.url.searchParams.get('role'));
+	/** The roles the reader opened or closed. */
+	let opened = $state<Record<string, boolean>>({});
+	/** Whether the reader has turned a page, which until then is the one the linked role is on. */
+	let turned = $state(false);
+
+	const size = $derived(view.pagination.pageSize);
+	const pages = $derived(Math.max(1, Math.ceil(kept.length / size)));
+	const at = $derived.by((): number => {
+		const of = turned ? -1 : kept.findIndex((r) => r.id === linked);
+		return of >= 0 ? Math.floor(of / size) : Math.min(view.pagination.pageIndex, pages - 1);
+	});
+	const shown = $derived(kept.slice(at * size, (at + 1) * size));
+
+	let creating = $state(false);
+	headActions(() => newRole);
+
 	let busy = $state(false);
 	let message = $state<{ ok: boolean; text: string } | null>(null);
-
-	async function create(): Promise<void> {
-		const wanted = name.trim();
-		if (busy || !wanted) return;
-		busy = true;
-		message = null;
-		try {
-			const res = await createRole({
-				project,
-				name: wanted,
-				description: description.trim() || undefined,
-			});
-			if (res.ok) {
-				message = { ok: true, text: `Created role ${wanted}.` };
-				name = '';
-				description = '';
-			} else
-				message = {
-					ok: false,
-					text: refusedInWords(res, `Creating role ${wanted}`),
-				};
-		} finally {
-			busy = false;
-		}
-	}
 
 	/** The role whose description is being changed. */
 	let describing = $state<ProjectRole | null>(null);
@@ -119,95 +119,98 @@
 	}
 </script>
 
+{#snippet newRole()}
+	{#if gates.may('can_create_role')}
+		<Button onclick={() => (creating = true)}><Plus aria-hidden="true" /> New role</Button>
+	{/if}
+{/snippet}
+
 <section class="flex flex-col gap-3 text-sm" data-testid="project-roles">
 	{#if answer === undefined}
 		<Spinner label="Reading the roles…" showLabel />
+	{:else if !answer.ok && [403, 404].includes(answer.status)}
+		<NothingHere>The roles of this project are for its members to see.</NothingHere>
 	{:else if !answer.ok}
-		<Alert.Root variant="warning" size="sm" data-testid="roles-unread">
-			<Alert.Title>
-				The roles of project <strong>{project}</strong> could not be listed: {refusalReason(
-					answer.status,
-					answer.detail,
-				)}.
-			</Alert.Title>
-		</Alert.Root>
+		<ReadFailed what="The roles" failure={answer} onretry={() => void read.refresh()} />
 	{:else if roles.length === 0}
 		<NothingHere>This project has no role yet.</NothingHere>
 	{:else}
+		<ListBar {view} noun="role" kept={kept.length} total={roles.length} />
+		{#if kept.length === 0}
+			<NothingHere>No role of this project matches “{view.q}”.</NothingHere>
+		{/if}
 		<ul class="m-0 flex list-none flex-col gap-2 p-0">
-			{#each roles as role (role.id)}
+			{#each shown as role (role.id)}
 				{@const git = managedByGit(role)}
-				<li class="rounded-lg border px-3 py-2" data-testid="role-row">
-					<Collapsible.Root>
-						<div class="flex flex-wrap items-center gap-2">
+				<li
+					class="rounded-lg border"
+					data-testid="role-row"
+					{@attach (row) => {
+						if (role.id === linked) row.scrollIntoView({ block: 'nearest' });
+					}}
+				>
+					<Collapsible.Root
+						bind:open={
+							() => opened[role.id] ?? role.id === linked, (next) => (opened[role.id] = next)
+						}
+					>
+						<div class={['flex items-center gap-2', { 'pr-3': git }]}>
 							<Collapsible.Trigger
-								class="group hover:text-foreground inline-flex items-center gap-1 text-sm"
+								class="group hover:bg-muted/50 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm"
 							>
 								<ChevronRight
-									size={12}
-									class="transition-transform group-data-[state=open]:rotate-90"
+									class="size-3 shrink-0 transition-transform group-data-[state=open]:rotate-90"
 									aria-hidden="true"
 								/>
-								{role.name}
+								<span class="flex min-w-0 flex-col gap-0.5">
+									<span class="flex flex-wrap items-baseline gap-x-2">
+										{role.name}
+										{#if role.description}
+											<span class="text-muted-foreground">{role.description}</span>
+										{/if}
+									</span>
+									<RoleLine {project} {role} {roles} />
+								</span>
 							</Collapsible.Trigger>
 							{#if git}<DeclaredInGit reason={DECLARED_GRANT_REASON} />{/if}
-							{#if role.description}
-								<span class="text-muted-foreground">{role.description}</span>
-							{/if}
-							{#if mayManage && !git}
-								<Button
-									variant="ghost"
-									size="xs"
-									class="text-muted-foreground ml-auto"
-									aria-label={`Describe role ${role.name}`}
-									onclick={() => (describing = role)}
-								>
-									<Pencil size={12} /> Describe
-								</Button>
-								<Button
-									variant="ghost"
-									size="xs"
-									class="text-muted-foreground hover:text-destructive"
-									disabled={busy}
-									aria-label={`Delete role ${role.name}`}
-									onclick={() => askDelete(role)}
-								>
-									<Trash2 size={12} /> Delete
-								</Button>
-							{/if}
 						</div>
-						<Collapsible.Content class="flex flex-col gap-4 pt-3">
+						<Collapsible.Content class="flex flex-col gap-4 border-t px-3 py-3">
 							<RolePeople {project} {role} {roles} manage={manageGate} />
+							{#if mayManage && !git}
+								<div class="flex gap-2 border-t pt-3">
+									<Button
+										variant="secondary"
+										size="sm"
+										aria-label={`Describe role ${role.name}`}
+										onclick={() => (describing = role)}
+									>
+										<Pencil aria-hidden="true" /> Describe
+									</Button>
+									<Button
+										variant="destructive"
+										size="sm"
+										class="ml-auto"
+										disabled={busy}
+										aria-label={`Delete role ${role.name}`}
+										onclick={() => askDelete(role)}
+									>
+										<Trash2 aria-hidden="true" /> Delete role
+									</Button>
+								</div>
+							{/if}
 						</Collapsible.Content>
 					</Collapsible.Root>
 				</li>
 			{/each}
 		</ul>
-	{/if}
-
-	<WriteGateNote gates={gates.all} />
-
-	{#if gates.may('can_create_role')}
-		<form
-			class="flex flex-wrap items-end gap-2"
-			aria-label="Create a role"
-			onsubmit={(e) => {
-				e.preventDefault();
-				void create();
+		<Pager
+			page={at}
+			{pages}
+			onturn={(to) => {
+				turned = true;
+				view.turn({ pageIndex: to, pageSize: size });
 			}}
-		>
-			<Field.Root label="Role name" class="w-48">
-				{#snippet children(control)}
-					<Input {...control} class="text-sm" placeholder="stewards" bind:value={name} />
-				{/snippet}
-			</Field.Root>
-			<Field.Root label="What it is for (optional)" class="min-w-0 flex-[1_1_220px]">
-				{#snippet children(control)}
-					<Input {...control} class="text-sm" bind:value={description} />
-				{/snippet}
-			</Field.Root>
-			<Button type="submit" disabled={busy || !name.trim()}>Create role</Button>
-		</form>
+		/>
 	{/if}
 
 	{#if message}
@@ -221,6 +224,10 @@
 		</Alert.Root>
 	{/if}
 </section>
+
+{#if gates.may('can_create_role')}
+	<RoleCreateDialog bind:open={creating} {project} {roles} searchable={mayManage} />
+{/if}
 
 {#if describing}
 	{@const role = describing}

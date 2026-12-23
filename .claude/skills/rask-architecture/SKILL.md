@@ -61,8 +61,8 @@ is retired (ADR 0193), and every other client left with XC-192.
 **JS workspace members** (1): the console. Its design system, `@ui-kit/core` (`rask-styling`), is a dependency read
 from source, not a member. Code with one consumer lives in that consumer (ADR 0201): the console holds its shell
 (`console/src/lib/shell`), its typed `/api/*` client with the bearer provider, the generated OpenAPI
-types and the live-cursor reader (`console/src/lib/api`), its Svelte Flow binding and project
-hierarchy (`console/src/lib/flow`) and the workbench's dock (`console/src/lib/dock`, on horizon-layout, ADR 0200). See
+types and the live-cursor reader (`console/src/lib/api`), its Svelte Flow binding (`console/src/lib/flow`) and the
+workbench's dock (`console/src/lib/dock`, on horizon-layout, ADR 0200). See
 `rask-frontend`.
 
 **Deployables** (each = a member + a `.docker/<name>.dockerfile`): `rest-catalog` (image `lance-rest-catalog`, the

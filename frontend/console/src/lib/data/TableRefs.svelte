@@ -7,7 +7,6 @@
 	import { toast } from '@ui-kit/core/toast';
 	import { formatBytes } from '@ui-kit/core/utils';
 	import { GitBranchPlus, Tag, Trash2, Undo2, MoveRight } from '@lucide/svelte';
-	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import type { ApiFailure } from '#lib/api/client.ts';
 	import ConfirmByName from '#lib/ConfirmByName.svelte';
@@ -254,7 +253,6 @@
 		{/if}
 	</section>
 
-	<WriteGateNote gates={gates.all} />
 	{#if refError}
 		<Alert.Root live="assertive" variant="destructive" size="sm"
 			><Alert.Title>{refError}</Alert.Title></Alert.Root

@@ -31,11 +31,15 @@
 	import { arrange, GraphCanvas } from '#lib/flow/index.ts';
 	import { shortMoment } from '#lib/moment.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
-	import { scopeOf, tableHref } from '#lib/scope.ts';
+	import { scopeOf, type tableHref } from '#lib/scope.ts';
 	import type { LineageArrow, LineageDrawing, LineageJob, LineageTable } from './lineage.ts';
 	import { versionName, versionSearch } from './provenance.ts';
 
-	let { drawing, own }: { drawing: LineageDrawing; own: LineageTable } = $props();
+	let {
+		drawing,
+		own,
+		hrefOf,
+	}: { drawing: LineageDrawing; own: LineageTable; hrefOf: typeof tableHref } = $props();
 
 	const scope = $derived(scopeOf(page.params));
 
@@ -162,9 +166,7 @@
 		own: table.uuid === own.uuid,
 		dashed: !table.standing,
 		href:
-			table.uuid === own.uuid || !table.standing
-				? null
-				: tableHref(scope, table.name, 'tab=lineage'),
+			table.uuid === own.uuid || !table.standing ? null : hrefOf(scope, table.name, 'tab=lineage'),
 	});
 
 	// Svelte Flow writes its measurements back through the bindings, and the next drawing replaces them.
@@ -200,7 +202,7 @@
 			title: `Written ${shortMoment(commit.committed_at)}${who}`,
 			opens: `${drawnAt.label} of ${leafSegment(table.name)}`,
 			href: table.standing
-				? tableHref(scope, table.name, versionSearch(commit.version, commit.ref))
+				? hrefOf(scope, table.name, versionSearch(commit.version, commit.ref))
 				: null,
 		};
 	}

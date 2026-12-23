@@ -49,13 +49,13 @@
 	const assignees = $derived(answer?.ok ? byUser(answer.data.assignees) : []);
 	const owners = $derived(answer?.ok ? byUser(answer.data.owners) : []);
 	const git = $derived(managedByGit(role));
-	const managed = $derived(!git && manage.state === 'allowed');
+	const managed = $derived(!git && manage === 'allowed');
 	/** The self-view answers nothing about a role, so an owner is known by the role's own list of them. */
 	const owned = $derived.by(() => {
 		const me = page.data.me?.sub;
 		return me !== undefined && owners.some((o) => principalKey(o.user) === principalKey(me));
 	});
-	const writable = $derived(managed || (!git && owned && manage.state === 'refused'));
+	const writable = $derived(managed || (!git && owned && manage === 'refused'));
 	const roleName = (id: string): string => roles.find((r) => r.id === id)?.name ?? id;
 
 	const OTHER = '';

@@ -179,10 +179,10 @@
 		{#if managed !== null}<p class="text-muted-foreground m-0">{managed}</p>{/if}
 		{#if !reach.mine.ok && reach.mine.status !== 406}
 			<p class="text-muted-foreground m-0" data-testid="access-rights-unread">
-				What you may change here could not be read ({refusalReason(
+				What you may change here could not be read: {refusalReason(
 					reach.mine.status,
 					reach.mine.detail,
-				)}), so nothing to change is offered.
+				)}.
 			</p>
 		{:else if reach.mine.ok && offers.length === 0 && !mayTakeBack}
 			<p class="text-muted-foreground m-0" data-testid="access-no-change">

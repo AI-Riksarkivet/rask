@@ -1,5 +1,5 @@
-import { formatZoned } from '@ui-kit/core/utils';
 import type { components } from '#lib/api/generated/catalog.ts';
+import { shortMoment } from '#lib/moment.ts';
 
 // Reads a time-boxed grant's window from its condition, by the types the model gives the condition's
 // parameters: the `duration` is how long it lasts, and the `timestamp` other than `current_time` is when it
@@ -49,11 +49,11 @@ export function endOf(condition: Condition, conditions: ModelConditions): string
 	return endsAt === null ? null : new Date(endsAt).toISOString();
 }
 
-/** A condition's window in words ("for 1h, until 2026-11-11 21:30:26 UTC+01:00"), or `null` when the grant is
+/** A condition's window in words ("for 1h, until 11 Nov, 21:30"), or `null` when the grant is
  *  permanent or its condition takes no duration. */
 export function timeBoxLabel(condition: Condition, conditions: ModelConditions): string | null {
 	const window = windowOf(condition, conditions);
 	if (window === null) return null;
 	const { duration, endsAt } = window;
-	return endsAt === null ? `for ${duration}` : `for ${duration}, until ${formatZoned(endsAt)}`;
+	return endsAt === null ? `for ${duration}` : `for ${duration}, until ${shortMoment(endsAt)}`;
 }

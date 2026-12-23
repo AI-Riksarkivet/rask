@@ -4,6 +4,7 @@ import type { ApiResult } from '#lib/api/client.ts';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
 import { DropNamespaceResponseSchema, type DropNamespace } from '../catalog';
+import { ProtectionSchema, type Protection } from '../protection.svelte.ts';
 import { tableListsChanged, trashChanged, TrashEntrySchema, type TrashEntry } from './catalog.api';
 import { fetchLabelledObjects } from './labels.api.ts';
 import { fetchWarehouseNamespaces } from './warehouses.api';
@@ -68,6 +69,33 @@ export const deleteNamespacePolicy = command(
 			PolicyDeleteSchema,
 		);
 		fetchNamespacePolicy.refreshIfRead({ namespace });
+		return result;
+	},
+);
+
+export const fetchNamespaceProtection = query(
+	v.string(),
+	async (namespace): Promise<ApiResult<Protection>> =>
+		parsed(
+			await catalogJSON(`/management/v1/namespace/${enc(namespace)}/protection`),
+			ProtectionSchema,
+		),
+);
+
+/** A protected namespace, and one that holds it, cannot be dropped until the protection is cleared. */
+export const setNamespaceProtection = command(
+	({ namespace, protect }) =>
+		`${protect ? 'Protect' : 'Clear the protection of'} namespace ${catalogPath(namespace)}`,
+	v.object({ namespace: v.string(), protect: v.boolean() }),
+	async ({ namespace, protect }): Promise<ApiResult<Protection>> => {
+		const result = parsed(
+			await catalogJSON(`/management/v1/namespace/${enc(namespace)}/protection`, {
+				method: 'POST',
+				body: JSON.stringify({ protected: protect }),
+			}),
+			ProtectionSchema,
+		);
+		fetchNamespaceProtection.refreshIfRead(namespace);
 		return result;
 	},
 );

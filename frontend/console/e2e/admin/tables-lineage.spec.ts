@@ -202,9 +202,10 @@ test('a clone says which table it came from, and not that its sources are hidden
 	await expect(graph(page).getByText('clone', { exact: true })).toBeVisible();
 });
 
-test('a side that could not be read says why beside what the other answered, and is read again on asking', async ({
+test('a side that could not be read says why beside what the other answered, and is read again by itself', async ({
 	page,
 }) => {
+	await page.clock.install();
 	await seed(page, { [UPSTREAM_DOOR]: BUSY, [DOWNSTREAM_DOOR]: DOWNSTREAM });
 	await page.goto(`${PAGE}?tab=lineage`);
 	const failed = page.getByTestId('table-lineage').getByTestId('read-failed');
@@ -215,7 +216,7 @@ test('a side that could not be read says why beside what the other answered, and
 	await expect.poll(() => names(tables(page))).toEqual(['out', 't']);
 
 	await seed(page, { [UPSTREAM_DOOR]: UPSTREAM });
-	await failed.getByRole('button', { name: 'Try again' }).click();
+	await page.clock.fastForward('00:30');
 	await expect(sentence(page)).toContainText('t is written from 2 tables');
 	await expect(failed).toHaveCount(0);
 });

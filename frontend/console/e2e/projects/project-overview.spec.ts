@@ -2,10 +2,10 @@ import { test, expect, type Page } from '@playwright/test';
 import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { postsTo, seed as seedFor } from '../mock-client';
 import { MOCK_CATALOG } from '../ports';
-import { contrastRatios } from '../contrast';
 import { accessGraph, expectPerson, giveAccess, peopleOn, takeBack } from '../access-page';
+import { openSettings } from '../page-settings';
 
-// A project's Overview: its admins, its hierarchy, its labels and its latest commits.
+// A project's Overview: where its tables are, its latest changes, and what its Settings hold.
 
 const DETAIL = {
 	project: 'acme',
@@ -27,128 +27,86 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await seed(page, { 'GET /management/v1/me': ME_ADMIN });
 });
 
-test('the summary lists its effective admins and no warehouse table of its own', async ({
+test('the Overview shows where the tables are and what changed last, and keeps labels, maintenance and the delete in Settings', async ({
 	page,
 }) => {
-	await seed(page, { 'GET /management/v1/projects/acme': DETAIL });
-	await page.goto('/projects/acme');
-	await expect(page.getByRole('heading', { name: 'acme', exact: true })).toBeVisible();
-	await expect(page.getByRole('heading', { name: 'Admins', exact: true })).toBeVisible();
-
-	// The warehouses have a page of their own.
-	await expect(page.getByRole('heading', { name: 'Warehouses', exact: true })).toHaveCount(0);
-
-	// An admin can be a person or everyone who has a role (`role:<id>#assignee`).
-	await expect(page.getByText('alice', { exact: true })).toBeVisible();
-	await expect(page.getByText('user:alice', { exact: true })).toHaveCount(0);
-	await expect(
-		page.getByText('role:7d2c0f4e-5b1a-4c3e-9f6d-2a8b1c0e9f3a#assignee', { exact: true }),
-	).toBeVisible();
-});
-
-test('every rung of the hierarchy graph reads against its own box, in dark and in light', async ({
-	page,
-}) => {
+	const counts = (tables: number, namespaces: number, children: [string, number, number][]) => ({
+		tables,
+		namespaces,
+		children: children.map(([namespace, held, beneath]) => ({
+			namespace,
+			tables: held,
+			namespaces: beneath,
+		})),
+	});
+	const statistics = 'GET /management/v1/warehouses/acme-wh/statistics';
 	await seed(page, {
 		'GET /management/v1/projects/acme': DETAIL,
-		'GET /v1/namespace/acme-wh/list': { namespaces: ['gold', 'silver'] },
+		// One table lies in a namespace that this reader may not see.
+		[statistics]: counts(8, 5, [
+			['acme-wh$raw', 6, 1],
+			['acme-wh$gold', 1, 0],
+			['acme-wh$silver', 0, 0],
+		]),
+		[`${statistics}?namespace=acme-wh%24raw`]: counts(6, 1, [['acme-wh$raw$eu', 4, 0]]),
+		'GET /management/v1/projects/acme/commits?limit=200': {
+			project: 'acme',
+			complete: true,
+			page_token: null,
+			commits: [
+				{
+					table: 'acme-wh$raw$pages',
+					uuid: 'uuid-of-pages',
+					version: 2,
+					operation: 'insert',
+					author: 'user:dora',
+					committed_at: '2023-05-10T14:00:00Z',
+				},
+			],
+		},
 	});
+	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.goto('/projects/acme');
-	await expect(page.getByRole('link', { name: /^Namespace gold/ })).toBeVisible();
-	await page.addStyleTag({ content: '* { transition: none !important; }' });
-	// Switched through the menu: the graph takes its mode from the `appearance` store, which a class set on `<html>` does not
-	// change.
-	const modes: boolean[] = [];
-	for (const step of ['as loaded', 'toggled']) {
-		if (step === 'toggled') {
-			await page.getByRole('button', { name: 'Account' }).click();
-			await page.getByRole('menuitem', { name: 'Toggle theme' }).click();
-		}
-		const dark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
-		modes.push(dark);
-		const names = await contrastRatios(
-			page,
-			'[data-slot="hierarchy-node"] [data-slot="hierarchy-node-name"]',
-		);
-		expect(names.map((n) => n.text)).toEqual(expect.arrayContaining(['acme-wh', 'gold', 'silver']));
-		for (const name of names)
-			expect(name.ratio, `${name.text} node, dark=${dark}`).toBeGreaterThanOrEqual(4.5);
-	}
-	expect(new Set(modes).size).toBe(2);
-});
+	const main = page.getByRole('main');
+	const bars = main.getByRole('list', { name: 'Tables by namespace' }).getByRole('link');
+	await expect(bars).toHaveText([
+		/^\s*acme-wh › raw › eu\s+4\s*4 tables\s*$/,
+		/^\s*acme-wh › raw\s+2\s*2 tables\s*$/,
+		/^\s*acme-wh › gold\s+1\s*1 table\s*$/,
+	]);
+	await expect(bars.first()).toHaveAttribute(
+		'href',
+		'/projects/acme/namespaces/acme-wh%24raw%24eu',
+	);
+	const widths = await bars
+		.locator('[data-slot="bar"]')
+		.evaluateAll((all) => all.map((bar) => bar.getBoundingClientRect().width));
+	expect(widths[1]! / widths[0]!).toBeCloseTo(0.5, 1);
+	await expect(main.getByTestId('places-empty')).toHaveText('No table yet in acme-wh › silver.');
+	await expect(main).toContainText('1 more table lies in namespaces you may not see.');
+	// The other warehouse was not counted, so neither is the total.
+	await expect(main.getByTestId('places-unread')).toContainText(
+		'The tables of acme-gold could not',
+	);
+	await expect(main).toContainText('2 warehouses, at least 8 tables. Run by alice and');
+	await expect(main.getByRole('link', { name: 'at least 8 tables' })).toHaveAttribute(
+		'href',
+		'/projects/acme/tables',
+	);
 
-test('the hierarchy graph is drawn whole inside its box at a readable zoom, under the admins', async ({
-	page,
-}) => {
-	const namespaces = ['bronze', 'cleaned', 'gold', 'raw', 'served', 'silver', 'demo', 'notes'];
-	await seed(page, {
-		'GET /management/v1/projects/acme': DETAIL,
-		'GET /v1/namespace/acme-wh/list': { namespaces },
-		...Object.fromEntries(
-			namespaces.map((ns) => [
-				`GET /v1/namespace/acme-wh%24${ns}/table/list`,
-				{ tables: [`${ns}_a`, `${ns}_b`] },
-			]),
-		),
-	});
-	await page.setViewportSize({ width: 1440, height: 900 });
-	await page.goto('/projects/acme');
-	await expect(page.locator('[data-slot="hierarchy-node"]', { hasText: 'notes_b' })).toHaveCount(1);
-	await expect(page.getByRole('heading', { name: 'Admins', exact: true })).toBeInViewport();
-	// Every node and edge lies inside the graph's box.
-	await expect
-		.poll(
-			() =>
-				page.evaluate(() => {
-					const frame = document.querySelector('[data-slot="project-hierarchy"]');
-					if (frame === null) return ['no graph'];
-					const outer = frame.getBoundingClientRect();
-					const drawn = frame.querySelectorAll(
-						'[data-slot="hierarchy-node"], .svelte-flow__edge-path',
-					);
-					return [...drawn].flatMap((el) => {
-						const r = el.getBoundingClientRect();
-						const inside =
-							r.left >= outer.left - 1 &&
-							r.right <= outer.right + 1 &&
-							r.top >= outer.top - 1 &&
-							r.bottom <= outer.bottom + 1;
-						return inside ? [] : [el.textContent || el.getAttribute('d') || el.tagName];
-					});
-				}),
-			{ message: 'drawn outside the box' },
-		)
-		.toEqual([]);
-	// The names must stay readable, so the graph may not be made much smaller to fit.
-	const zoom = await page
-		.locator('[data-slot="project-hierarchy"] .svelte-flow__viewport')
-		.evaluate((el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).a);
-	expect(zoom).toBeGreaterThanOrEqual(0.8);
-});
+	const changes = main.getByRole('list', { name: 'Latest changes' });
+	await expect(changes).toContainText('dora added rows to acme-wh › raw › pages');
+	const [places, latest] = await Promise.all([bars.first().boundingBox(), changes.boundingBox()]);
+	expect(latest!.x, 'the changes stand beside the bars').toBeGreaterThan(places!.x + places!.width);
 
-test('the hierarchy links to each object’s page, and Tab goes from link to link, down the tree', async ({
-	page,
-}) => {
-	// More than the graph's box has room for, so it is drawn from its top.
-	const namespaces = Array.from({ length: 24 }, (_, i) => `ns-${String(i).padStart(2, '0')}`);
-	await seed(page, {
-		'GET /management/v1/projects/acme': DETAIL,
-		'GET /v1/namespace/acme-wh/list': { namespaces },
-	});
-	await page.goto('/projects/acme');
-	const node = (name: string) => page.locator('[data-slot="hierarchy-node"]', { hasText: name });
-	await expect(node('acme-wh')).toHaveAttribute('href', '/projects/acme/warehouses/acme-wh');
-	await expect(node('ns-00')).toHaveAttribute('href', '/projects/acme/namespaces/acme-wh%24ns-00');
-	await expect(node('acme-gold')).toHaveAttribute('href', '/projects/acme/warehouses/acme-gold');
-	await expect(node('acme-gold')).not.toBeInViewport();
-	await node('acme-wh').focus();
-	for (const next of [...namespaces, 'acme-gold']) {
-		await page.keyboard.press('Tab');
-		await expect(node(next)).toBeFocused();
-		await expect(node(next)).toBeInViewport({ ratio: 0.99 });
-	}
-	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('li');
-	await expect(crumbs).toHaveText(['acme']);
+	await expect(main.getByTestId('project-labels')).toHaveCount(0);
+	await expect(main.getByRole('button', { name: /policy|Delete/ })).toHaveCount(0);
+	await main.getByRole('button', { name: 'Settings' }).click();
+	await expect(page.getByRole('menuitem')).toHaveText([
+		'Labels…',
+		'Maintenance…',
+		'Protect or delete…',
+	]);
 });
 
 test('a project the reader cannot see reads as missing or not theirs, never as an empty project', async ({
@@ -175,8 +133,13 @@ test('a project the reader cannot see reads as missing or not theirs, never as a
 	expect(sent.filter((p) => p.endsWith('/projects/secret/policies'))).toEqual([]);
 	expect(sent.filter((p) => p.endsWith('/management/v1/events'))).toEqual([]);
 	await expect(page.getByTestId('project-not-visible')).toContainText('No project secret that');
-	// The page must not look like a project without admins.
-	await expect(page.getByRole('heading', { name: 'Admins' })).toHaveCount(0);
+	// The page must not look like a project without admins or tables.
+	await expect(page.getByRole('main').getByRole('heading', { level: 2 })).toHaveCount(0);
+	// The menu offers no page of a project that cannot be opened.
+	await expect(page.getByTestId('project-switcher')).toHaveAccessibleName('Choose a project');
+	const menu = page.getByRole('navigation', { name: 'Pages' });
+	await expect(menu.getByRole('link', { name: 'Workbench' })).toBeVisible();
+	await expect(menu.locator('a[href*="/projects/secret"]')).toHaveCount(0);
 	// Its lists answer the same, still under their own names.
 	await page.goto('/projects/secret/tables');
 	await expect(page.getByTestId('project-not-visible')).toBeVisible();
@@ -197,7 +160,7 @@ test('a visit to a project reads the project once', async ({ page }) => {
 	expect(reads).toHaveLength(1);
 });
 
-test('a project admin defines a label on the project page, evolves it and renames it', async ({
+test('a project admin defines a label in the project’s Settings, evolves it and renames it', async ({
 	page,
 }) => {
 	await seed(page, {
@@ -207,7 +170,7 @@ test('a project admin defines a label on the project page, evolves it and rename
 		},
 	});
 	await page.goto('/projects/acme');
-	const labels = page.getByTestId('project-labels');
+	const labels = await openSettings(page, 'Labels');
 	await expect(labels).toContainText('This project defines no label yet.');
 
 	const form = labels.getByRole('form', { name: 'Define a label' });
@@ -270,7 +233,7 @@ test('deleting a label waits for its name, typed, and one still attached stays, 
 		},
 	});
 	await page.goto('/projects/acme');
-	const labels = page.getByTestId('project-labels');
+	const labels = await openSettings(page, 'Labels');
 	await labels.getByRole('button', { name: 'Delete label pii' }).click();
 	const question = page.getByRole('alertdialog', { name: 'Delete label pii' });
 	await expect(question.getByRole('button', { name: 'Delete label' })).toBeDisabled();
@@ -282,22 +245,20 @@ test('deleting a label waits for its name, typed, and one still attached stays, 
 	await question.getByRole('button', { name: 'Cancel' }).click();
 	await expect(labels.getByRole('row').filter({ hasText: 'pii' })).toBeVisible();
 
-	// Whoever may not define a label is offered no write, and an unanswered question says so.
+	// Whoever may not administer the project is offered no Settings, and an unanswered question says so.
 	const PERMISSIONS = 'POST /management/v1/access/my-permissions';
-	const offered = labels.getByRole('button').or(labels.getByRole('form'));
-	const note = labels.getByTestId('permissions-unanswered');
+	const main = page.getByRole('main');
+	const settings = main.getByRole('button', { name: 'Settings' });
 	const refused = { kind: 'project', id: 'acme', permissions: { can_administer: false } };
 	await seed(page, { [PERMISSIONS]: { results: [refused] } });
-	const answered = page.waitForResponse('**/access/my-permissions');
 	await page.reload();
-	await answered;
-	await expect(labels.getByRole('row').filter({ hasText: 'pii' })).toBeVisible();
-	await expect(offered).toHaveCount(0);
-	await expect(note).toHaveCount(0);
+	await expect(main.getByTestId('project-labels-fact')).toHaveText('pii');
+	await expect(settings).toHaveCount(0);
+	await expect(page.getByTestId('out-of-date')).toHaveCount(0);
 	await seed(page, { [PERMISSIONS]: { status: 503, body: { detail: 'openfga down' } } });
 	await page.reload();
-	await expect(note).toContainText('openfga down');
-	await expect(offered).toHaveCount(0);
+	await expect(page.getByTestId('out-of-date')).toContainText('Some of your rights');
+	await expect(settings).toHaveCount(0);
 });
 
 test('a define the catalog refuses for want of project-admin access says so', async ({ page }) => {
@@ -312,10 +273,11 @@ test('a define the catalog refuses for want of project-admin access says so', as
 		},
 	});
 	await page.goto('/projects/acme');
-	const form = page.getByTestId('project-labels').getByRole('form', { name: 'Define a label' });
+	const labels = await openSettings(page, 'Labels');
+	const form = labels.getByRole('form', { name: 'Define a label' });
 	await form.getByLabel('Label name').fill('pii');
 	await form.getByRole('button', { name: 'Define label' }).click();
-	await expect(page.getByTestId('project-labels').getByRole('alert')).toHaveText(
+	await expect(labels.getByRole('alert')).toHaveText(
 		'You may not change the labels of this project: only an admin of the project may.',
 	);
 });

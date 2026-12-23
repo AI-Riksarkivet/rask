@@ -17,7 +17,7 @@
 	}: {
 		line: Line;
 		names: Names;
-		/** Under a heading that says the day. */
+		/** Under a heading that says the day: only the time, and before the sentence. */
 		clock?: boolean;
 	} = $props();
 
@@ -47,9 +47,9 @@
 			several && 'hover:bg-muted/50',
 		]}
 	>
-		<span class={['relative z-1 shrink-0', clock ? 'w-10' : 'w-24']}
-			><Moment at={line.newest.moment} {clock} /></span
-		>
+		{#if clock}
+			<span class="relative z-1 w-10 shrink-0"><Moment at={line.newest.moment} clock /></span>
+		{/if}
 		<Icon size={14} class="mt-0.75 shrink-0" aria-hidden="true" />
 		<!-- What can be pointed at lies above the button, whose press takes the whole line. -->
 		<p
@@ -57,6 +57,7 @@
 		>
 			<Sentence {pieces} />
 		</p>
+		{#if !clock}<span class="relative z-1 shrink-0"><Moment at={line.newest.moment} /></span>{/if}
 		{#if several}
 			<Button
 				variant="ghost"
@@ -71,7 +72,7 @@
 		{/if}
 	</div>
 	{#if open && several}
-		<div class="flex flex-col items-start gap-2 pr-1 pb-3 pl-20">
+		<div class="flex flex-col items-start gap-2 pr-1 pb-3 {clock ? 'pl-20' : 'pl-7.5'}">
 			<ul
 				class="text-muted-foreground m-0 grid w-full list-none grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-x-6 gap-y-1 p-0"
 				aria-label="Single changes"

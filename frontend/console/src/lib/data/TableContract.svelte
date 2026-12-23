@@ -5,8 +5,8 @@
 	import { Badge } from '@ui-kit/core/badge';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import * as Table from '@ui-kit/core/table';
-	import { formatZoned } from '@ui-kit/core/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
+	import Moment from '#lib/Moment.svelte';
 	import { contractColumns } from './contract.ts';
 	import { fetchTableContract } from './remote/catalog.api.ts';
 	import NothingHere from '#lib/NothingHere.svelte';
@@ -57,8 +57,8 @@
 			</div>
 			{#if answer.data.set_at}
 				<div class="flex items-center gap-1.5">
-					<dt class="text-muted-foreground">Set at</dt>
-					<dd class="tabular-nums">{formatZoned(answer.data.set_at)}</dd>
+					<dt class="text-muted-foreground">Set</dt>
+					<dd><Moment at={answer.data.set_at} /></dd>
 				</div>
 			{/if}
 		</dl>

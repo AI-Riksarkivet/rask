@@ -2,6 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
+import { openSettings } from '../page-settings';
+import { cellUnder } from '../table-cell';
+import { tableStats } from '../table-stats';
 import { warehouse } from '../warehouse';
 
 // A namespace's page: its tables, its maintenance policy and its grants. The writes must reach the namespace's paths and
@@ -87,17 +90,20 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 test('renders the header, table roster, and policy chips from the mocked list + policy', async ({
 	page,
 }) => {
-	await seed(page, { 'GET /v1/namespace/gold/list': { namespaces: ['deep'] } });
+	await seed(page, {
+		'GET /v1/namespace/gold/list': { namespaces: ['deep'] },
+		'POST /v1/table/gold%24catalog/stats': tableStats(1200, 2048),
+	});
 	await page.goto('/projects/acme/namespaces/gold');
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
 	// Two tables of its own and one in the namespace `deep`.
 	await expect(page.getByTestId('namespace-count')).toHaveText('3 tables');
 	const main = page.locator('#main-content');
-	await expect(main.getByRole('listitem').filter({ hasText: 'deep' })).toContainText('1 table');
-	await expect(main.getByRole('link', { name: 'catalog', exact: true })).toHaveAttribute(
-		'href',
-		'/projects/acme/tables/gold%24catalog',
-	);
+	await expect(await cellUnder(page, 'deep', 'Tables, nested included')).toHaveText('1');
+	const catalog = page.getByRole('cell').getByRole('link', { name: 'catalog', exact: true });
+	await expect(catalog).toHaveAttribute('href', '/projects/acme/tables/gold%24catalog');
+	await expect(await cellUnder(page, catalog, 'Rows')).toHaveText('1,200');
+	await expect(await cellUnder(page, catalog, 'Size')).toHaveText('2 KiB');
 	// `events` is a table of `bronze`.
 	await expect(main.getByRole('link', { name: 'events', exact: true })).toHaveCount(0);
 	await expect(page.getByText('Keep 14 days', { exact: true })).toBeVisible();
@@ -154,7 +160,8 @@ test('editing the policy posts the drafted bounds to the namespace policy route'
 	page,
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
-	await page.getByRole('button', { name: 'Edit', exact: true }).click();
+	const panel = await openSettings(page, 'Maintenance');
+	await panel.getByRole('button', { name: 'Edit', exact: true }).click();
 	// The page reads the policy again after the write.
 	await seed(page, {
 		'POST /management/v1/namespace/gold/policy/describe': { ...POLICY, retention_days: 30 },
@@ -168,7 +175,7 @@ test('editing the policy posts the drafted bounds to the namespace policy route'
 			body: { compact_enabled: true, retention_days: 30, retain_versions: 5 },
 		});
 	// Longer than the default 5 s, because this waits for the write and for the read after it.
-	await expect(page.getByText('Keep 30 days', { exact: true })).toBeVisible({
+	await expect(panel.getByText('Keep 30 days', { exact: true })).toBeVisible({
 		timeout: 15_000,
 	});
 });
@@ -177,7 +184,8 @@ test('a person removes a namespace’s policy, and reads whose policy applies th
 	page,
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
-	await expect(page.getByText('Keep 14 days', { exact: true })).toBeVisible();
+	const panel = await openSettings(page, 'Maintenance');
+	await expect(panel.getByText('Keep 14 days', { exact: true })).toBeVisible();
 	// Without a policy the catalog answers `set: false`, which is no error.
 	await seed(page, {
 		'POST /management/v1/namespace/gold/policy/describe': {
@@ -186,7 +194,7 @@ test('a person removes a namespace’s policy, and reads whose policy applies th
 			set: false,
 		},
 	});
-	await page.getByRole('button', { name: 'Remove', exact: true }).click();
+	await panel.getByRole('button', { name: 'Remove', exact: true }).click();
 	const question = page.getByRole('alertdialog', {
 		name: 'Remove the maintenance policy of namespace gold?',
 	});
@@ -196,7 +204,7 @@ test('a person removes a namespace’s policy, and reads whose policy applies th
 	await expect
 		.poll(async () => await callTo(page, '/management/v1/namespace/gold/policy/delete'))
 		.toMatchObject({ method: 'POST' });
-	await expect(page.getByText(/^No policy here\./)).toBeVisible({
+	await expect(panel.getByText(/^No policy here\./)).toBeVisible({
 		timeout: 15_000,
 	});
 });
@@ -206,11 +214,51 @@ test('a refused policy write says who may change the policy', async ({ page }) =
 		'POST /management/v1/namespace/gold/policy/set': { status: 403, body: { detail: 'forbidden' } },
 	});
 	await page.goto('/projects/acme/namespaces/gold');
-	await page.getByRole('button', { name: 'Edit', exact: true }).click();
+	const panel = await openSettings(page, 'Maintenance');
+	await panel.getByRole('button', { name: 'Edit', exact: true }).click();
 	await page.getByRole('button', { name: 'Save policy' }).click();
 	await expect(
 		page.getByText('You may not change this policy: only a modifier or an owner of it may.'),
 	).toBeVisible();
+});
+
+test('a settings panel asks before something typed is lost, by closing it or by leaving the page, and closes at once on nothing typed', async ({
+	page,
+}) => {
+	await page.goto('/projects/acme/namespaces/gold');
+	const pages = page.getByRole('navigation', { name: 'Pages' });
+	await pages.getByRole('link', { name: 'Overview', exact: true }).click();
+	await expect(page).toHaveURL(/\/projects\/acme$/);
+	await page.goBack();
+	const panel = await openSettings(page, 'Maintenance');
+	await page.keyboard.press('Escape');
+	await expect(panel).toHaveCount(0);
+
+	await openSettings(page, 'Maintenance');
+	await panel.getByRole('button', { name: 'Edit', exact: true }).click();
+	const days = panel.getByLabel('Keep old versions for (days)');
+	await days.fill('99');
+	await panel.getByRole('button', { name: 'Close' }).click();
+	const question = page.getByRole('alertdialog', { name: 'Leave without saving?' });
+	await question.getByRole('button', { name: 'Cancel' }).click();
+	await expect(days).toHaveValue('99');
+	await page.keyboard.press('Escape');
+	await question.getByRole('button', { name: 'Leave' }).click();
+	await expect(panel).toHaveCount(0);
+
+	await openSettings(page, 'Maintenance');
+	await panel.getByRole('button', { name: 'Edit', exact: true }).click();
+	await days.fill('98');
+	await page.goForward();
+	await expect(question).toBeVisible();
+	await question.getByRole('button', { name: 'Cancel' }).click();
+	await expect(days).toHaveValue('98');
+	await expect(page).toHaveURL(/\/namespaces\/gold$/);
+	await page.goForward();
+	await question.getByRole('button', { name: 'Leave' }).click();
+	await expect(page).toHaveURL(/\/projects\/acme$/);
+	await expect(panel).toHaveCount(0);
+	expect(await callTo(page, '/management/v1/namespace/gold/policy/set')).toBeUndefined();
 });
 
 // A grant on one table also lets its holder see every namespace above that table, so such a reader can open this page.

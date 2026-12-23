@@ -4,16 +4,19 @@ const thisYear = (date: Date, now: Date): boolean => date.getFullYear() === now.
 export const clockTime = (at: string | number): string =>
 	new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
-/** `22 Dec, 03:14` in the reader's time zone, with the year where it is not this one. */
-export function shortMoment(at: string, now: Date = new Date()): string {
+/** `22 Dec` in the reader's time zone, with the year where it is not this one. */
+export function shortDay(at: string | number, now: Date = new Date()): string {
 	const date = new Date(at);
-	const day = date.toLocaleDateString('en-GB', {
+	return date.toLocaleDateString('en-GB', {
 		day: 'numeric',
 		month: 'short',
 		...(thisYear(date, now) ? {} : { year: 'numeric' }),
 	});
-	return `${day}, ${clockTime(at)}`;
 }
+
+/** `22 Dec, 03:14`. */
+export const shortMoment = (at: string | number, now?: Date): string =>
+	`${shortDay(at, now)}, ${clockTime(at)}`;
 
 /** `Sunday 20 December`, with the year where it is not this one. */
 export function longDay(at: number, now: number): string {

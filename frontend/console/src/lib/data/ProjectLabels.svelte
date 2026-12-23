@@ -1,6 +1,6 @@
 <script lang="ts">
 	/**
-	 * The labels a project defines, with the controls to define, change and delete one, which only its admin may use.
+	 * The labels a project defines, with the controls to define, change and delete one, for its admin.
 	 * A change can only add to a label's scope and allowed values (400 otherwise), and a label that an object carries
 	 * cannot be deleted (409).
 	 */
@@ -8,9 +8,8 @@
 	import ConfirmByName from '#lib/ConfirmByName.svelte';
 	import OneFieldDialog from '#lib/OneFieldDialog.svelte';
 	import type { ApiFailure } from '#lib/api/client.ts';
-	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import ReadFailed from '#lib/ReadFailed.svelte';
-	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
@@ -37,10 +36,6 @@
 		definitions?.ok ? [...definitions.data].sort((a, b) => a.name.localeCompare(b.name)) : [],
 	);
 
-	const gates = gatesFor(() => ({ kind: 'project', id: project }), ['can_administer']);
-	/** Whether the reader may define, change and delete a label. */
-	const mayDefine = $derived(gates.may('can_administer'));
-
 	let name = $state('');
 	let description = $state('');
 	let kind = $state<LabelKind>('marker');
@@ -51,6 +46,12 @@
 	let evolving = $state<LabelDefinition | null>(null);
 	let busy = $state(false);
 	let message = $state<{ ok: boolean; text: string } | null>(null);
+
+	const written = (): string =>
+		JSON.stringify([name, description, kind, onNamespaces, onTables, allowed]);
+	/** The form as it was opened. */
+	let opened = $state(written());
+	formInPanel({ typed: () => written() !== opened, busy: () => busy });
 
 	const scope = $derived<LabelScope[]>([
 		...(onNamespaces ? (['namespace'] as const) : []),
@@ -86,6 +87,7 @@
 		onTables = d.scope.includes('table');
 		allowed = (d.allowed_values ?? []).join(', ');
 		message = null;
+		opened = written();
 	}
 
 	function reset(): void {
@@ -96,6 +98,7 @@
 		onNamespaces = false;
 		onTables = true;
 		allowed = '';
+		opened = written();
 	}
 
 	const failed = (failure: ApiFailure, done: 'defined' | 'renamed' | 'deleted'): string =>
@@ -176,13 +179,7 @@
 	}
 </script>
 
-<section class="mb-6" aria-labelledby="project-labels-heading" data-testid="project-labels">
-	<h2 id="project-labels-heading" class="mb-2 text-base">Labels</h2>
-	<p class="text-muted-foreground mb-2 max-w-[78ch] text-sm">
-		Labels this project defines. Anyone with modifier access to a table or a namespace in it can
-		attach them, to describe it and to find it by. A label grants and refuses nothing.
-	</p>
-
+<section data-testid="project-labels">
 	{#if definitions === undefined}
 		<Spinner label="Loading labels…" showLabel />
 	{:else if !definitions.ok}
@@ -198,7 +195,7 @@
 					<Table.Head>Applies to</Table.Head>
 					<Table.Head>Allowed values</Table.Head>
 					<Table.Head>Description</Table.Head>
-					{#if mayDefine}<Table.Head><span class="sr-only">Actions</span></Table.Head>{/if}
+					<Table.Head><span class="sr-only">Actions</span></Table.Head>
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
@@ -209,39 +206,39 @@
 						<Table.Cell>{d.scope.map((s) => `${s}s`).join(', ')}</Table.Cell>
 						<Table.Cell>{(d.allowed_values ?? []).join(', ') || '—'}</Table.Cell>
 						<Table.Cell class="whitespace-normal">{d.description ?? ''}</Table.Cell>
-						{#if mayDefine}<Table.Cell class="text-right">
-								<Button
-									variant="ghost"
-									size="sm"
-									aria-label="Evolve label {d.name}"
-									onclick={() => evolve(d)}>Evolve</Button
-								>
-								<Button
-									variant="ghost"
-									size="sm"
-									aria-label="Rename label {d.name}"
-									onclick={() => (renaming = d)}>Rename</Button
-								>
-								<Button
-									variant="ghost"
-									size="sm"
-									aria-label="Delete label {d.name}"
-									onclick={() => {
-										deleting = d;
-										deleteError = null;
-										deleteOpen = true;
-									}}
-								>
-									<Trash2 size={12} />
-								</Button>
-							</Table.Cell>{/if}
+						<Table.Cell class="text-right">
+							<Button
+								variant="ghost"
+								size="sm"
+								aria-label="Evolve label {d.name}"
+								onclick={() => evolve(d)}>Evolve</Button
+							>
+							<Button
+								variant="ghost"
+								size="sm"
+								aria-label="Rename label {d.name}"
+								onclick={() => (renaming = d)}>Rename</Button
+							>
+							<Button
+								variant="ghost"
+								size="sm"
+								aria-label="Delete label {d.name}"
+								onclick={() => {
+									deleting = d;
+									deleteError = null;
+									deleteOpen = true;
+								}}
+							>
+								<Trash2 size={12} />
+							</Button>
+						</Table.Cell>
 					</Table.Row>
 				{/each}
 			</Table.Body>
 		</Table.Root>
 	{/if}
 
-	{#if definitions?.ok && mayDefine}
+	{#if definitions?.ok}
 		<form
 			class="mt-3 flex flex-wrap items-end gap-3 rounded-lg border p-3 text-sm"
 			aria-label={evolving ? `Evolve label ${evolving.name}` : 'Define a label'}
@@ -324,7 +321,6 @@
 			{/if}
 		</form>
 	{/if}
-	<WriteGateNote gates={gates.all} />
 	{#if message}
 		<Alert.Root
 			live={message.ok ? 'polite' : 'assertive'}

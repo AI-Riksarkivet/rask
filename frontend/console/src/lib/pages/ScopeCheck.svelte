@@ -5,24 +5,15 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
-	import { estateWarehouseIds } from '#lib/data/project-of.ts';
-	import {
-		fetchServedWarehouses,
-		fetchWarehouse,
-		fetchWarehouses,
-	} from '#lib/data/remote/warehouses.api.ts';
+	import { fetchEstateWarehouses, fetchWarehouse } from '#lib/data/remote/warehouses.api.ts';
 	import { objectHref, type ObjectKind, type Scope } from '#lib/scope.ts';
 
 	let { scope, kind, id }: { scope: Scope; kind: ObjectKind; id: string } = $props();
 
 	const warehouse = $derived(warehouseOf(id));
 	const record = $derived(fetchWarehouse(warehouse));
-	// The estate's own warehouse has no record: it is one that is served but not registered.
-	const listings = $derived(
-		record.current?.ok === false
-			? { served: fetchServedWarehouses(), registered: fetchWarehouses() }
-			: null,
-	);
+	// The estate's own warehouse has no record.
+	const estate = $derived(record.current?.ok === false ? fetchEstateWarehouses() : null);
 
 	/** The object's project, `null` in the estate's own warehouse, and `undefined` while it is not known or the reader
 	 *  cannot see the warehouse. */
@@ -30,8 +21,8 @@
 		const answer = record.current;
 		if (answer === undefined) return undefined;
 		if (answer.ok) return answer.data.project;
-		const estate = estateWarehouseIds(listings?.served.current, listings?.registered.current);
-		return estate?.includes(warehouse) ? null : undefined;
+		const own = estate?.current;
+		return own?.ok && own.data.includes(warehouse) ? null : undefined;
 	});
 
 	$effect(() => {

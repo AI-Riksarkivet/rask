@@ -1,30 +1,24 @@
 import type { Commit } from '#lib/api/commit-feed.ts';
 
-export const RECENT_TABLES = 8;
-
 const ENDING = new Set(['drop_table', 'deregister_table']);
 
 export interface RecentTable {
 	table: string;
 	/** Its newest change. */
 	commit: Commit;
-	/** True when that change dropped, deregistered or renamed it, so that the name is no longer a table. */
-	ended: boolean;
 }
 
-/** The tables that `commits`, newest first, changed. A rename counts for both names. */
-export function recentTables(
-	commits: readonly Commit[],
-	limit: number = RECENT_TABLES,
-): RecentTable[] {
-	const seen = new Map<string, RecentTable>();
-	const note = (table: string, commit: Commit, ended: boolean): void => {
-		if (seen.size < limit && !seen.has(table)) seen.set(table, { table, commit, ended });
-	};
+/** The tables that `commits`, newest first, changed, without those whose newest change dropped, deregistered or renamed
+ *  them away. */
+export function recentTables(commits: readonly Commit[]): RecentTable[] {
+	const seen = new Set<string>();
+	const recent: RecentTable[] = [];
 	for (const commit of commits) {
-		for (const table of commit.tables) note(table, commit, ENDING.has(commit.operation));
-		if (commit.renamedFrom !== null) note(commit.renamedFrom, commit, true);
-		if (seen.size >= limit) break;
+		for (const table of commit.tables) {
+			if (!seen.has(table) && !ENDING.has(commit.operation)) recent.push({ table, commit });
+			seen.add(table);
+		}
+		if (commit.renamedFrom !== null) seen.add(commit.renamedFrom);
 	}
-	return [...seen.values()];
+	return recent;
 }

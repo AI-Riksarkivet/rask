@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { ME_ADMIN, signIn, TOKEN } from '../session';
-import { calls, seed as seedFor } from '../mock-client';
+import { calls, postsTo, seed as seedFor } from '../mock-client';
+import { openSettings } from '../page-settings';
 
 // Deleting a project, for which its name is typed. The catalog refuses while the project has warehouses and offers no
 // cascade, so the page offers no delete then, and the dialog links to each warehouse that the refusal names.
@@ -22,7 +23,7 @@ const HELD_BY_WAREHOUSES = {
 	},
 };
 
-/** The catalog's 409 for a protected project, which `force` overrides. */
+/** The catalog's 409 for a protected project. */
 const PROTECTED = {
 	status: 409,
 	body: {
@@ -50,7 +51,8 @@ const deletePaths = async (page: Page): Promise<string[]> =>
 
 async function openDeleteDialog(page: Page) {
 	await page.goto('/projects/acme');
-	await page.getByRole('button', { name: 'Delete project' }).click();
+	const panel = await openSettings(page, 'Protect or delete');
+	await panel.getByRole('button', { name: 'Delete project' }).click();
 	const dialog = page.getByRole('alertdialog', { name: 'Delete the project acme' });
 	await expect(dialog).toBeVisible();
 	return dialog;
@@ -58,7 +60,6 @@ async function openDeleteDialog(page: Page) {
 
 const nameField = (dialog: Locator) => dialog.getByLabel('Type acme to confirm');
 const submit = (dialog: Locator) => dialog.getByRole('button', { name: 'Delete project' });
-const FORCE = 'Delete it although it is protected';
 
 test.beforeEach(async ({ context, page }, testInfo) => {
 	token = `${TOKEN.admin}:${testInfo.testId}`;
@@ -79,11 +80,11 @@ test('a project that still has warehouses is not offered for deletion, and says 
 		},
 	});
 	await page.goto('/projects/acme');
-	const del = page.getByRole('button', { name: 'Delete project' });
+	const panel = await openSettings(page, 'Protect or delete');
+	const del = panel.getByRole('button', { name: 'Delete project' });
 	await expect(del).toBeDisabled();
-	await expect(del).toHaveAccessibleDescription(
-		'It still has 2 warehouses. Delete each of them first: a project is deleted only once it has none.',
-	);
+	await expect(del).toHaveAccessibleDescription('The project still has a warehouse.');
+	await expect(panel).toContainText('It still has 2 warehouses. Delete each of them first');
 });
 
 test('a refusal over warehouses links to each one, and does not outlive the dialog it was made in', async ({
@@ -108,13 +109,11 @@ test('a refusal over warehouses links to each one, and does not outlive the dial
 			'href',
 			`/projects/acme/warehouses/${id}`,
 		);
-	// `force` overrides the protection only, so this refusal must not offer it.
-	await expect(dialog.getByRole('checkbox')).toHaveCount(0);
 	expect(await deletePaths(page)).toEqual(['/management/v1/projects/acme']);
 
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
 	await expect(dialog).toBeHidden();
-	await page.getByRole('button', { name: 'Delete project' }).click();
+	await page.getByTestId('settings-panel').getByRole('button', { name: 'Delete project' }).click();
 	await expect(dialog).toBeVisible();
 	await expect(hold).toHaveCount(0);
 	await expect(dialog.getByRole('alert')).toHaveCount(0);
@@ -140,54 +139,47 @@ test('a delete waits for the project’s name, and lands back on the gallery', a
 	await expect(page.locator('a[href="/projects/acme"]')).toHaveCount(0);
 });
 
-test('force is offered only once protection stopped the delete, and is sent as ?force=true', async ({
+test('a protected project is not deleted: its protection is cleared first, with the name typed, and the page never sends a force', async ({
 	page,
 }) => {
+	const PROTECTION = '/management/v1/projects/acme/protection';
 	await seed(page, {
 		'GET /management/v1/projects/acme': EMPTY_PROJECT,
 		'DELETE /management/v1/projects/acme': PROTECTED,
-		'DELETE /management/v1/projects/acme?force=true': { project: 'acme', tuples_revoked: 1 },
+		[`POST ${PROTECTION}`]: { id: 'acme', protected: false },
 	});
 	const dialog = await openDeleteDialog(page);
-	const force = dialog.getByRole('checkbox', { name: FORCE });
-	await expect(force).toHaveCount(0);
-
-	await nameField(dialog).fill('acme');
-	await submit(dialog).click();
-	await expect(dialog.getByRole('alert')).toHaveText('Not deleted: the project is protected.');
-	await force.check();
-
-	await submit(dialog).click();
-	await expect(page.getByText('Deleted the project acme', { exact: true })).toBeVisible();
-	expect(await deletePaths(page)).toEqual([
-		'/management/v1/projects/acme',
-		'/management/v1/projects/acme?force=true',
-	]);
-});
-
-test('a choice to force does not survive the dialog it was made in', async ({ page }) => {
+	// Somebody protects it after the page read it.
 	await seed(page, {
-		'GET /management/v1/projects/acme': EMPTY_PROJECT,
-		'DELETE /management/v1/projects/acme': PROTECTED,
-		'DELETE /management/v1/projects/acme?force=true': { project: 'acme', tuples_revoked: 1 },
+		'GET /management/v1/projects/acme': { ...EMPTY_PROJECT, protected: true },
 	});
-	const dialog = await openDeleteDialog(page);
 	await nameField(dialog).fill('acme');
 	await submit(dialog).click();
-	await dialog.getByRole('checkbox', { name: FORCE }).check();
-	await dialog.getByRole('button', { name: 'Cancel' }).click();
-	await expect(dialog).toBeHidden();
-
-	await page.getByRole('button', { name: 'Delete project' }).click();
-	await expect(submit(dialog)).toBeDisabled();
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Not deleted: the project is protected. Clear its protection first.',
+	);
 	await expect(dialog.getByRole('checkbox')).toHaveCount(0);
-	await nameField(dialog).fill('acme');
-	await submit(dialog).click();
-	await expect(dialog.getByRole('alert')).toBeVisible();
-	expect(await deletePaths(page)).toEqual([
-		'/management/v1/projects/acme',
-		'/management/v1/projects/acme',
-	]);
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+	const panel = page.getByTestId('settings-panel');
+	const del = panel.getByRole('button', { name: 'Delete project' });
+	await expect(del).toBeDisabled();
+	await expect(del).toHaveAccessibleDescription(
+		'The project is protected. Clear its protection first.',
+	);
+	const protection = panel.getByRole('switch', { name: 'Protected' });
+	await expect(protection).toBeChecked();
+	await protection.click();
+	const clear = page.getByRole('alertdialog', { name: 'Clear the protection of acme' });
+	const confirm = clear.getByRole('button', { name: 'Clear protection' });
+	await expect(confirm).toBeDisabled();
+	await nameField(clear).fill('acme');
+	await confirm.click();
+	await expect(clear).toBeHidden();
+	await expect(protection).not.toBeChecked();
+	await expect(del).toBeEnabled();
+	expect(await postsTo(page, token, PROTECTION)).toEqual([{ protected: false }]);
+	expect(await deletePaths(page)).toEqual(['/management/v1/projects/acme']);
 });
 
 test('a 404 says that the project is gone or not the reader’s to delete, never that it was deleted', async ({
@@ -226,11 +218,11 @@ test('a project git declares says so, and offers neither its delete nor its poli
 		},
 	});
 	await page.goto('/projects/acme');
-	await expect(page.getByText('Git declares this project, so the catalog takes')).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Set policy' })).toHaveCount(0);
 	await expect(page.getByRole('main').getByText(/^Declared in git/)).toBeVisible();
-	const del = page.getByRole('button', { name: 'Delete project' });
-	await expect(del).toBeDisabled();
-	await expect(del).toHaveAccessibleDescription(/changed in git, by its lakehouse resource/i);
-	expect(await deletePaths(page)).toEqual([]);
+	const policy = await openSettings(page, 'Maintenance');
+	await expect(policy.getByText('Git declares this project, so the catalog takes')).toBeVisible();
+	await expect(policy.getByRole('button', { name: 'Set policy' })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	await page.getByRole('button', { name: 'Settings', exact: true }).click();
+	await expect(page.getByRole('menuitem')).toHaveText(['Labels…', 'Maintenance…']);
 });

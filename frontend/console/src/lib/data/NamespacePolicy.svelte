@@ -10,6 +10,7 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import type { ApiFailure } from '#lib/api/client.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import NothingHere from '#lib/NothingHere.svelte';
@@ -58,6 +59,11 @@
 	let writeError = $state<string | null>(null);
 	let opened = $state.raw<PolicyDraft>(policyDraftOf(null));
 	let draft = $state<PolicyDraft>(policyDraftOf(null));
+
+	formInPanel({
+		typed: () => editing && JSON.stringify(draft) !== JSON.stringify(opened),
+		busy: () => busy,
+	});
 
 	function startEdit(): void {
 		opened = policyDraftOf(policy);
@@ -128,10 +134,12 @@
 			{/if}
 		{/if}
 	</div>
-	<p class="text-muted-foreground max-w-[78ch]">
-		This policy governs every table in {catalogPath(ns)} that has none of its own and none on a namespace
-		nearer to it. {ALWAYS_KEPT}
-	</p>
+	{#if editing || policy}
+		<p class="text-muted-foreground max-w-[78ch]">
+			This policy governs every table in {catalogPath(ns)} that has none of its own and none on a namespace
+			nearer to it. {ALWAYS_KEPT}
+		</p>
+	{/if}
 	{#if editing}
 		<PolicyFields bind:draft {busy} onsave={save} oncancel={() => (editing = false)} />
 	{:else if part === 'loading'}

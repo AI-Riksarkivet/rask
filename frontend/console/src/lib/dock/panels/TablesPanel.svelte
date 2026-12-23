@@ -1,10 +1,9 @@
 <script lang="ts">
-	// The tables of every project that the reader may see.
+	// The tables of every project that the reader may see. A click on one puts it on the bench.
 	import TableRegistry from '#lib/data/TableRegistry.svelte';
-
-	let label = $state('');
+	import { benchHref } from '#lib/dock/bench.svelte.ts';
 </script>
 
 <div class="bg-background h-full min-h-0 overflow-auto">
-	<TableRegistry project={null} {label} onlabelchange={(next) => (label = next)} frame="panel" />
+	<TableRegistry project={null} frame="panel" hrefOf={benchHref} />
 </div>

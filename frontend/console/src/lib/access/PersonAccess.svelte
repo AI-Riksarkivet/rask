@@ -17,7 +17,7 @@
 	import { plural } from '#lib/plural.ts';
 	import { fetchAccessModel, offboardPrincipal } from '#lib/remote/access.api.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
-	import { accessHref, projectHref } from '#lib/scope.ts';
+	import { accessHref, roleHref } from '#lib/scope.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
 	import { kindWords } from './asked-words.ts';
 	import { fetchHeld, type HeldGrant } from './held.api.ts';
@@ -64,7 +64,7 @@
 						object,
 						kind,
 						path: role.name === null ? id : `${role.project} › ${role.name}`,
-						href: role.project === null ? null : projectHref(role.project, 'roles'),
+						href: role.project === null ? null : roleHref(role.project, id),
 						unnamed: role.unnamed === null ? null : `Its name could not be read: ${role.unnamed}.`,
 						grants: on,
 					};

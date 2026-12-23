@@ -4,13 +4,19 @@
 	// The library mounts a panel anew when its tab is shown, moved, maximized or popped out, so a panel must keep what
 	// has to survive that outside the component, as `bench.svelte.ts` does.
 	import { HorizonLayout, type Id, type LayoutConfig, type View } from 'horizon-layout';
+	import type { Component } from 'svelte';
+	import { on } from 'svelte/events';
 	import { SvelteMap } from 'svelte/reactivity';
+	import { goto } from '$app/navigation';
 	import { ExternalLink, Maximize2, Minimize2, Plus, X } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
 	import * as Empty from '@ui-kit/core/empty';
 	import EventsPanel from './panels/EventsPanel.svelte';
+	import LineagePanel from './panels/LineagePanel.svelte';
+	import RowsPanel from './panels/RowsPanel.svelte';
 	import TablesPanel from './panels/TablesPanel.svelte';
+	import VersionsPanel from './panels/VersionsPanel.svelte';
 	import {
 		PANELS,
 		closePanel,
@@ -47,9 +53,26 @@
 	}
 
 	const views = new SvelteMap<Id, View>([
+		['rows', { title: titleOf('rows'), snippet: rows, tabControls: [closeTab] }],
+		['versions', { title: titleOf('versions'), snippet: versions, tabControls: [closeTab] }],
+		['lineage', { title: titleOf('lineage'), snippet: lineage, tabControls: [closeTab] }],
 		['tables', { title: titleOf('tables'), snippet: tables, tabControls: [closeTab] }],
 		['events', { title: titleOf('events'), snippet: events, tabControls: [closeTab] }],
 	]);
+
+	/** Has the page follow the links of a panel in a window of its own, where the router does not see a click. */
+	function pageFollowsLinks(panel: HTMLElement): (() => void) | undefined {
+		if (panel.ownerDocument === document) return;
+		return on(panel, 'click', (event) => {
+			// Another window's elements are no instances of this one's classes.
+			const link = (event.target as Element).closest('a');
+			if (link === null || link.target !== '' || link.origin !== location.origin) return;
+			if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+			event.preventDefault();
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the panel's own link, already resolved
+			void goto(link.href);
+		});
+	}
 
 	/** Puts a panel back in the dock when its window is closed. It is closed first, because `layout` may still list it
 	 *  among the popouts. */
@@ -58,12 +81,14 @@
 	}
 </script>
 
-{#snippet tables()}
-	<div class="size-full overflow-auto"><TablesPanel /></div>
+{#snippet framed(Panel: Component)}
+	<div class="size-full overflow-auto" {@attach pageFollowsLinks}><Panel /></div>
 {/snippet}
-{#snippet events()}
-	<div class="size-full overflow-auto"><EventsPanel /></div>
-{/snippet}
+{#snippet rows()}{@render framed(RowsPanel)}{/snippet}
+{#snippet versions()}{@render framed(VersionsPanel)}{/snippet}
+{#snippet lineage()}{@render framed(LineagePanel)}{/snippet}
+{#snippet tables()}{@render framed(TablesPanel)}{/snippet}
+{#snippet events()}{@render framed(EventsPanel)}{/snippet}
 
 {#snippet closeTab(id: Id)}
 	<Button

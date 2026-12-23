@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { refreshAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { FolderX } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
@@ -10,23 +11,39 @@
 	import DotPattern from '#lib/hero/DotPattern.svelte';
 	import MediaBetweenText from '#lib/hero/MediaBetweenText.svelte';
 	import NeedsAttention from '#lib/home/NeedsAttention.svelte';
+	import HomeProjects from '#lib/home/HomeProjects.svelte';
 	import RecentTables from '#lib/home/RecentTables.svelte';
 	import Link from '#lib/Link.svelte';
+	import { clockTime } from '#lib/moment.ts';
 	import { NO_PROJECT_PAGE } from '#lib/nav.ts';
 	import { readReachable } from '#lib/projects.ts';
 	import { projectHref } from '#lib/scope.ts';
 
-	// Home: what needs the reader's attention, the tables that changed last, and the projects they can open. A project
+	// Home: what needs the reader's attention, the projects they can open, and the tables that changed last. A project
 	// list that failed or is still loading is shown as such and must not read as "no project".
 	const me = $derived(page.data.me ?? null);
 	const hasSession = $derived(page.data.hasSession ?? false);
 	const reach = $derived(me === null ? null : readReachable(me));
-	const state = $derived(reach?.state ?? null);
-	const failed = $derived(state?.kind === 'read' ? state.failed : []);
-	const projects = $derived(state?.kind === 'read' ? state.projects : []);
+	const reachable = $derived(reach?.state ?? null);
+	const failed = $derived(reachable?.kind === 'read' ? reachable.failed : []);
+	const projects = $derived(reachable?.kind === 'read' ? reachable.projects : []);
 	const noProject = $derived(
-		state?.kind === 'read' && failed.length === 0 && projects.length === 0,
+		reachable?.kind === 'read' && failed.length === 0 && projects.length === 0,
 	);
+
+	let checking = $state(false);
+	/** When the reader last asked again. */
+	let checked = $state<string | null>(null);
+
+	async function checkAgain(): Promise<void> {
+		checking = true;
+		try {
+			await Promise.allSettled([reach?.retry(), refreshAll()]);
+			checked = clockTime(Date.now());
+		} finally {
+			checking = false;
+		}
+	}
 </script>
 
 <svelte:head><title>{noProject ? `${NO_PROJECT_PAGE} · rask` : 'rask'}</title></svelte:head>
@@ -42,21 +59,21 @@
 			height={22}
 			class="text-foreground/[0.07] dark:text-foreground/[0.10] mask-[radial-gradient(420px_circle_at_center,white,transparent)]"
 		/>
-		<div class="relative flex flex-col items-center px-6 py-8 text-center">
-			<p class="text-5xl tracking-tight sm:text-6xl" data-slot="home-wordmark">
+		<div class="relative flex flex-col items-center px-6 py-5 text-center">
+			<p class="text-5xl tracking-tight" data-slot="home-wordmark">
 				<!-- The `alt` is empty because a screen reader would say it in the middle of the word. -->
 				<MediaBetweenText
 					firstText="LA"
 					secondText="GOM"
 					mediaSrc="/peepo-justright.png"
 					alt=""
-					targetWidth={58}
+					targetWidth={48}
 				/>
 			</p>
 		</div>
 	</section>
 
-	{#if me !== null && state?.kind === 'pending'}
+	{#if me !== null && reachable?.kind === 'pending'}
 		<Card class="flex flex-col gap-3 p-5" data-testid="landing-pending" aria-busy="true">
 			<Spinner label="Finding the projects you can reach…" showLabel />
 		</Card>
@@ -84,23 +101,7 @@
 				<div class="mt-2"><Button size="sm" onclick={() => reach?.retry()}>Try again</Button></div>
 			</Alert.Description>
 		</Alert.Root>
-	{:else if me !== null && projects.length > 0}
-		<nav aria-labelledby="projects-heading" data-testid="home-projects">
-			<h2 id="projects-heading" class="mb-2 text-base">Your projects</h2>
-			<ul class="m-0 flex list-none flex-wrap gap-x-5 gap-y-1 p-0 text-sm">
-				{#each projects as p (p.project)}
-					<li>
-						<Link href={projectHref(p.project)} class="underline underline-offset-2"
-							>{p.project}</Link
-						>
-					</li>
-				{/each}
-				<li>
-					<Link href={resolve('/projects')} class="underline underline-offset-2">All projects</Link>
-				</li>
-			</ul>
-		</nav>
-	{:else if !(me !== null && me.can_create_project && noProject)}
+	{:else if me === null || (noProject && !me.can_create_project)}
 		<Card class="flex flex-col gap-3 p-5" data-testid="no-project">
 			<div class="flex items-center gap-2">
 				<FolderX class="text-muted-foreground size-5" aria-hidden="true" />
@@ -119,23 +120,38 @@
 			{:else if hasSession}
 				<p class="max-w-[78ch] text-sm">
 					The catalog could not confirm who you are, so which projects you can reach is not known.
-					Reload the page; if it persists, the catalog may be unreachable.
+					The catalog may be unreachable.
 				</p>
 			{:else}
 				<p class="max-w-[78ch] text-sm">
 					This console cannot tell who you are, so it can open no project for you.
 				</p>
 			{/if}
+			{#if hasSession}
+				<div class="flex items-center gap-3 text-sm">
+					<Button variant="secondary" size="sm" disabled={checking} onclick={checkAgain}
+						>Check again</Button
+					>
+					<span class="text-muted-foreground" aria-live="polite">
+						{#if checking}Asking the catalog…{:else if checked !== null}Asked again at {checked}:
+							nothing new.{/if}
+					</span>
+				</div>
+			{/if}
 		</Card>
-	{:else}
+	{:else if noProject}
 		<p class="text-sm">
 			You are in no project yet. <Link href={resolve('/projects')}>Create one</Link>.
 		</p>
 	{/if}
 
-	{#if me !== null}
-		<div class="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-			<NeedsAttention />
+	{#if me !== null && (!noProject || me.can_create_project)}
+		<!-- In the order they are read where they stand in one column. -->
+		<div class="grid items-start gap-x-12 gap-y-8 min-[1440px]:grid-cols-2">
+			<div class="flex min-w-0 flex-col gap-8">
+				<NeedsAttention />
+				{#if failed.length === 0 && projects.length > 0}<HomeProjects {projects} />{/if}
+			</div>
 			<RecentTables />
 		</div>
 	{/if}

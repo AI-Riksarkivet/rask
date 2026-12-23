@@ -271,10 +271,13 @@ test('an insert the catalog answers too late is not confirmed, and its retry sen
 	// A read would have timed out by now; a write is still waited for.
 	await page.clock.runFor(PAST_A_POLLS_TIMEOUT_MS);
 	await expect(section.getByRole('button', { name: 'Adding…' })).toBeVisible();
+	// Meanwhile an Escape neither closes its panel nor asks about what was typed.
+	await page.keyboard.press('Escape');
 	await page.clock.runFor(WRITE_TIMEOUT_MS);
 	await expect(section.getByRole('alert')).toHaveText(
 		'Not confirmed: the catalog did not answer, so the rows may have been added. Trying again is safe: it is done once.',
 	);
+	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 	await held?.abort().catch(() => undefined);
 	await section.getByRole('button', { name: 'Try again' }).click();
 	await expect(section).toContainText('Added 1 row.');
@@ -428,7 +431,27 @@ test('the maintenance card says for how long versions are kept, that runs failed
 					version: 3,
 					evaluated_at: '2023-12-01T09:00:00Z',
 					compaction: { candidate_fragments: 12, fragments: 40, tasks: 2 },
-					indices: [{ name: 'id_idx', index_type: 'BTREE', segments: 4, unindexed_rows: 500 }],
+					indices: [
+						{ name: 'id_idx', index_type: 'BTREE', segments: 2, unindexed_rows: 500 },
+						{ name: 'vec_idx', index_type: 'IVF_FLAT', segments: 6, unindexed_rows: 0 },
+					],
+					jobs: [
+						{
+							table: decodeURIComponent(TABLE),
+							operation: 'optimize_indices',
+							options: { index_names: ['id_idx'] },
+						},
+						{
+							table: decodeURIComponent(TABLE),
+							operation: 'optimize_indices',
+							options: { index_names: ['vec_idx'], num_indices_to_merge: 6 },
+						},
+						{
+							table: decodeURIComponent(TABLE),
+							operation: 'compact',
+							options: { target_rows_per_fragment: 1048576 },
+						},
+					],
 				},
 			],
 			page_token: null,
@@ -444,11 +467,22 @@ test('the maintenance card says for how long versions are kept, that runs failed
 	await expect(health.getByTestId('health-last-pass')).toHaveText(
 		'Last run 1 Dec 2023, 10:00. It failed, as did the 2 runs before it. The pass did not finish.',
 	);
-	await expect(health.getByTestId('health-due')).toHaveText(
-		'For your own job 12 of its 40 files are small enough to merge. Lance does it with compact_files(). The index id_idx does not cover 500 newer rows. Lance does it with optimize_indices(). As counted at v3.',
+	await expect(health.getByTestId('health-due').getByRole('paragraph')).toHaveText([
+		'A compaction would rewrite 12 of its 40 files.',
+		'The index id_idx does not cover 500 newer rows.',
+		'The index vec_idx is in 6 parts, which every search reads.',
+		'As counted at v3.',
+	]);
+	await expect(health.getByLabel('The calls of your job')).toHaveText(
+		[
+			'# ds is this table, opened as the Connect tab shows',
+			'ds.optimize.optimize_indices(index_names=["id_idx"])',
+			'ds.optimize.optimize_indices(index_names=["vec_idx"], num_indices_to_merge=6)',
+			'ds.optimize.compact_files(target_rows_per_fragment=1048576)',
+		].join(' '),
 	);
 	// The policy is changed from the Settings menu.
-	await expect(health.getByRole('button')).toHaveCount(0);
+	await expect(health.getByTestId('health-policy').getByRole('button')).toHaveCount(0);
 	const settings = await openSetting(page, 'Old versions');
 	await expect(settings.getByTestId('kept-for')).toHaveText(kept);
 	await expect(settings.getByRole('button', { name: 'Edit' })).toBeVisible();
@@ -614,9 +648,12 @@ test('the schema is a plain read table; column edits live behind the Settings me
 	]);
 	const columns = page.getByRole('menuitem', { name: 'Columns…' });
 	await expect(columns).toBeFocused();
-	// Bits UI 2.18.1 gives the focus back to the menu for some 20 ms as it opens, and a key pressed then is lost.
-	await columns.press('Enter');
 	const panel = page.getByRole('dialog', { name: 'Columns' });
+	// Bits UI 2.18.1 gives the focus back to the menu for some 20 ms as it opens, and a key pressed then is lost.
+	await expect(async () => {
+		if (await columns.isVisible()) await columns.press('Enter', { timeout: 1000 });
+		await expect(panel).toBeVisible({ timeout: 1000 });
+	}).toPass();
 	await expect(panel.getByRole('button', { name: 'Rename id' })).toBeVisible();
 	await page.keyboard.press('Escape');
 	await expect(panel).toBeHidden();
@@ -1071,7 +1108,7 @@ test('a person who may change a table attaches a label its project defines, and 
 	await page.keyboard.press('Enter');
 	const set = page.getByRole('dialog', { name: 'Label pii' });
 	await expect(set).toContainText('Set by e2e');
-	await expect(set).toContainText('2026-11-16 08:30:00 UTC');
+	await expect(set).toContainText('16 Nov 2023, 08:30');
 	await page.keyboard.press('Escape');
 	await expect(set).toHaveCount(0);
 
@@ -1152,7 +1189,7 @@ test('a table holding a contract shows its id, version, status, who set it and i
 			table: 'db1$t',
 			uuid: 'uuid-t',
 			set_by: 'dex~owner',
-			set_at: '2026-11-16T09:30:00Z',
+			set_at: '2023-11-16T09:30:00Z',
 			contract: {
 				apiVersion: 'v3.0.2',
 				kind: 'DataContract',
@@ -1181,7 +1218,7 @@ test('a table holding a contract shows its id, version, status, who set it and i
 	await expect(contract).toContainText('1.2.0');
 	await expect(contract).toContainText('active');
 	await expect(contract.locator('[data-slot="subject"]')).toContainText('dex~owner');
-	await expect(contract).toContainText('2026-11-16 09:30:00 UTC');
+	await expect(contract).toContainText('16 Nov 2023, 09:30');
 	const rows = contract
 		.getByRole('table', { name: 'Columns the contract names' })
 		.locator('tbody tr');
@@ -1715,21 +1752,6 @@ test('a reader who may not change rows is told what access that needs', async ({
 	);
 });
 
-test('a column’s backfill is shown but cannot be used, and says what to use instead', async ({
-	page,
-}) => {
-	await page.goto('/projects/acme/tables/db1%24t');
-	const section = await openSetting(page, 'Columns');
-	const backfill = section.getByRole('button', { name: 'Backfill id' });
-
-	await expect(backfill).toBeVisible();
-	// `aria-disabled`, because a `disabled` button gets no focus and its reason could not be read.
-	await expect(backfill).toHaveAttribute('aria-disabled', 'true');
-	await expect(backfill).toHaveAccessibleDescription(
-		/“Update or delete rows” in the table’s Settings does the same job/,
-	);
-});
-
 test('a declared table says so, reads no data door, and offers only its first write', async ({
 	page,
 }) => {
@@ -1755,13 +1777,19 @@ test('a declared table says so, reads no data door, and offers only its first wr
 	await page.goto('/projects/acme/tables/db1%24fresh');
 	const state = page.getByTestId('declared-table');
 	await expect(state).toContainText('Declared, waiting for its first write');
-	await expect(page.getByRole('tab')).toHaveCount(0);
+	await expect(page.getByRole('tab')).toHaveText([/overview/i, /connect/i, /access/i]);
 	await expect(page.getByTestId('read-failed')).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Add column' })).toHaveCount(0);
 	expect(sent).toEqual(['/v1/table/db1%24fresh/describe']);
 	await state.getByLabel('First rows, as a JSON array of objects').fill('[{"id": 1}]');
 	await state.getByRole('button', { name: 'Write first rows' }).click();
 	await expect.poll(() => created).toEqual(['POST']);
+
+	await page.getByRole('tab', { name: 'connect' }).click();
+	await expect(state).toBeHidden();
+	await expect(page.locator('#main-content')).toContainText('table_id=["db1", "fresh"]');
+	await page.getByRole('tab', { name: 'access' }).click();
+	await expect(page.getByTestId('access-grants')).toBeVisible();
 });
 
 const GONE = 'db1%24dropped';
@@ -1830,16 +1858,17 @@ test('a trash record that could not be read is said to be unread, not that the t
 	// Only a 404 means that nothing can be restored. After any other failure the table may still be in the trash.
 	await seed(page, {
 		...notRegistered,
-		[`GET /management/v1/table/${GONE}/tasks`]: { status: 500, body: { detail: 'Internal' } },
+		[`GET /management/v1/table/${GONE}/tasks`]: { status: 403, body: { detail: 'Forbidden' } },
 	});
 	await page.goto(`/projects/acme/tables/${GONE}`);
 
 	const unread = page.getByTestId('read-failed');
 	await expect(unread).toContainText(
-		'The catalog does not know this table. Whether its trash holds it could not be read: the catalog failed (HTTP 500).',
+		'The catalog does not know this table. Whether its trash holds it could not be read: the catalog refused it (HTTP 403).',
 	);
 	await expect(page.getByTestId('table-not-visible')).toHaveCount(0);
 
+	// What was refused is not asked for again by itself.
 	await seed(page, inTheTrash());
 	await unread.getByRole('button', { name: 'Try again' }).click();
 	await expect(page.getByTestId('dropped-table')).toBeVisible();
@@ -1926,7 +1955,8 @@ test('Connect copies the reader’s own token, says what it carries and when it 
 	await page.goto('/projects/acme/tables/db1%24t?tab=connect');
 	const connect = page.getByTestId('connect');
 	await expect(connect.getByTestId('token-terms')).toHaveText(
-		/It carries all your rights in rask and works until \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/,
+		// The year stands there in the last hour of one.
+		/It carries all your rights in rask and works until \d{1,2} [A-Z][a-z]{2}( \d{4})?, \d{2}:\d{2}, for whoever/,
 	);
 	await connect.getByRole('button', { name: 'Copy token' }).click();
 	await expect(connect.getByRole('status')).toContainText('Token copied.');

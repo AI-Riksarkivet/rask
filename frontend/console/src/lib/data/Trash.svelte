@@ -11,7 +11,6 @@
 	import { DELIMITER } from '#lib/api/identifiers.ts';
 	import Moment from '#lib/Moment.svelte';
 	import { shortMoment } from '#lib/moment.ts';
-	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { gateOf, judge, type Gate } from '#lib/remote/my-permissions.svelte.ts';
 	import type { Scope } from '#lib/scope.ts';
@@ -131,7 +130,7 @@
 								{:else}<Deadline at={entry.expires_at} />{/if}
 							</Table.Cell>
 							<Table.Cell class="text-right">
-								{#if !entry.expired && !deactivated && gateFor(entry).state === 'allowed'}
+								{#if !entry.expired && !deactivated && gateFor(entry) === 'allowed'}
 									<Button
 										size="sm"
 										variant="secondary"
@@ -157,7 +156,6 @@
 					{/each}
 				</Table.Body>
 			</Table.Root>
-			<WriteGateNote gates={restorable.map(gateFor)} />
 		{/if}
 	</section>
 {/snippet}

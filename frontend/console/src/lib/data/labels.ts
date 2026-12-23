@@ -110,28 +110,3 @@ export function definitionsFor(
 export function objectKey(kind: LabelScope, id: string): string {
 	return `${kind}:${id}`;
 }
-
-/** The URL parameter a catalog list keeps its label filter in. */
-export const LABEL_PARAM = 'label';
-
-/** The label the URL filters by, or `''` for any label. */
-export function labelFilterOf(url: {
-	readonly searchParams: { get(name: string): string | null };
-}): string {
-	return url.searchParams.get(LABEL_PARAM) ?? '';
-}
-
-export type LabelOption = { value: string; label: string; disabled?: boolean };
-
-/** The label filter's choices: any label, then each of `names`. A `current` that is not among them is shown as a
- *  choice that cannot be picked. */
-export function labelOptions(names: readonly string[], current: string): LabelOption[] {
-	const sorted = [...new Set(names)].sort();
-	const options: LabelOption[] = [
-		{ value: '', label: 'Any label' },
-		...sorted.map((n) => ({ value: n, label: n })),
-	];
-	if (current && !sorted.includes(current))
-		options.push({ value: current, label: `${current} (on nothing you can see)`, disabled: true });
-	return options;
-}

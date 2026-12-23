@@ -1,8 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { postsTo, seed as seedFor } from '../mock-client';
+import { openSettings } from '../page-settings';
 
-// The maintenance policies on a project's Overview: the project's own, which can be edited here, and those of its
+// The maintenance policies in a project's Settings: the project's own, which can be edited here, and those of its
 // namespaces and tables.
 
 const DETAIL = {
@@ -67,6 +68,10 @@ test('a project shows its own policy, that it covers later warehouses too, and t
 }) => {
 	await seed(page, { 'GET /management/v1/projects/acme/policies': POLICIES });
 	await page.goto('/projects/acme');
+	await expect(page.getByTestId('project-maintenance-fact')).toContainText(
+		'Has its own policy, except 2 tables and namespaces with a policy of their own.',
+	);
+	await openSettings(page, 'Maintenance');
 
 	// The project's own policy, which is not combined with the others: exactly one policy applies to a table.
 	await expect(page.getByRole('heading', { name: 'Maintenance' })).toBeVisible();
@@ -96,6 +101,10 @@ test('a reader who may not see the policies is told so, never that there are non
 		'GET /management/v1/projects/acme/policies': { status: 403, body: { detail: 'forbidden' } },
 	});
 	await page.goto('/projects/acme');
+	await expect(page.getByTestId('project-maintenance-fact')).toHaveText(
+		'Shown to the admins of this project',
+	);
+	await openSettings(page, 'Maintenance');
 	await expect(
 		page.getByText('Only an admin of this project may see its maintenance policies.'),
 	).toBeVisible();
@@ -112,6 +121,7 @@ test('saving a policy sends the fields the person changed, erases the one they e
 		'POST /management/v1/project/acme/policy/set': { ...own, retention_days: 45 },
 	});
 	await page.goto('/projects/acme');
+	await openSettings(page, 'Maintenance');
 	await page.getByRole('button', { name: 'Edit' }).click();
 	const versions = page.getByLabel('Keep at least this many versions');
 	await expect(versions).toHaveAccessibleDescription(

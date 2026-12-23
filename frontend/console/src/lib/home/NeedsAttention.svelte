@@ -1,222 +1,249 @@
 <script lang="ts">
-	// What needs the reader's attention: maintenance that is due or failed, trash about to expire, and refused events.
-	// What could not be read is said, so that it does not look like nothing to do. Failed maintenance covers only the
-	// recently changed tables, and trash only the first `TRASH_WAREHOUSES` warehouses.
-	import { resolve } from '$app/paths';
-	import { CircleCheck, TriangleAlert } from '@lucide/svelte';
-	import { Badge } from '@ui-kit/core/badge';
+	// What needs the reader: maintenance that is due or failed, trash about to expire, and events the bus refused. What
+	// could not be read is said, so that it does not look like nothing to do.
+	import { CircleCheck, CircleHelp, TriangleAlert } from '@lucide/svelte';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import type { ApiResult } from '#lib/api/client.ts';
-	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';
-	import { failedInWords } from '#lib/failed-in-words.ts';
-	import { fetchRecentCommits } from '#lib/data/remote/commits.api.ts';
+	import { resolve } from '$app/paths';
+	import { REFUSED_PAGE, fetchRefusedEvents } from '#lib/admin/refused-events.api.ts';
+	import { leafSegment, warehouseOf } from '#lib/api/identifiers.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { fetchTrash } from '#lib/data/remote/catalog.api.ts';
 	import { fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
-	import { REFUSED_PAGE, fetchRefusedEvents } from '#lib/admin/refused-events.api.ts';
-	import Link from '#lib/Link.svelte';
-	import { DUE_PAGE, fetchMaintenanceDue } from './attention.api.ts';
-	import { fetchLastPass } from '#lib/data/remote/table-health.api.ts';
-	import { recentTables } from './recent.ts';
+	import { failedInWords } from '#lib/failed-in-words.ts';
+	import { figure, plural } from '#lib/plural.ts';
+	import { tableHref, warehouseHref } from '#lib/scope.ts';
+	import { listed, type Piece } from '#lib/sentence.ts';
+	import Sentence from '#lib/Sentence.svelte';
+	import { DUE_PAGE, fetchMaintenanceDue } from './home.api.ts';
+	import { RecentTablesRead } from './recent-tables.svelte.ts';
 
 	const SOON_DAYS = 7;
+	/** The trash of each warehouse is a read of its own. */
 	const TRASH_WAREHOUSES = 20;
+	/** How many objects a point names. */
+	const NAMED = 3;
 
-	type Answer =
-		| { kind: 'reading' }
-		| { kind: 'clear'; text: string }
-		| { kind: 'needs'; count: number; badge: string; text: string }
-		| { kind: 'not-yours'; text: string }
-		| { kind: 'failed'; text: string };
+	type Point = { needs: boolean; pieces: Piece[] };
+	/** What one thing came to; `null` while it is read. `looked` names it, and is empty where it was not read. */
+	type Look = { points: Point[]; looked: string } | null;
 
-	const refusedOrFailed = (answer: { status: number; detail: string }, notYours: string): Answer =>
-		answer.status === 403
-			? { kind: 'not-yours', text: notYours }
-			: { kind: 'failed', text: `Could not be read: ${failedInWords(answer)}.` };
+	const needs = (...pieces: Piece[]): Point => ({ needs: true, pieces });
+	const unread = (...pieces: Piece[]): Point => ({ needs: false, pieces });
+	const NOT_YOURS: Look = { points: [], looked: '' };
 
 	// Calling a read sends it again, so a derived that uses an answer must not make the call itself.
 	const dueRead = fetchMaintenanceDue();
 	const refusedRead = fetchRefusedEvents({});
-	const commitsRead = fetchRecentCommits(RECENT_WINDOW);
+	const recent = new RecentTablesRead();
 	const warehousesRead = fetchWarehouses();
 
-	const due = $derived.by((): Answer => {
+	const warehouses = $derived.by(() => {
+		const listing = warehousesRead.current;
+		return listing?.ok ? listing.data : [];
+	});
+	const scopeOf = (id: string): string | null =>
+		warehouses.find((w) => w.id === warehouseOf(id))?.project ?? null;
+
+	/** The first few by name, each a link, and how many more there are. */
+	function named(links: readonly { words: string; title?: string; href: string }[]): Piece[] {
+		const rest = links.length - NAMED;
+		return listed(rest > 0 ? [...links.slice(0, NAMED), `${figure(rest)} more`] : links);
+	}
+	const tableLinks = (tables: readonly string[]) =>
+		tables.map((id) => ({
+			words: leafSegment(id),
+			title: catalogPath(id),
+			href: tableHref(scopeOf(id), id),
+		}));
+
+	const due = $derived.by((): Look => {
 		const answer = dueRead.current;
-		if (answer === undefined) return { kind: 'reading' };
-		if (!answer.ok) return refusedOrFailed(answer, 'You may not read what maintenance is due.');
-		const n = answer.data.tables.length;
-		const more = answer.data.page_token ? `${DUE_PAGE} or more` : String(n);
-		return n === 0
-			? { kind: 'clear', text: 'Nothing is due on a table you maintain.' }
-			: {
-					kind: 'needs',
-					count: n,
-					badge: answer.data.page_token ? `${DUE_PAGE}+` : String(n),
-					text: `${more} table${n === 1 ? '' : 's'} you maintain ${n === 1 ? 'is' : 'are'} due a compaction or index update.`,
-				};
-	});
-
-	const recent = $derived.by(() => {
-		const commits = commitsRead.current;
-		return commits?.ok ? recentTables(commits.data) : null;
-	});
-	/** Without the tables that are gone: the catalog refuses a read of their last pass. */
-	const standing = $derived((recent ?? []).filter((r) => !r.ended).map((r) => r.table));
-	const passReads = $derived(standing.map((table) => ({ table, read: fetchLastPass(table) })));
-	const failedPasses = $derived.by((): Answer => {
-		const commits = commitsRead.current;
-		if (commits !== undefined && !commits.ok)
-			return {
-				kind: 'failed',
-				text: `Your recent tables could not be read: ${failedInWords(commits)}.`,
-			};
-		if (recent === null) return { kind: 'reading' };
-		if (recent.length === 0)
-			return { kind: 'clear', text: 'You have no recently changed tables to check.' };
-		if (standing.length === 0)
-			return {
-				kind: 'clear',
-				text: 'Every recently changed table was dropped, detached or renamed: none has a pass to check.',
-			};
-		const passes = passReads.map(({ table, read }) => ({ table, answer: read.current }));
-		if (passes.some((p) => p.answer === undefined)) return { kind: 'reading' };
-		const failed = passes.filter((p) => p.answer?.ok && p.answer.data?.outcome === 'failed');
-		const unread = passes.filter((p) => p.answer !== undefined && !p.answer.ok).length;
-		const unreadNote = unread > 0 ? ` ${unread} could not be read.` : '';
-		return failed.length === 0
-			? {
-					kind: 'clear',
-					text: `No failed pass among your ${standing.length} recently changed tables.${unreadNote}`,
-				}
-			: {
-					kind: 'needs',
-					count: failed.length,
-					badge: String(failed.length),
-					text: `${failed.length} of your ${standing.length} recently changed tables failed its last pass: ${failed.map((p) => p.table.replaceAll('$', ' › ')).join(', ')}.${unreadNote}`,
-				};
-	});
-
-	const warehouseIds = $derived.by(() => {
-		const listing = warehousesRead.current;
-		return listing?.ok ? listing.data.map((w) => w.id) : [];
-	});
-	const trashReads = $derived(
-		warehouseIds.slice(0, TRASH_WAREHOUSES).map((warehouse) => fetchTrash({ warehouse })),
-	);
-	const trash = $derived.by((): Answer => {
-		const listing = warehousesRead.current;
-		if (listing === undefined) return { kind: 'reading' };
-		if (!listing.ok) return refusedOrFailed(listing, 'You may not list the warehouses.');
-		const ids = warehouseIds;
-		const read = trashReads;
-		const answers: (
-			| ApiResult<{ objects: { expires_at: string; expired?: boolean }[] }>
-			| undefined
-		)[] = read.map((r) => r.current);
-		if (answers.some((a) => a === undefined)) return { kind: 'reading' };
-		const soon = Date.now() + SOON_DAYS * 86_400_000;
-		let count = 0;
-		let unread = ids.length - read.length;
-		for (const answer of answers) {
-			if (!answer?.ok) {
-				unread += 1;
-				continue;
-			}
-			count += answer.data.objects.filter(
-				(o) => !o.expired && Date.parse(o.expires_at) <= soon,
-			).length;
-		}
-		const unreadNote =
-			unread > 0 ? ` The trash of ${unread} warehouse${unread === 1 ? '' : 's'} was not read.` : '';
-		return count === 0
-			? {
-					kind: 'clear',
-					text: `Nothing in the trash you may see expires within ${SOON_DAYS} days.${unreadNote}`,
-				}
-			: {
-					kind: 'needs',
-					count,
-					badge: String(count),
-					text: `${count} dropped object${count === 1 ? '' : 's'} can be restored for less than ${SOON_DAYS} more days.${unreadNote}`,
-				};
-	});
-
-	const refused = $derived.by((): Answer => {
-		const answer = refusedRead.current;
-		if (answer === undefined) return { kind: 'reading' };
+		if (answer === undefined) return null;
 		if (!answer.ok)
-			return refusedOrFailed(answer, 'Only an estate admin may read the events the bus refused.');
-		const n = answer.data.events.length;
-		const more = answer.data.next !== null && answer.data.next !== undefined;
-		return n === 0
-			? { kind: 'clear', text: 'The bus refused no event.' }
-			: {
-					kind: 'needs',
-					count: n,
-					badge: more ? `${REFUSED_PAGE}+` : String(n),
-					text: `The bus refused ${more ? `${REFUSED_PAGE} or more` : n} event${n === 1 ? '' : 's'}: whoever follows them has not heard of ${n === 1 ? 'that change' : 'those changes'}.`,
-				};
+			return answer.status === 403
+				? NOT_YOURS
+				: {
+						points: [
+							unread(`What maintenance is due could not be read: ${failedInWords(answer)}.`),
+						],
+						looked: '',
+					};
+		const tables = answer.data.tables.map((t) => t.table);
+		const more = Boolean(answer.data.page_token);
+		const looked = 'maintenance';
+		if (tables.length === 0) return { points: [], looked };
+		const words = more
+			? `${DUE_PAGE} or more tables are`
+			: plural(tables.length, 'table is', 'tables are');
+		const names = more
+			? [...listed([...tableLinks(tables.slice(0, NAMED)), 'others'])]
+			: named(tableLinks(tables));
+		return {
+			points: [needs(`${words} due a compaction or an index update: `, ...names, '.')],
+			looked,
+		};
 	});
 
-	const items = $derived([
-		{ key: 'due', title: 'Maintenance due', answer: due },
-		{ key: 'failed', title: 'Maintenance failed', answer: failedPasses },
-		{ key: 'trash', title: 'Trash about to expire', answer: trash },
-		{
-			key: 'refused',
-			title: 'Refused events',
-			answer: refused,
-			href: resolve('/admin/events#refused'),
-		},
-	]);
+	const failed = $derived.by((): Look => {
+		if (recent.commits !== undefined && !recent.commits.ok)
+			return {
+				points: [
+					unread(
+						`Whether maintenance failed on a recently changed table is not known: the latest commits could not be read, because ${failedInWords(recent.commits)}.`,
+					),
+				],
+				looked: '',
+			};
+		if (recent.passes === null) return null;
+		const bad = recent.passes.filter(({ pass }) => pass.ok && pass.data?.outcome === 'failed');
+		const silent = recent.passes.filter(({ pass }) => !pass.ok);
+		const points: Point[] = [];
+		if (bad.length > 0)
+			points.push(
+				needs(
+					'The last maintenance failed on ',
+					...named(tableLinks(bad.map((r) => r.table))),
+					'.',
+				),
+			);
+		if (silent.length > 0)
+			points.push(
+				unread(
+					'The last maintenance could not be read of ',
+					...named(tableLinks(silent.map((r) => r.table))),
+					'.',
+				),
+			);
+		return {
+			points,
+			looked: recent.passes.length === 0 ? '' : 'maintenance',
+		};
+	});
+
+	const trashReads = $derived(
+		warehouses
+			.slice(0, TRASH_WAREHOUSES)
+			.map(({ id, project }) => ({ id, project, read: fetchTrash({ warehouse: id }) })),
+	);
+	const trash = $derived.by((): Look => {
+		const listing = warehousesRead.current;
+		if (listing === undefined) return null;
+		if (!listing.ok)
+			return listing.status === 403
+				? NOT_YOURS
+				: {
+						points: [
+							unread(
+								`What is about to leave the trash is not known: the warehouses could not be read, because ${failedInWords(listing)}.`,
+							),
+						],
+						looked: '',
+					};
+		const answers = trashReads.map(({ id, project, read }) => ({
+			link: { words: id, href: warehouseHref(project, id) },
+			answer: read.current,
+		}));
+		if (answers.some((a) => a.answer === undefined)) return null;
+		const soon = Date.now() + SOON_DAYS * 86_400_000;
+		const expiring = answers.flatMap(({ link, answer }) => {
+			const n = answer?.ok
+				? answer.data.objects.filter((o) => !o.expired && Date.parse(o.expires_at) <= soon).length
+				: 0;
+			return n > 0 ? [{ link, n }] : [];
+		});
+		const silent = answers.filter(({ answer }) => !answer?.ok).map(({ link }) => link);
+		const left = warehouses.length - trashReads.length;
+		const points: Point[] = [];
+		if (expiring.length > 0)
+			points.push(
+				needs(
+					`${plural(
+						expiring.reduce((all, { n }) => all + n, 0),
+						'dropped object',
+					)} can be restored for less than ${SOON_DAYS} more days, in `,
+					...named(expiring.map(({ link }) => link)),
+					'.',
+				),
+			);
+		if (silent.length > 0)
+			points.push(unread('The trash could not be read of ', ...named(silent), '.'));
+		if (left > 0)
+			points.push(unread(`The trash of ${plural(left, 'more warehouse')} was not looked at.`));
+		return {
+			points,
+			looked: trashReads.length === 0 ? '' : 'the trash',
+		};
+	});
+
+	const refused = $derived.by((): Look => {
+		const answer = refusedRead.current;
+		if (answer === undefined) return null;
+		if (!answer.ok)
+			return answer.status === 403
+				? NOT_YOURS
+				: {
+						points: [
+							unread(`The events the bus refused could not be read: ${failedInWords(answer)}.`),
+						],
+						looked: '',
+					};
+		const n = answer.data.events.length;
+		const looked = 'refused events';
+		if (n === 0) return { points: [], looked };
+		const more = answer.data.next !== null && answer.data.next !== undefined;
+		return {
+			points: [
+				needs(
+					'The bus refused ',
+					{
+						words: more ? `${REFUSED_PAGE} or more events` : plural(n, 'event'),
+						href: resolve('/admin/events#refused'),
+					},
+					`: whoever follows them has not heard of ${n === 1 ? 'that change' : 'those changes'}.`,
+				),
+			],
+			looked,
+		};
+	});
+
+	const looks = $derived([due, failed, trash, refused]);
+	const reading = $derived(looks.some((look) => look === null));
+	const points = $derived(looks.flatMap((look) => look?.points ?? []));
+	const looked = $derived(
+		listed([...new Set(looks.flatMap((look) => (look?.looked ? [look.looked] : [])))]),
+	);
 </script>
 
 <section aria-labelledby="attention-heading" data-testid="needs-attention">
 	<h2 id="attention-heading" class="mb-2 text-base">Needs attention</h2>
-	<ul class="m-0 flex list-none flex-col p-0">
-		{#each items as item (item.key)}
-			{#snippet counted()}
-				{item.title}
-				{#if item.answer.kind === 'needs'}<Badge variant="warning">{item.answer.badge}</Badge>{/if}
-			{/snippet}
-			<li
-				class="border-border flex items-start gap-3 border-b py-2.5 last:border-b-0"
-				data-testid={`attention-${item.key}`}
-			>
-				<span class="mt-0.5 shrink-0" aria-hidden="true">
-					{#if item.answer.kind === 'needs'}
-						<TriangleAlert class="text-warning size-4" />
-					{:else if item.answer.kind === 'clear'}
-						<CircleCheck class="text-success size-4" />
+	{#if points.length > 0}
+		<ul class="m-0 list-none p-0 text-sm">
+			{#each points as point, i (i)}
+				<li class="border-border/50 flex items-start gap-3 border-b py-2">
+					{#if point.needs}
+						<TriangleAlert class="text-warning mt-0.5 size-4 shrink-0" aria-hidden="true" />
 					{:else}
-						<span class="inline-block size-4"></span>
+						<CircleHelp class="text-muted-foreground mt-0.5 size-4 shrink-0" aria-hidden="true" />
 					{/if}
-				</span>
-				<div class="flex min-w-0 flex-col gap-0.5">
-					<h3 class="flex items-center gap-2 text-sm">
-						{#if item.answer.kind !== 'needs'}
-							{item.title}
-						{:else if item.href}
-							<Link href={item.href} class="flex items-center gap-2 underline"
-								>{@render counted()}</Link
-							>
-						{:else}
-							{@render counted()}
-						{/if}
-					</h3>
-					{#if item.answer.kind === 'reading'}
-						<Spinner label={`Reading ${item.title.toLowerCase()}…`} showLabel />
-					{:else}
-						<p
-							class={[
-								'm-0 text-sm',
-								item.answer.kind === 'failed' ? 'text-destructive-ink' : 'text-muted-foreground',
-							]}
-						>
-							{item.answer.text}
-						</p>
-					{/if}
-				</div>
-			</li>
-		{/each}
-	</ul>
+					<p class="text-muted-foreground m-0 min-w-0 [overflow-wrap:anywhere]">
+						<Sentence pieces={point.pieces} />
+					</p>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+	{#if reading}
+		<Spinner label="Looking at what needs you…" showLabel />
+	{:else if points.length === 0}
+		<div class="flex items-start gap-3">
+			<CircleCheck class="text-success mt-0.5 size-4 shrink-0" aria-hidden="true" />
+			<p class="m-0 text-sm">
+				Nothing needs your attention.
+				{#if looked.length > 0}
+					<span class="text-muted-foreground text-xs">Looked at: <Sentence pieces={looked} />.</span
+					>
+				{/if}
+			</p>
+		</div>
+	{/if}
 </section>

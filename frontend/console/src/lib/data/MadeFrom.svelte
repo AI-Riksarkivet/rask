@@ -6,10 +6,10 @@
 	import NothingHere from '#lib/NothingHere.svelte';
 	import ObjectChip from '#lib/ObjectChip.svelte';
 	import { Button } from '@ui-kit/core/button';
-	import { scopeOf, tableHref } from '#lib/scope.ts';
+	import { scopeOf, type tableHref } from '#lib/scope.ts';
 	import { versionName, versionSearch, type VersionProvenance } from './provenance.ts';
 
-	let { run }: { run: VersionProvenance } = $props();
+	let { run, hrefOf }: { run: VersionProvenance; hrefOf: typeof tableHref } = $props();
 
 	/** Pixels: a chip's height, the room between two, and the width that the lines cross. */
 	const ROW = 46;
@@ -53,7 +53,7 @@
 					{#if input.standing}
 						<Link
 							class="focus-visible:ring-ring block rounded-lg no-underline outline-none focus-visible:ring-2"
-							href={tableHref(scope, input.name, versionSearch(input.version, input.branch))}
+							href={hrefOf(scope, input.name, versionSearch(input.version, input.branch))}
 						>
 							<ObjectChip
 								{...chip}

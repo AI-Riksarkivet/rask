@@ -62,6 +62,10 @@ export function namespaceHref(scope: Scope, id: string): string {
 			});
 }
 
+/** The roles of a project, with one of them open. */
+export const roleHref = (project: string, role: string): string =>
+	`${projectHref(project, 'roles')}?role=${enc(role)}`;
+
 /** A table's page; `query` is its query string, without the `?`. */
 export function tableHref(scope: Scope, id: string, query = ''): string {
 	const href =
@@ -69,6 +73,14 @@ export function tableHref(scope: Scope, id: string, query = ''): string {
 			? resolve('/estate/tables/[table]', { table: enc(id) })
 			: resolve('/projects/[project]/tables/[table]', { project: enc(scope), table: enc(id) });
 	return query ? `${href}?${query}` : href;
+}
+
+/** The workbench with a table on it, at the version that `query` names, if any; `query` as {@link tableHref} takes it. */
+export function workbenchHref(table: string, query = ''): string {
+	const params = new URLSearchParams(query);
+	// The workbench shows every side at once.
+	params.delete('tab');
+	return `${resolve('/workbench')}?${new URLSearchParams([['table', table], ...params])}`;
 }
 
 export function objectHref(scope: Scope, kind: ObjectKind, id: string): string {
@@ -83,7 +95,7 @@ export function accessHref(scope: Scope, kind: string, id: string): string | nul
 		case 'project':
 			return projectHref(id, 'access');
 		case 'warehouse':
-			return warehouseHref(scope, id);
+			return `${warehouseHref(scope, id)}?tab=access`;
 		case 'namespace':
 			return `${namespaceHref(scope, id)}?tab=access`;
 		case 'table':

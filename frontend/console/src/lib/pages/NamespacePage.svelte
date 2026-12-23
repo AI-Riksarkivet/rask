@@ -1,6 +1,5 @@
 <script lang="ts">
 	// A namespace's page. `scope` is its project, or null in the estate's own warehouse.
-	import Link from '#lib/Link.svelte';
 	import ObjectAccess from '#lib/access/ObjectAccess.svelte';
 
 	import { Plus } from '@lucide/svelte';
@@ -14,18 +13,19 @@
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
 	import { addressTab } from '#lib/data/address-tab.svelte.ts';
 	import DetailTabs from '#lib/data/DetailTabs.svelte';
+	import NamespaceCounts from '#lib/data/NamespaceCounts.svelte';
 	import NamespacePolicy from '#lib/data/NamespacePolicy.svelte';
+	import NamespaceSettings from '#lib/data/NamespaceSettings.svelte';
 	import ObjectLabels from '#lib/data/ObjectLabels.svelte';
+	import { LabelIndexRead } from '#lib/data/label-index.svelte.ts';
+	import { VisibleProjects } from '#lib/data/project-index.svelte.ts';
+	import TablesTable from '#lib/data/TablesTable.svelte';
+	import { ListView } from '#lib/list/list-view.svelte.ts';
+	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import TableDeclareForm from '#lib/data/TableDeclareForm.svelte';
-	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
-	import {
-		leafSegment,
-		namespacesAbove,
-		parentNamespace,
-		warehouseOf,
-	} from '#lib/api/identifiers.ts';
-	import { plural } from '#lib/plural.ts';
+	import { parentNamespace, warehouseOf } from '#lib/api/identifiers.ts';
+	import { countOf } from '#lib/plural.ts';
 
 	import {
 		describeNamespace,
@@ -34,14 +34,14 @@
 	} from '#lib/data/remote/namespace.api.ts';
 	import type { TrashEntry } from '#lib/data/remote/catalog.api.ts';
 	import { newestDrop } from '#lib/data/trash.ts';
-	import CatalogName from '#lib/data/CatalogName.svelte';
+	import ObjectHead from '#lib/data/ObjectHead.svelte';
 	import Trash from '#lib/data/Trash.svelte';
 	import Dropped from '#lib/data/Dropped.svelte';
-	import { KIND_ICONS } from '#lib/kind-icons.ts';
+
 	import { fetchWarehouse, fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
 	import ConnectSnippets from '#lib/data/ConnectSnippets.svelte';
 	import { catalogPath } from '#lib/catalog-trail.ts';
-	import { namespaceHref, tableHref, type Scope } from '#lib/scope.ts';
+	import type { Scope } from '#lib/scope.ts';
 	import DeactivatedWarehouse from './DeactivatedWarehouse.svelte';
 	import ScopeCheck from './ScopeCheck.svelte';
 	import ExistingAncestors from './ExistingAncestors.svelte';
@@ -74,10 +74,24 @@
 	const failure = $derived(tablesAnswer?.ok === false ? tablesAnswer : null);
 	const unauthorized = $derived(failure?.status === 401);
 
-	const members = $derived((tables ?? []).filter((t) => parentNamespace(t) === ns).sort());
-	/** How many tables lie beneath a namespace of this one, however deep. */
-	const beneath = (child: string): number =>
-		(tables ?? []).filter((t) => namespacesAbove(t).includes(child)).length;
+	/** The tables directly in this one. */
+	const members = $derived(
+		tablesAnswer?.ok
+			? tablesAnswer.data.tables
+					.filter((t) => parentNamespace(t.name) === ns)
+					.sort((a, b) => (a.name < b.name ? -1 : 1))
+			: null,
+	);
+
+	const view = new ListView();
+	const visible = new VisibleProjects();
+	// Only its project defines the labels of what is in it, and someone who is no member may not read them.
+	const labels = new LabelIndexRead(() =>
+		visible.state.kind === 'ready'
+			? { kind: 'ready', ids: new Set([...visible.state.ids].filter((id) => id === scope)) }
+			: visible.state,
+	);
+	liveRead(commitTick, () => visible.load());
 
 	// A 403 and a 404 both mean a namespace the reader cannot see, or one in a deactivated warehouse; a trash record tells
 	// that it was dropped. Any other failure says nothing about the namespace.
@@ -118,10 +132,7 @@
 
 	// Read only for a namespace the reader can see: the catalog refuses the rest.
 	const policyRead = $derived(live ? fetchNamespacePolicy({ namespace: ns }) : null);
-	const gates = gatesFor(
-		() => (live ? { kind: 'namespace', id: ns } : null),
-		['can_create_table', 'can_delete'],
-	);
+	const gates = gatesFor(() => (live ? { kind: 'namespace', id: ns } : null), ['can_create_table']);
 	let declaring = $state(false);
 
 	$effect(() =>
@@ -138,13 +149,20 @@
 <ScopeCheck {scope} kind="namespace" id={ns} />
 
 <div class="min-w-0 px-6 py-6">
-	<header class="text-muted-foreground mb-4 flex items-center gap-2">
-		<KIND_ICONS.namespace aria-hidden="true" class="size-4" />
-		<CatalogName id={ns} kind="namespace" />
-		<!-- A count would tell a reader who cannot see the namespace that it exists. -->
-		{#if tables !== null && presence.kind === 'live'}
-			<span class="text-sm" data-testid="namespace-count">{plural(tables.length, 'table')}</span>
-		{/if}
+	<header class="mb-4">
+		<ObjectHead id={ns} kind="namespace">
+			{#snippet beside()}
+				<!-- A count would tell a reader who cannot see the namespace that it exists. -->
+				{#if tables !== null && live}
+					<span data-testid="namespace-count">{countOf(tables.length, 'table')}</span>
+				{/if}
+			{/snippet}
+			{#snippet actions()}
+				{#if live}
+					{#key ns}<NamespaceSettings {ns} {scope} />{/key}
+				{/if}
+			{/snippet}
+		</ObjectHead>
 	</header>
 
 	{#if unauthorized}
@@ -187,9 +205,7 @@
 		<Spinner label="Reading the namespace…" showLabel />
 	{:else}
 		<DetailTabs tabs={[...TABS]} active={tab} onselect={address.select} />
-		<!-- Hidden on the other tabs, so that a policy being typed is kept. -->
-		<div hidden={tab !== 'overview'}>
-			<WriteGateNote gates={gates.all} />
+		{#if tab === 'overview'}
 			{#if childrenAnswer?.ok === false}
 				<section class="mb-7">
 					<h2 class="mb-2 text-base">Namespaces</h2>
@@ -202,11 +218,7 @@
 			{:else if children.length > 0}
 				<section class="mb-7">
 					<h2 class="mb-2 text-base">Namespaces</h2>
-					{@render list(
-						children,
-						(child) => namespaceHref(scope, child),
-						(child) => plural(beneath(child), 'table'),
-					)}
+					<NamespaceCounts {scope} namespaces={children} {tables} label="Namespaces in this one" />
 				</section>
 			{/if}
 			<section class="mb-7">
@@ -231,14 +243,23 @@
 						onclose={() => (declaring = false)}
 					/>
 				{/key}
-				{#if members.length === 0}
+				{#if members === null || members.length === 0}
 					<NothingHere>
 						{tables.length === 0
 							? 'No tables in this namespace that are visible to you.'
 							: 'No table you can see lies directly in this namespace. The namespaces it holds have them.'}
 					</NothingHere>
 				{:else}
-					{@render list(members, (t) => tableHref(scope, t))}
+					{#key ns}
+						<TablesTable
+							tables={members}
+							{view}
+							{labels}
+							projectOf={() => scope}
+							refreshing={tablesRead.loading}
+							none=""
+						/>
+					{/key}
 				{/if}
 			</section>
 
@@ -246,16 +267,15 @@
 
 			<div class="mb-7">
 				{#key ns}
-					<ObjectLabels kind="namespace" id={ns} />
+					<ObjectLabels kind="namespace" id={ns} changeable={false} />
 				{/key}
 			</div>
 			{#if policyRead}
 				{#key ns}
-					<NamespacePolicy {ns} read={policyRead} changeable={gates.may('can_delete')} />
+					<NamespacePolicy {ns} read={policyRead} changeable={false} />
 				{/key}
 			{/if}
-		</div>
-		{#if tab === 'connect'}
+		{:else if tab === 'connect'}
 			<ConnectSnippets id={ns} kind="namespace" />
 		{:else if tab === 'access'}
 			<section class="mb-7">
@@ -267,20 +287,3 @@
 		{/if}
 	{/if}
 </div>
-
-{#snippet list(
-	ids: readonly string[],
-	href: (id: string) => string,
-	note: ((id: string) => string) | null = null,
-)}
-	<ul class="m-0 list-none p-0">
-		{#each ids as id (id)}
-			<li class="border-border/45 hover:bg-muted flex items-baseline gap-3 border-b px-2.5 text-sm">
-				<Link class="text-foreground flex-1 py-1.5 underline underline-offset-2" href={href(id)}
-					>{leafSegment(id)}</Link
-				>
-				{#if note}<span class="text-muted-foreground tabular-nums">{note(id)}</span>{/if}
-			</li>
-		{/each}
-	</ul>
-{/snippet}

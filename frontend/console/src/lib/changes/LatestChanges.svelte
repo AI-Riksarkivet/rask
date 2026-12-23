@@ -10,7 +10,7 @@
 
 	let { project, warehouses }: { project: string; warehouses: readonly string[] } = $props();
 
-	const LINES = 8;
+	const LINES = 5;
 
 	// svelte-ignore state_referenced_locally (the page makes this component anew for each project)
 	const read = new ProjectChanges(project, () => warehouses);

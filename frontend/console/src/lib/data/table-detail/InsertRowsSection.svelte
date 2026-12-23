@@ -5,6 +5,7 @@
 	import * as Field from '@ui-kit/core/field';
 	import { Textarea } from '@ui-kit/core/textarea';
 	import { plural } from '#lib/plural.ts';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
 	import { insertRows } from '../catalog';
 	import { parseJsonRows, rowsToArrow } from '../json-rows';
@@ -16,6 +17,7 @@
 	let insertJson = $state('');
 	let insertBusy = $state(false);
 	let insertMsg = $state<{ ok: boolean; text: string } | null>(null);
+	formInPanel({ typed: () => insertJson.trim() !== '', busy: () => insertBusy });
 	// A retry of an insert that got no answer sends the same key, so the catalog appends the rows once.
 	const writeKey = new WriteKey();
 

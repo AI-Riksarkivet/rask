@@ -1,6 +1,6 @@
 <script lang="ts">
-	// The Versions tab: the versions of a table's main branch, newest first and a page at a time, with the chosen one beside
-	// them, and the table's branches and tags. The address names the one chosen, as `?version=` and `?branch=`.
+	// The versions of a table's main branch, newest first and a page at a time, with the chosen one beside them or, where it
+	// is narrow, beneath, and the table's branches and tags. The address names the one chosen, as `?version=` and `?branch=`.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import { SearchInput } from '@ui-kit/core/search-input';
@@ -14,6 +14,7 @@
 	import { figure } from '#lib/plural.ts';
 	import { keptInWords, type EffectivePolicy } from '#lib/policies.ts';
 	import { principalWords } from '#lib/remote/principal-names.svelte.ts';
+	import { tableHref } from '#lib/scope.ts';
 	import type { HistoryRow, TableHistory, TableTag } from './catalog.ts';
 	import {
 		didWords,
@@ -38,6 +39,8 @@
 		currentVersion,
 		effectivePolicy,
 		onreload,
+		frame = 'page',
+		hrefOf = tableHref,
 	}: {
 		table: string;
 		/** `null` where they could not be read, and so for `branches`. */
@@ -49,6 +52,10 @@
 		effectivePolicy: EffectivePolicy | null;
 		/** Reads the rest of the page again, which names the newest version and the last write. */
 		onreload: () => Promise<void>;
+		/** In a panel the tab above has the heading. */
+		frame?: 'page' | 'panel';
+		/** Where the other tables lead; their own pages unless given. */
+		hrefOf?: typeof tableHref;
 	} = $props();
 
 	/** Fewer versions than this are read at a glance, with no filter. */
@@ -236,6 +243,7 @@
 				tags={chosen.branch === undefined ? tagsOf(chosen.version) : []}
 				{latest}
 				{versionOptions}
+				{hrefOf}
 				onask={() => {
 					if (asked === null) choose(chosen.version);
 				}}
@@ -246,11 +254,13 @@
 	{/if}
 {/snippet}
 
-<div class="flex flex-col gap-7">
+<div class="@container flex flex-col gap-7">
 	<section class="flex flex-col gap-3" aria-labelledby="versions-heading">
 		<div class="flex items-start gap-3">
 			<div class="flex min-w-0 flex-col gap-1">
-				<h2 id="versions-heading" class="text-base">Versions</h2>
+				<h2 id="versions-heading" class={['text-base', { 'sr-only': frame === 'panel' }]}>
+					Versions
+				</h2>
 				<p class="text-muted-foreground text-sm">
 					Every write makes a new version, and an older one can be restored.
 				</p>
@@ -298,10 +308,10 @@
 				</div>
 			{/if}
 			<div
-				class="grid grid-cols-[20rem_minmax(0,1fr)] overflow-hidden rounded-lg border"
+				class="grid grid-cols-1 overflow-hidden rounded-lg border @2xl:grid-cols-[20rem_minmax(0,1fr)]"
 				data-testid="versions"
 			>
-				<div class="flex min-w-0 flex-col border-r">
+				<div class="flex min-w-0 flex-col border-b @2xl:border-r @2xl:border-b-0">
 					{#if shown.length === 0}
 						<NothingHere class="p-4"
 							>{nextToken === null

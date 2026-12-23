@@ -16,6 +16,7 @@
 		type PolicyDraft,
 	} from '#lib/policies.ts';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
 	import type { ApiFailure } from '#lib/api/client.ts';
 	import { deleteTablePolicy, setTablePolicy } from '../remote/catalog.api';
@@ -43,6 +44,11 @@
 	let editing = $state(false);
 	let opened = $state.raw<PolicyDraft>(policyDraftOf(null));
 	let draft = $state<PolicyDraft>(policyDraftOf(null));
+
+	formInPanel({
+		typed: () => editing && JSON.stringify(draft) !== JSON.stringify(opened),
+		busy: () => busy,
+	});
 
 	function startEdit(): void {
 		opened = policyDraftOf(policy);

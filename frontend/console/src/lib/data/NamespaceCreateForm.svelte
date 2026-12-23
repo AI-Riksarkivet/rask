@@ -1,8 +1,3 @@
-<script lang="ts" module>
-	/** The outcome of the namespaces page's last write. */
-	export type Banner = { tone: 'ok' | 'fail'; text: string };
-</script>
-
 <script lang="ts">
 	// The dialog that creates a namespace directly under a warehouse. Keep it mounted while it is closed, so that what
 	// was typed is kept.
@@ -12,6 +7,7 @@
 	import { Dialog } from '@ui-kit/core/dialog';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Field from '@ui-kit/core/field';
+	import { toast } from '@ui-kit/core/toast';
 	import { childId, DELIMITER } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
@@ -23,21 +19,17 @@
 		open,
 		onclose,
 		warehouses,
-		busy = $bindable(),
-		onresult,
 		onchanged,
 	}: {
 		open: boolean;
 		onclose: () => void;
 		/** The choices to create in. */
 		warehouses: readonly string[];
-		/** Shared with the drop, so that the page sends one write at a time. */
-		busy: boolean;
-		onresult: (banner: Banner | null) => void;
 		/** After a create; the caller must read its lists again. */
 		onchanged: () => Promise<void>;
 	} = $props();
 
+	let busy = $state(false);
 	let draft = $state({ warehouse: '', name: '' });
 	let failure = $state<string | null>(null);
 	const nameError = $derived(
@@ -58,12 +50,11 @@
 		const name = draft.name.trim();
 		if (busy || hint !== null) return;
 		busy = true;
-		onresult(null);
 		failure = null;
 		try {
 			const res = await createWarehouseNamespace({ warehouse, name });
 			if (res.ok) {
-				onresult({ tone: 'ok', text: `Created ${catalogPath(childId(warehouse, name))}.` });
+				toast.success(`Created ${catalogPath(childId(warehouse, name))}`);
 				draft = { warehouse, name: '' };
 				onclose();
 				await onchanged();

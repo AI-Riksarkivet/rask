@@ -1,11 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { MOCK_CATALOG } from './ports';
 import { mockMe, signIn, TOKEN } from './session';
+import { openSettings } from '../page-settings';
 import { tableStats } from '../table-stats';
 import { warehouse } from '../warehouse';
 
-// A page offers a write only to a reader whom the catalog lets make it. The Members and Roles pages, the rows of the
-// Namespaces list and what git declares have tests of their own.
+// A page offers a write only to a reader whom the catalog lets make it. The Members and Roles pages and what git
+// declares have tests of their own.
 
 const ORDERS = 'acme%24raw%24orders';
 const FRESH = 'acme%24raw%24fresh';
@@ -93,11 +94,8 @@ type Control = readonly [role: 'button' | 'menuitem' | 'switch', name: string];
 const buttons = (...names: string[]): Control[] => names.map((name) => ['button', name]);
 const items = (...names: string[]): Control[] => names.map((name) => ['menuitem', name]);
 
-const openSettings = (page: Page) => page.getByRole('button', { name: 'Settings' }).click();
-const openDanger = async (page: Page) => {
-	await openSettings(page);
-	await page.getByRole('menuitem', { name: 'Rename, protect or drop…' }).click();
-};
+const openMenu = (page: Page) => page.getByRole('button', { name: 'Settings' }).click();
+const openPanel = (item: string) => async (page: Page) => void (await openSettings(page, item));
 
 const ROW_WRITES = items('Columns…', 'Add rows…', 'Update or delete rows…', 'Indexes…');
 
@@ -114,14 +112,21 @@ const PLACES: {
 	{
 		place: 'a project’s Overview',
 		path: '/projects/acme',
-		refusals: [{ deny: ['can_administer'], gone: buttons('Delete project') }],
+		refusals: [{ deny: ['can_administer'], gone: buttons('Settings') }],
 	},
 	{
 		place: 'the Warehouses list',
 		path: '/projects/acme/warehouses',
+		refusals: [{ deny: ['can_create_warehouse'], gone: buttons('New warehouse') }],
+	},
+	{
+		place: 'a warehouse’s Settings menu',
+		path: '/projects/acme/warehouses/acme',
+		routes: { 'GET /management/v1/warehouses/acme': { status: 200, body: WAREHOUSE } },
+		open: openMenu,
 		refusals: [
-			{ deny: ['can_create_warehouse'], gone: buttons('Deactivate', 'Provision') },
-			{ deny: ['can_administer'], gone: buttons('Delete warehouse acme') },
+			{ deny: ['can_create_warehouse'], gone: items('Stop or start…') },
+			{ deny: ['can_administer'], gone: items('Protect or delete…') },
 		],
 	},
 	{
@@ -156,9 +161,32 @@ const PLACES: {
 		},
 		refusals: [
 			{ deny: ['can_create_table'], gone: buttons('Declare table') },
-			{ deny: ['can_delete'], gone: buttons('Set policy') },
-			{ deny: ['can_label'], gone: buttons('Add label', 'Remove label pii') },
+			{ deny: ['can_delete', 'can_label', 'can_set_protection'], gone: buttons('Settings') },
 		],
+	},
+	{
+		place: 'a namespace’s Settings menu',
+		path: '/projects/acme/namespaces/acme%24raw',
+		open: openMenu,
+		refusals: [
+			{ deny: ['can_delete'], gone: items('Maintenance…') },
+			{ deny: ['can_label'], gone: items('Labels…') },
+			{
+				deny: ['can_delete', 'can_set_protection'],
+				gone: items('Maintenance…', 'Protect or drop…'),
+			},
+		],
+	},
+	{
+		place: 'a namespace’s protection and drop',
+		path: '/projects/acme/namespaces/acme%24raw',
+		open: openPanel('Protect or drop'),
+		refusals: [{ deny: ['can_delete'], gone: buttons('Drop namespace') }],
+	},
+	{
+		place: 'the Namespaces list',
+		path: '/projects/acme/namespaces',
+		refusals: [{ deny: ['can_create_namespace'], gone: buttons('New namespace') }],
 	},
 	{
 		place: 'the Tables list',
@@ -187,7 +215,7 @@ const PLACES: {
 		place: 'a table’s Settings menu',
 		path: `/projects/acme/tables/${ORDERS}`,
 		routes: TABLE_ROUTES,
-		open: openSettings,
+		open: openMenu,
 		refusals: [
 			{ deny: ['can_write_data'], gone: ROW_WRITES },
 			{ deny: ['can_write_data', 'can_classify'], gone: [...ROW_WRITES, ...items('Properties…')] },
@@ -202,7 +230,7 @@ const PLACES: {
 		place: 'a table’s rename, protection and drop',
 		path: `/projects/acme/tables/${ORDERS}`,
 		routes: TABLE_ROUTES,
-		open: openDanger,
+		open: openPanel('Rename, protect or drop'),
 		refusals: [
 			{ deny: ['can_drop'], gone: buttons('Rename', 'Drop table') },
 			{ deny: ['namespace acme$raw can_create_table'], gone: buttons('Rename') },
@@ -311,9 +339,7 @@ test('a writer changes a column’s properties but not what classifies it, and a
 	const open = async (deny: string): Promise<Locator> => {
 		await set(page, 'permissions', { deny: [deny] });
 		await page.goto(`/projects/acme/tables/${ORDERS}`);
-		await openSettings(page);
-		await page.getByRole('menuitem', { name: 'Properties…' }).click();
-		const panel = page.getByRole('dialog', { name: 'Properties' });
+		const panel = await openSettings(page, 'Properties');
 		await panel.getByLabel('Column for properties').click();
 		await page.getByRole('option', { name: 'id', exact: true }).click();
 		await expect(panel).toContainText('unit=count');
@@ -388,7 +414,6 @@ test('what lies in a deactivated warehouse says so, and is offered no write', as
 
 	await visit('/namespaces');
 	await expect(main.getByRole('link', { name: 'raw', exact: true })).toBeVisible();
-	await expect(main.getByRole('button', { name: /^Drop namespace/ })).toHaveCount(0);
 	await expect(main.getByRole('button', { name: 'New namespace' })).toHaveCount(0);
 
 	await visit('/tables');

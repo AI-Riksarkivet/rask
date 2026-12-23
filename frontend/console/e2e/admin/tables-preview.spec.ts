@@ -139,6 +139,7 @@ test('a changed row limit reloads with the new budget', async ({ page }) => {
 test('a table with large rows is read again with the rows that fit, and any other refusal gives the catalog’s reason', async ({
 	page,
 }) => {
+	await page.clock.install();
 	const refusal = (detail: string, members: Record<string, unknown> = {}) => ({
 		type: 'https://lance.org/problems/invalidinputerror',
 		title: 'InvalidInputError',
@@ -177,8 +178,13 @@ test('a table with large rows is read again with the rows that fit, and any othe
 	await expect(failed).toContainText(
 		'The rows could not be read: the catalog is unavailable (HTTP 503).',
 	);
-	await failed.getByRole('button', { name: 'Try again' }).click();
+	// It stands while the rows are asked for again, so each wait is longer than the one before.
+	await page.clock.fastForward('00:02');
 	await expect.poll(() => asked).toEqual([50, 3, 7, 8, 8]);
+	await page.clock.fastForward('00:02');
+	await page.clock.fastForward('00:02');
+	await expect.poll(() => asked).toEqual([50, 3, 7, 8, 8, 8]);
+	await expect(failed).toBeVisible();
 });
 
 test('an empty table states the honest empty message', async ({ page }) => {
@@ -298,7 +304,7 @@ test('a version or tag and a choice of columns are asked of the catalog and kept
 	// Columns that could not be read are said, and the latest version's are not shown for them.
 	await pick('v1');
 	await expect(
-		section.getByText(/columns of v1 could not be read.*the store is slow/),
+		section.getByText(/columns of v1 could not be read.*the catalog is unavailable/),
 	).toBeVisible();
 	await expect(section.getByRole('button', { name: 'Columns: all', exact: true })).toBeDisabled();
 

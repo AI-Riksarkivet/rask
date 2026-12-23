@@ -12,9 +12,9 @@
 	import { Subject } from '#lib/access/identity/index.ts';
 	import Fold from '#lib/Fold.svelte';
 	import Moment from '#lib/Moment.svelte';
-	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import type { tableHref } from '#lib/scope.ts';
 	import { onThisPage } from '#lib/this-page.ts';
 	import { unlessBusy } from '#lib/unless-busy.ts';
 	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
@@ -44,6 +44,7 @@
 		tags,
 		latest,
 		versionOptions,
+		hrefOf,
 		onask,
 		onrestored,
 		onnote,
@@ -61,6 +62,8 @@
 		latest: number | null;
 		/** The tag dialog's choices. */
 		versionOptions: { value: string; label: string }[];
+		/** Where the tables that it was made from lead. */
+		hrefOf: typeof tableHref;
 		/** As a dialog about this version opens. The caller must keep the panel on it until another is chosen, or a write
 		 *  from elsewhere would take the dialog away. */
 		onask: () => void;
@@ -225,7 +228,7 @@
 			{#if answer === undefined}
 				<Spinner label="Reading what it was made from…" showLabel />
 			{:else if run !== null}
-				<MadeFrom {run} />
+				<MadeFrom {run} {hrefOf} />
 			{:else if unrecorded && commit !== null && kindOf(commit) === 'cloned'}
 				<p class="text-muted-foreground">Lineage shows the table that it was cloned from.</p>
 			{:else if unrecorded}
@@ -276,7 +279,6 @@
 			</dl>
 		</Fold>
 	{/if}
-	<WriteGateNote gates={gates.all} />
 </section>
 
 <RefDialog bind:open={tagOpen} mode={{ kind: 'tag', version }} {table} {versionOptions} />

@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The Preview tab: a table's first rows, at the version and with the columns the address names. Key it by the table,
+	// A table's first rows, on its page and in the workbench, at the version and with the columns the address names. Key it by the table,
 	// or the limit typed carries over to the next one.
 	import {
 		createSvelteTable,
@@ -27,7 +27,7 @@
 	import { tableFromIPC } from 'apache-arrow';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
-	import { rowsThatFit } from '#lib/api/client.ts';
+	import { rowsThatFit, unconfirmed } from '#lib/api/client.ts';
 	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { queryTableRows, type TableTag } from './catalog';
 	import { choiceIn, pickedValue, versionOptions, versionPicked } from './preview-choice.ts';
@@ -39,12 +39,15 @@
 		table,
 		tags,
 		fields: latestFields,
+		frame = 'page',
 	}: {
 		table: string;
 		/** `null` where they could not be read. */
 		tags: TableTag[] | null;
 		/** The columns of the latest version. */
 		fields: SchemaField[];
+		/** In a panel the tab above has the heading. */
+		frame?: 'page' | 'panel';
 	} = $props();
 
 	const uid = $props.id();
@@ -57,7 +60,8 @@
 	let limit = $state<number | null>(DEFAULT_LIMIT);
 	let fields = $state<Column[]>([]);
 	let rows = $state<Row[] | null>(null); // null while loading, and after a failure
-	let lastStatus = $state(0);
+	/** `null` until the first answer. */
+	let lastStatus = $state<number | null>(null);
 	/** The catalog's own reason for refusing the read. */
 	let refusal = $state('');
 	/** How many rows were read where fewer fit than were asked for. */
@@ -135,9 +139,14 @@
 	const unauthorized = $derived(rows === null && !loading && lastStatus === 401);
 	// With a choice made, a 403 can be about that choice alone, so the catalog's own reason is shown.
 	const denied = $derived(rows === null && !loading && lastStatus === 403 && !narrowed);
-	const failed = $derived(rows === null && !loading && parseError === null);
-	const offline = $derived(failed && (lastStatus === 0 || lastStatus >= 500));
-	const refused = $derived(failed && !unauthorized && !denied && !offline);
+	const failed = $derived(rows === null && parseError === null);
+	/** No answer came. It stands while the rows are asked for again. */
+	const offline = $derived(
+		failed && lastStatus !== null && unconfirmed({ status: lastStatus })
+			? { status: lastStatus }
+			: null,
+	);
+	const refused = $derived(failed && !loading && !unauthorized && !denied && !offline);
 
 	/** The newest load; an older one's answer is dropped. */
 	let newest = 0;
@@ -280,7 +289,7 @@
 {/snippet}
 
 <section aria-labelledby="preview-heading">
-	<h2 id="preview-heading" class="mb-2 text-base">Preview</h2>
+	<h2 id="preview-heading" class={['mb-2 text-base', { 'sr-only': frame === 'panel' }]}>Preview</h2>
 	{#if unauthorized}
 		<Empty.Root size="sm" align="start" layout="horizontal">
 			<Empty.Header>
@@ -303,7 +312,7 @@
 			</Empty.Header>
 		</Empty.Root>
 	{:else if offline}
-		<ReadFailed what="The rows" failure={{ status: lastStatus }} onretry={() => void load()} />
+		<ReadFailed what="The rows" failure={offline} onretry={() => void load()} />
 	{:else if parseError}
 		<Alert.Root variant="destructive">
 			<Alert.Title>{parseError}</Alert.Title>
@@ -393,8 +402,8 @@
 		{/if}
 		{#if log?.page_token}
 			<p class="text-muted-foreground mb-2 text-sm">
-				Offered: the newest {log.versions.length} versions and every tagged one. Pick an older one on
-				the Versions tab, and this tab shows it.
+				Offered: the newest {log.versions.length} versions and every tagged one. Pick an older one in
+				the list of its versions, and its rows are shown here.
 			</p>
 		{/if}
 		{#if refused}

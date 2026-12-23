@@ -1,27 +1,29 @@
 <script lang="ts">
-	import Link from '#lib/Link.svelte';
 	// A warehouse's page. `scope` is its project, or null for the estate's own warehouse, which has no record.
+	import Link from '#lib/Link.svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import * as Table from '@ui-kit/core/table';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
 	import {
-		fetchServedWarehouses,
+		fetchEstateWarehouses,
 		fetchWarehouse,
 		fetchWarehouseNamespaces,
-		fetchWarehouses,
 	} from '#lib/data/remote/warehouses.api.ts';
-	import { estateWarehouseIds } from '#lib/data/project-of.ts';
 	import { daysInWords } from '#lib/data/trash.ts';
 	import DeclaredInGit, { declaredInGit } from '#lib/data/DeclaredInGit.svelte';
 	import Trash from '#lib/data/Trash.svelte';
-	import { childId, leafSegment } from '#lib/api/identifiers.ts';
+	import { addressTab } from '#lib/data/address-tab.svelte.ts';
+	import ConnectSnippets from '#lib/data/ConnectSnippets.svelte';
+	import DetailTabs from '#lib/data/DetailTabs.svelte';
+	import NamespaceCounts from '#lib/data/NamespaceCounts.svelte';
+	import WarehouseSettings from '#lib/data/WarehouseSettings.svelte';
+	import Moment from '#lib/Moment.svelte';
 	import ObjectAccess from '#lib/access/ObjectAccess.svelte';
-	import { namespaceHref, projectHref, type Scope } from '#lib/scope.ts';
+	import { projectHref, type Scope } from '#lib/scope.ts';
 	import DeactivatedWarehouse from './DeactivatedWarehouse.svelte';
 	import ScopeCheck from './ScopeCheck.svelte';
 	import ExistingAncestors from './ExistingAncestors.svelte';
@@ -35,35 +37,32 @@
 
 	let { scope, id }: { scope: Scope; id: string } = $props();
 
+	const TABS = ['overview', 'connect', 'access'] as const;
+	const address = addressTab(TABS);
+	const tab = $derived(address.active);
+
 	const reads = $derived({
 		wh: fetchWarehouse(id),
 		ns: fetchWarehouseNamespaces(id),
 		tables: fetchTables({ warehouse: id }),
-		served: fetchServedWarehouses(),
 	});
 	const whRes = $derived(reads.wh.current);
 	const nsRes = $derived(reads.ns.current);
 	const tRes = $derived(reads.tables.current);
-	const served = $derived(reads.served.current);
-	const settled = $derived(
-		whRes !== undefined && nsRes !== undefined && tRes !== undefined && served !== undefined,
-	);
+	const settled = $derived(whRes !== undefined && nsRes !== undefined && tRes !== undefined);
 
 	const wh = $derived(settled && whRes?.ok ? whRes.data : null);
 	const failure = $derived(settled && whRes?.ok === false ? whRes : null);
 
 	const tables = $derived(settled && tRes?.ok ? tRes.data.tables.map((t) => t.name) : null);
-	// The estate's own warehouse is one that is served but not registered. A missing record alone does not tell it.
-	const registered = $derived(whRes?.ok === false ? fetchWarehouses() : null);
-	const estate = $derived(
-		settled &&
-			whRes?.ok === false &&
-			(estateWarehouseIds(served, registered?.current)?.includes(id) ?? false),
-	);
+	// A missing record alone does not tell the estate's own warehouse from one that is not there.
+	const ownRead = $derived(whRes?.ok === false ? fetchEstateWarehouses() : null);
+	const own = $derived(ownRead?.current);
+	const estate = $derived(settled && own?.ok === true && own.data.includes(id));
 
 	const unauthorized = $derived(failure?.status === 401);
 	const denied = $derived(failure?.status === 403);
-	const missing = $derived(failure?.status === 404 && registered?.current !== undefined && !estate);
+	const missing = $derived(failure?.status === 404 && own !== undefined && !estate);
 	const failedRead = $derived(
 		failure !== null && ![401, 403, 404].includes(failure.status) ? failure : null,
 	);
@@ -72,14 +71,7 @@
 		for (const read of Object.values(reads)) void read.refresh();
 	}
 
-	// Each namespace with the number of tables in it and in the namespaces beneath it, `null` when the tables could not be read.
-	const namespaces = $derived.by(() => {
-		const listed = nsRes?.ok ? [...nsRes.data.namespaces].sort() : [];
-		return listed.map((ns) => {
-			const prefix = childId(ns, '');
-			return { ns, count: tables?.filter((t) => t.startsWith(prefix)).length ?? null };
-		});
-	});
+	const namespaces = $derived(nsRes?.ok ? nsRes.data.namespaces : []);
 
 	const deactivated = $derived(wh?.status === 'deactivated');
 	$effect(() => markMissing(scope, 'warehouse', id, denied || missing));
@@ -105,33 +97,11 @@
 		{:else if namespaces.length === 0}
 			<NothingHere>No namespaces in this warehouse that you can see.</NothingHere>
 		{:else}
-			<p class="text-muted-foreground mb-1 max-w-[78ch] text-sm">
+			<p class="text-muted-foreground mb-2 max-w-[78ch] text-sm">
 				Those directly in this warehouse. Each counts the tables that you can see in it and in the
 				namespaces beneath it.
 			</p>
-			<Table.Root class="text-sm" aria-label="Namespaces in this warehouse">
-				<Table.Header>
-					<Table.Row>
-						<Table.Head>Namespace</Table.Head>
-						<Table.Head class="text-right">Tables, nested included</Table.Head>
-					</Table.Row>
-				</Table.Header>
-				<Table.Body>
-					{#each namespaces as { ns, count } (ns)}
-						<Table.Row>
-							<Table.Cell
-								><Link
-									class="text-foreground underline underline-offset-2"
-									href={namespaceHref(scope, ns)}>{leafSegment(ns)}</Link
-								></Table.Cell
-							>
-							<Table.Cell class="text-muted-foreground text-right tabular-nums"
-								>{count ?? 'not read'}</Table.Cell
-							>
-						</Table.Row>
-					{/each}
-				</Table.Body>
-			</Table.Root>
+			<NamespaceCounts {scope} {namespaces} {tables} label="Namespaces in this warehouse" />
 		{/if}
 	</section>
 {/snippet}
@@ -146,6 +116,9 @@
 				<Badge variant={deactivated ? 'warning' : 'success'}>{capitalised(wh.status)}</Badge>
 				{#if declaredInGit(wh)}<DeclaredInGit />{/if}
 			{/if}
+		{/snippet}
+		{#snippet actions()}
+			{#if wh}{#key id}<WarehouseSettings warehouse={wh} />{/key}{/if}
 		{/snippet}
 	</PageHead>
 
@@ -173,37 +146,44 @@
 	{:else if wh === null}
 		<Spinner label="Reading the warehouse…" showLabel />
 	{:else}
-		<section class="mb-7">
-			<h2 class="mb-2 text-base">Details</h2>
-			<dl class="flex flex-wrap gap-x-8 gap-y-2 text-sm">
-				<Fact name="Project"
-					><Link class="underline underline-offset-2" href={projectHref(wh.project)}
-						>{wh.project}</Link
-					></Fact
-				>
-				<Fact name="Bucket">{wh.bucket}</Fact>
-				<Fact name="Address" code>{wh.root_uri}</Fact>
-				<Fact name="What is dropped here"
-					>{wh.effective_delete_profile.mode === 'soft'
-						? `Can be restored for ${daysInWords(wh.effective_delete_profile.grace_days ?? 0)}`
-						: 'Is deleted at once, and cannot be restored'}</Fact
-				>
-			</dl>
-		</section>
+		<DetailTabs tabs={[...TABS]} active={tab} onselect={address.select} />
+		{#if tab === 'overview'}
+			<section class="mb-7">
+				<h2 class="mb-2 text-base">Details</h2>
+				<dl class="flex flex-wrap gap-x-8 gap-y-2 text-sm">
+					<Fact name="Project"
+						><Link class="underline underline-offset-2" href={projectHref(wh.project)}
+							>{wh.project}</Link
+						></Fact
+					>
+					<Fact name="Bucket">{wh.bucket}</Fact>
+					<Fact name="Address" code>{wh.root_uri}</Fact>
+					<Fact name="What is dropped here"
+						>{wh.effective_delete_profile.mode === 'soft'
+							? `Can be restored for ${daysInWords(wh.effective_delete_profile.grace_days ?? 0)}`
+							: 'Is deleted at once, and cannot be restored'}</Fact
+					>
+					<Fact name="Created"><Moment at={wh.created_at} /></Fact>
+				</dl>
+			</section>
 
-		{#if deactivated}
-			<DeactivatedWarehouse warehouse={id} />
+			{#if deactivated}
+				<DeactivatedWarehouse warehouse={id} />
+			{:else}
+				{@render namespaceList()}
+			{/if}
+
+			<Trash warehouse={id} {scope} {deactivated} />
+		{:else if tab === 'connect'}
+			{#if deactivated}<DeactivatedWarehouse warehouse={id} />{/if}
+			<ConnectSnippets {id} kind="warehouse" />
 		{:else}
-			{@render namespaceList()}
+			<section class="mb-7">
+				<h2 class="mb-2 text-base">Access</h2>
+				{#key id}
+					<ObjectAccess kind="warehouse" {id} />
+				{/key}
+			</section>
 		{/if}
-
-		<Trash warehouse={id} {scope} {deactivated} />
-
-		<section class="mb-7">
-			<h2 class="mb-2 text-base">Access</h2>
-			{#key id}
-				<ObjectAccess kind="warehouse" {id} />
-			{/key}
-		</section>
 	{/if}
 </div>

@@ -1,30 +1,20 @@
 <script lang="ts">
-	// A project's start page: what is in it, who runs it and what changed.
+	// A project's start page: where its tables are, what changed, and what its Settings hold.
 	import { page } from '$app/state';
 	import LatestChanges from '#lib/changes/LatestChanges.svelte';
-	import Link, { TEXT_LINK } from '#lib/Link.svelte';
-	import ProjectDangerZone from '#lib/ProjectDangerZone.svelte';
-	import ProjectMaintenance from '#lib/ProjectMaintenance.svelte';
-	import ProjectSearch from '#lib/ProjectSearch.svelte';
-	import { Subject } from '#lib/access/identity/index.ts';
-	import { principalKey } from '#lib/access/principal.ts';
 	import DeclaredInGit, { declaredInGit } from '#lib/data/DeclaredInGit.svelte';
-	import ProjectLabels from '#lib/data/ProjectLabels.svelte';
-	import { fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
-	import { ProjectHierarchy, type HierarchyHref } from '#lib/flow/hierarchy/index.ts';
-	import ProjectGate from '#lib/pages/ProjectGate.svelte';
-	import { fetchProjectPolicies } from '#lib/remote/policies.api.ts';
-	import { namespaceTables } from '#lib/remote/warehouses.api.ts';
-	import { objectHref, projectHref } from '#lib/scope.ts';
-	import NothingHere from '#lib/NothingHere.svelte';
-	import PageHead from '#lib/PageHead.svelte';
+	import { fetchTablePlaces } from '#lib/data/remote/warehouses.api.ts';
 	import { KIND_ICONS } from '#lib/kind-icons.ts';
+	import Link, { TEXT_LINK } from '#lib/Link.svelte';
+	import PageHead from '#lib/PageHead.svelte';
+	import ProjectGate from '#lib/pages/ProjectGate.svelte';
+	import ProjectFacts from '#lib/ProjectFacts.svelte';
+	import ProjectSettings from '#lib/ProjectSettings.svelte';
+	import ProjectSummaryLine from '#lib/ProjectSummaryLine.svelte';
+	import { projectHref } from '#lib/scope.ts';
+	import TablePlaces from '#lib/TablePlaces.svelte';
 
 	const project = $derived(page.params.project ?? '');
-
-	// The project itself gets no link, because it is this page.
-	const levelHref: HierarchyHref = (level) =>
-		level.level === 'project' ? null : objectHref(project, level.level, level.id);
 </script>
 
 <svelte:head><title>{project} · rask</title></svelte:head>
@@ -32,59 +22,42 @@
 <div class="min-w-0 px-6 py-6">
 	<ProjectGate {project}>
 		{#snippet header(detail)}
-			<PageHead class="mb-4" icon={KIND_ICONS.project} name={project}>
-				{#snippet beside()}{#if declaredInGit(detail)}<DeclaredInGit />{/if}{/snippet}
-			</PageHead>
+			{#if detail === null}
+				<PageHead class="mb-4" icon={KIND_ICONS.project} name={project} />
+			{/if}
 		{/snippet}
 		{#snippet children(detail)}
-			{@const warehouseIds = detail.warehouses.map((w) => w.id)}
-			<section class="mb-7"><ProjectSearch {project} warehouses={warehouseIds} /></section>
+			{@const ids = detail.warehouses.map((w) => w.id)}
+			{@const places = fetchTablePlaces(ids)}
+			<PageHead icon={KIND_ICONS.project} name={project}>
+				{#snippet beside()}{#if declaredInGit(detail)}<DeclaredInGit />{/if}{/snippet}
+				{#snippet actions()}<ProjectSettings {detail} />{/snippet}
+				<ProjectSummaryLine {detail} places={places.current} />
+			</PageHead>
 
-			<section class="mb-7">
-				<h2 class="mb-2 text-base">Admins</h2>
-				{#if detail.admins.length === 0}
-					<NothingHere>No admins listed: access control is off or could not be read.</NothingHere>
-				{:else}
-					<div class="flex flex-wrap gap-x-5 gap-y-1 text-sm">
-						{#each detail.admins as a (a)}<Subject value={principalKey(a)} />{/each}
+			<div class="mt-8 grid grid-cols-2 gap-x-12">
+				<section class="min-w-0">
+					<h2 class="mb-3 text-base">Where the tables are</h2>
+					<TablePlaces
+						{project}
+						warehouses={ids}
+						answer={places.current}
+						onretry={() => void places.refresh()}
+					/>
+				</section>
+				<section class="min-w-0">
+					<div class="mb-3 flex items-baseline justify-between gap-4">
+						<h2 class="text-base">Latest changes</h2>
+						<Link
+							class={['text-muted-foreground text-sm', TEXT_LINK]}
+							href={projectHref(project, 'activity')}>All activity</Link
+						>
 					</div>
-				{/if}
-			</section>
+					<LatestChanges {project} warehouses={ids} />
+				</section>
+			</div>
 
-			<section class="mb-7">
-				<h2 class="mb-2 text-base">Hierarchy</h2>
-				<ProjectHierarchy
-					{project}
-					warehouses={detail.warehouses}
-					fetchNamespaces={fetchWarehouseNamespaces}
-					fetchTables={namespaceTables}
-					hrefFor={levelHref}
-				/>
-			</section>
-
-			<ProjectLabels {project} />
-
-			<section class="mb-7">
-				<h2 class="mb-2 text-base">Latest</h2>
-				<LatestChanges {project} warehouses={warehouseIds} />
-				<p class="text-muted-foreground mt-2 text-sm">
-					<Link class={TEXT_LINK} href={projectHref(project, 'activity')}
-						>All of this project’s activity</Link
-					>
-				</p>
-			</section>
-
-			<ProjectMaintenance
-				{project}
-				read={fetchProjectPolicies(project)}
-				declared={declaredInGit(detail)}
-			/>
-
-			<ProjectDangerZone
-				{project}
-				warehouses={detail.warehouses.length}
-				declared={declaredInGit(detail)}
-			/>
+			<div class="mt-10 border-t pt-4"><ProjectFacts {project} /></div>
 		{/snippet}
 	</ProjectGate>
 </div>

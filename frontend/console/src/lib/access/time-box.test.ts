@@ -1,4 +1,4 @@
-import { formatZoned } from '@ui-kit/core/utils';
+import { shortMoment } from '#lib/moment.ts';
 import { describe, expect, it } from 'vitest';
 import { durationMs, timeBoxLabel } from './time-box.ts';
 
@@ -33,7 +33,7 @@ describe('timeBoxLabel', () => {
 				{ name: 'non_expired_grant', context: { grant_time: start, grant_duration: '1h' } },
 				MODEL,
 			),
-		).toBe(`for 1h, until ${formatZoned(Date.parse(start) + 3_600_000)}`);
+		).toBe(`for 1h, until ${shortMoment(Date.parse(start) + 3_600_000)}`);
 	});
 
 	it('is null for a permanent grant and for a condition the model gives no duration', () => {

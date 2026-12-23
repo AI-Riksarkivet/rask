@@ -14,26 +14,21 @@
 	import { createWarehouse } from '#lib/data/remote/warehouses.api.ts';
 	import { createProject } from '#lib/remote/warehouses.api.ts';
 	import { writeTuple } from '#lib/remote/access.api.ts';
+	import PrincipalField from '#lib/people/PrincipalField.svelte';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
 
 	let {
 		open = $bindable(false),
-		defaultAdmin = '',
 		oncreated,
 	}: {
 		open?: boolean;
-		/** Prefills the initial admin: the caller's principal key. */
-		defaultAdmin?: string;
 		oncreated?: () => void;
 	} = $props();
 
 	let name = $state('');
 	let whId = $state('');
 	let whBucket = $state('');
-	// `null` is the default, and an empty string is an edit: no initial grant. The gallery opens the dialog by
-	// assignment, for which Bits UI calls no `onOpenChange`, so the edit is dropped when it closes.
-	let adminEdit = $state<string | null>(null);
-	const admin = $derived(adminEdit ?? defaultAdmin);
+	let admin = $state('');
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	/** The project this dialog has made while its warehouse is still missing. */
@@ -49,19 +44,17 @@
 		name = '';
 		whId = '';
 		whBucket = '';
-		adminEdit = null;
+		admin = '';
 		error = null;
 		made = null;
 	}
 
 	function close(): void {
 		open = false;
-		if (made === null) adminEdit = null;
-		else {
-			// The project stands: the page behind lists it, and its first warehouse is made on its own page.
-			reset();
-			oncreated?.();
-		}
+		const stands = made !== null;
+		reset();
+		// The page behind lists the project, and its first warehouse is made on its own page.
+		if (stands) oncreated?.();
 	}
 
 	async function create(): Promise<void> {
@@ -169,14 +162,10 @@
 			</Field.Group>
 			<Field.Root
 				label="Its admin"
-				description="A person’s key. Leave it empty to be the only admin."
+				description="You are its admin in any case. Name somebody here to have another."
 			>
-				{#snippet children(control)}
-					<Input
-						{...control}
-						bind:value={() => admin, (next) => (adminEdit = next ?? '')}
-						placeholder="user:alice"
-					/>
+				{#snippet children({ id })}
+					<PrincipalField {id} bind:value={admin} label="Its admin" searchable />
 				{/snippet}
 			</Field.Root>
 			{#if error}

@@ -252,6 +252,16 @@ Bun.serve({
 				404,
 			);
 		}
+		if (
+			/^\/management\/v1\/warehouses\/[^/]+\/statistics$/.test(url.pathname) &&
+			req.method === 'GET'
+		) {
+			return json({ tables: 0, namespaces: 0 });
+		}
+		const guarded = /^\/management\/v1\/namespace\/([^/]+)\/protection$/.exec(url.pathname);
+		if (guarded && req.method === 'GET') {
+			return json({ id: decodeURIComponent(guarded[1] ?? ''), protected: false, set_by: null });
+		}
 		if (/^\/management\/v1\/warehouses\/[^/]+\/trash$/.test(url.pathname) && req.method === 'GET') {
 			return json({ objects: [] });
 		}

@@ -19,7 +19,7 @@
 	import PageHead from '#lib/PageHead.svelte';
 	import { page } from '$app/state';
 	import { galleryOf } from '#lib/gallery.ts';
-	import { readReachable } from '#lib/projects.ts';
+	import { readReachable, warehousesInWords } from '#lib/projects.ts';
 
 	const me = $derived(page.data.me ?? null);
 	const reach = $derived(me === null ? null : readReachable(me));
@@ -31,7 +31,6 @@
 	const identityUnavailable = $derived(gallery.identityUnavailable);
 	const estateAdmin = $derived(gallery.estateAdmin);
 	const canCreateProject = $derived(gallery.canCreateProject);
-	const meSubject = $derived(gallery.meSubject);
 	const projects = $derived(gallery.projects);
 
 	let creating = $state(false);
@@ -161,14 +160,9 @@
 								>
 							{/if}
 						</div>
-						<div class="text-muted-foreground text-sm">
-							{#if p.warehouses !== null}
-								{p.warehouses}
-								{p.warehouses === 1 ? 'warehouse' : 'warehouses'}
-							{:else}
-								project
-							{/if}
-						</div>
+						{#if p.warehouses !== null}
+							<div class="text-muted-foreground text-sm">{warehousesInWords(p.warehouses)}</div>
+						{/if}
 					</a>
 				{/each}
 			</div>
@@ -202,8 +196,4 @@
 </div>
 
 <!-- The reader's memberships name the new project once their identity is read again. -->
-<ProjectCreateDialog
-	bind:open={creating}
-	defaultAdmin={meSubject}
-	oncreated={() => void refreshAll()}
-/>
+<ProjectCreateDialog bind:open={creating} oncreated={() => void refreshAll()} />

@@ -44,7 +44,7 @@ export const TUPLES: FixtureTuple[] = [
 		object: TABLE,
 		condition: {
 			name: 'non_expired_grant',
-			context: { grant_time: '2026-07-29T09:00:00Z', grant_duration: '4h' },
+			context: { grant_time: '2023-07-29T09:00:00Z', grant_duration: '4h' },
 		},
 	},
 ];

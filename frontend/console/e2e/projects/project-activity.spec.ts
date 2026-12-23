@@ -5,7 +5,7 @@ import { MOCK_CATALOG } from '../ports';
 
 test.use({ timezoneId: 'UTC' });
 
-test('a project’s Activity is one list of its writes and its governance changes, whose newest eight lines the Overview shows, and a reader who is no estate admin gets the writes', async ({
+test('a project’s Activity is one list of its writes and its governance changes, whose newest five lines the Overview shows, and a reader who is no estate admin gets the writes', async ({
 	context,
 	page,
 }, testInfo) => {
@@ -105,7 +105,7 @@ test('a project’s Activity is one list of its writes and its governance change
 	});
 	await page.goto('/projects/acme');
 	const latest = main.getByRole('list', { name: 'Latest changes' });
-	await expect(latest.locator('[data-slot="change-line"]')).toHaveCount(8);
+	await expect(latest.locator('[data-slot="change-line"]')).toHaveCount(5);
 	await expect(latest).toContainText('10 May, 14:09');
 
 	await seed(page, token, { 'GET /management/v1/me': ME_MEMBER });

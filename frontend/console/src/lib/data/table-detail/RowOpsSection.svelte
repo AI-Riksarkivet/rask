@@ -10,6 +10,7 @@
 	import { leafSegment } from '#lib/api/identifiers.ts';
 	import ConfirmByName from '#lib/ConfirmByName.svelte';
 	import { plural } from '#lib/plural.ts';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
 	import { deleteRows, updateRows } from '../remote/catalog.api';
 
@@ -19,6 +20,10 @@
 	let rowSets = $state<{ column: string; expression: string }[]>([{ column: '', expression: '' }]);
 	let rowBusy = $state(false);
 	let rowMsg = $state<{ ok: boolean; text: string } | null>(null);
+	const asked = (): string => JSON.stringify([rowPredicate, rowSets]);
+	/** What the form held when a write of it was last made, or nothing. */
+	let written = $state(asked());
+	formInPanel({ typed: () => asked() !== written, busy: () => rowBusy });
 	/** The write being confirmed. */
 	let confirming = $state<'delete' | 'update-all' | null>(null);
 	let confirmOpen = $state(false);
@@ -65,6 +70,7 @@
 	async function runUpdateRows(): Promise<void> {
 		const sets = rowSetPairs;
 		if (rowBusy || sets.length === 0 || rowSetPartial) return;
+		const sent = asked();
 		rowBusy = true;
 		rowMsg = null;
 		try {
@@ -79,6 +85,7 @@
 					text: `Updated ${plural(res.data.updated_rows, 'row')}. ${wrote(res.data.version)}`,
 				};
 				confirmOpen = false;
+				written = sent;
 				await onchanged();
 			} else rowFail(res, 'changed');
 		} finally {
@@ -89,6 +96,7 @@
 	async function runDeleteRows(): Promise<void> {
 		const predicate = rowPredicate.trim();
 		if (rowBusy || !predicate) return;
+		const sent = asked();
 		rowBusy = true;
 		rowMsg = null;
 		try {
@@ -101,6 +109,7 @@
 				};
 				// Closed only here: a refusal is shown in the dialog.
 				confirmOpen = false;
+				written = sent;
 				await onchanged();
 			} else rowFail(res, 'been deleted');
 		} finally {

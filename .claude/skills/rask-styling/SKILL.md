@@ -103,7 +103,7 @@ Two behaviours the console relies on:
 are the console's, and every page keeps them:
 
 - **Headings.** The page's name is an `h1` at `text-xl` (`#lib/PageHead.svelte`; the path of a table or a namespace at `text-lg`,
-  `#lib/data/CatalogName.svelte`), a section an `h2` at `text-base`, a part of one an `h3` at `text-sm`.
+  `#lib/data/ObjectHead.svelte`), a section an `h2` at `text-base`, a part of one an `h3` at `text-sm`.
 - **Buttons.** One filled button a page, and every other action `secondary`. On a heading's line a button is `size="sm"`; beside
   a field it takes the field's height.
 - **Typewriter face** (`font-mono`) marks what a person copies or types into code: an id with `$`, a URI, a key, SQL, JSON, a

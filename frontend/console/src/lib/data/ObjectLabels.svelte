@@ -11,9 +11,9 @@
 	import { Select } from '@ui-kit/core/select';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import type { ApiFailure } from '#lib/api/client.ts';
-	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
 	import { definitionsFor, type LabelDefinition, type LabelScope } from './labels.ts';
 	import LabelChip from './LabelChip.svelte';
@@ -21,7 +21,17 @@
 	import { fetchWarehouses } from './remote/warehouses.api.ts';
 	import NothingHere from '#lib/NothingHere.svelte';
 
-	let { kind, id }: { kind: LabelScope; id: string } = $props();
+	let {
+		kind,
+		id,
+		changeable = true,
+	}: {
+		kind: LabelScope;
+		id: string;
+		/** False where the labels are only shown. */
+		changeable?: boolean;
+	} = $props();
+	const heading = $props.id();
 
 	/** The object's project, whose lists a write reads again; undefined where the caller cannot see the warehouse. */
 	const warehousesRead = fetchWarehouses();
@@ -36,7 +46,7 @@
 	/** The catalog answers 400 for an object in no project, which can carry no label. */
 	const shown = $derived(carried !== undefined && (carried.ok || carried.status !== 400));
 
-	const gates = gatesFor(() => (shown ? { kind, id } : null), ['can_label']);
+	const gates = gatesFor(() => (shown && changeable ? { kind, id } : null), ['can_label']);
 	const mayLabel = $derived(gates.may('can_label'));
 
 	const offered = $derived<LabelDefinition[]>(
@@ -47,6 +57,8 @@
 	let value = $state('');
 	let busy = $state(false);
 	let message = $state<{ ok: boolean; text: string } | null>(null);
+
+	formInPanel({ typed: () => chosen !== '', busy: () => busy });
 
 	const definition = $derived(offered.find((d) => d.name === chosen) ?? null);
 	const valueMissing = $derived(
@@ -109,8 +121,8 @@
 </script>
 
 {#if shown}
-	<section aria-labelledby="labels-heading" data-testid="object-labels">
-		<h2 id="labels-heading" class="mb-2 text-base">Labels</h2>
+	<section aria-labelledby={heading} data-testid="object-labels">
+		<h2 id={heading} class="mb-2 text-base">Labels</h2>
 		{#if carried && !carried.ok}
 			<ReadFailed what="The labels" failure={carried} onretry={() => void labelsRead.refresh()} />
 		{:else if carried?.ok}
@@ -144,7 +156,6 @@
 			{/if}
 		{/if}
 
-		<WriteGateNote gates={gates.all} />
 		{#if !mayLabel || !carried?.ok}
 			<!-- No control: the reader may not label it, or its labels are not known. -->
 		{:else if offered.length === 0}

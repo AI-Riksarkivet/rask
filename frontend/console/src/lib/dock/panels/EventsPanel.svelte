@@ -1,11 +1,11 @@
 <script lang="ts">
 	// The newest commits the reader may see.
-	import { formatZoned } from '@ui-kit/core/utils';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Chip } from '@ui-kit/core/chip';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';
 	import { eventFeed as store } from '#lib/dock/bench.svelte.ts';
+	import Moment from '#lib/Moment.svelte';
 	import NothingHere from '#lib/NothingHere.svelte';
 </script>
 
@@ -28,9 +28,9 @@
 					<span class="min-w-0 flex-1 truncate font-mono" title={commit.job ?? ''}
 						>{commit.job ?? commit.tables.join(', ')}</span
 					>
-					<span class="text-muted-foreground text-xs tabular-nums"
-						>{commit.at ? formatZoned(commit.at) : ''}</span
-					>
+					{#if commit.at}
+						<span class="text-muted-foreground text-xs"><Moment at={commit.at} /></span>
+					{/if}
 				</li>
 			{/each}
 		</ul>
