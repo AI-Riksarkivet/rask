@@ -4,6 +4,7 @@ import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
 import type { ApiResult } from '#lib/api/client.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
+import { catalogPath } from '#lib/catalog-trail.ts';
 import { catalogJSON, parsed } from '#lib/doors.ts';
 import { command, query } from '#lib/reads.svelte.ts';
 import { TableDescribeSchema } from '../catalog';
@@ -25,6 +26,10 @@ export const LastPassSchema = mirrors<components['schemas']['LastMaintenancePass
 			v.nullable(
 				v.picklist(['open', 'refs', 'maintain', 'auto_cleanup', 'committed files', 'pass']),
 			),
+		),
+		/** The last pass that removed anything, which may be an earlier one. */
+		last_removal: v.optional(
+			v.nullable(v.object({ at: v.string(), versions: v.number(), bytes: v.number() })),
 		),
 	}),
 );
@@ -105,7 +110,7 @@ export const fetchTableDue = query(v.string(), async (table): Promise<ApiResult<
 	return { ok: true, data: { record: null, complete: false } };
 });
 
-/** The deletion protection; only the table's owner may read or set it. */
+/** The deletion protection. Reading it needs `can_get_metadata`, and setting it `can_set_protection`. */
 export const ProtectionSchema = mirrors<components['schemas']['ProtectionResponse']>()(
 	v.object({
 		id: v.string(),
@@ -124,7 +129,7 @@ export const fetchTableProtection = query(
 /** A protected table cannot be dropped until the protection is cleared. */
 export const setTableProtection = command(
 	({ table, protect }) =>
-		protect ? `Protect table ${table} from a drop` : `Clear the drop protection of table ${table}`,
+		`${protect ? 'Protect' : 'Clear the protection of'} table ${catalogPath(table)}`,
 	v.object({ table: v.string(), protect: v.boolean() }),
 	async ({ table, protect }): Promise<ApiResult<Protection>> => {
 		const result = parsed(
@@ -134,7 +139,7 @@ export const setTableProtection = command(
 			}),
 			ProtectionSchema,
 		);
-		if (result.ok) tableListsChanged(table);
+		tableListsChanged(table);
 		return result;
 	},
 );

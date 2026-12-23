@@ -2,7 +2,8 @@
 	// Why the explorer has no answer.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
-	import { asSentence, refusalReason } from './levels.ts';
+	import { asSentence } from '#lib/sentence.ts';
+	import { refusalReason } from './levels.ts';
 
 	let { failure, onretry }: { failure: { status: number; detail: string }; onretry: () => void } =
 		$props();

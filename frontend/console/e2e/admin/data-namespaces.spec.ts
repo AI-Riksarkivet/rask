@@ -1,7 +1,8 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { cellUnder } from '../table-cell';
+import { warehouse } from '../warehouse';
 
 // A project's Namespaces page. The namespaces come from each warehouse's own listing, the table counts from the list of
 // tables. Every id starts with its warehouse: `acme-wh$bronze$events`.
@@ -16,6 +17,15 @@ const AFTER_DROP = { tables: ['acme-wh$gold$catalog', 'acme-wh$gold$metrics'] };
 /** `silver` has no tables. */
 const LISTED = { namespaces: ['bronze', 'gold', 'silver'] };
 const AFTER_DROP_LISTED = { namespaces: ['gold', 'silver'] };
+const WAREHOUSE = warehouse('acme-wh', { bucket: 'acme-wh-bucket' });
+const PROJECT = {
+	project: 'acme',
+	warehouses: [{ id: 'acme-wh', bucket: 'acme-wh-bucket', status: 'active' }],
+	admins: [],
+};
+
+// The page shows times in the browser's zone.
+test.use({ timezoneId: 'UTC' });
 
 let token: string;
 
@@ -43,29 +53,20 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 		'GET /v1/namespace/acme-wh/list': LISTED,
 		'POST /v1/namespace/acme-wh%24bronze/drop': {},
 		'POST /v1/namespace/acme-wh%24gold/drop': {},
-		'GET /management/v1/projects': {
-			projects: [
-				{
-					project: 'acme',
-					warehouses: [{ id: 'acme-wh', bucket: 'acme-wh-bucket', status: 'active' }],
-					admins: [],
-				},
-			],
-		},
+		'GET /management/v1/projects': { projects: [PROJECT] },
 		'GET /management/v1/warehouses': {
-			warehouses: [
-				{
-					id: 'acme-wh',
-					project: 'acme',
-					bucket: 'acme-wh-bucket',
-					root_uri: 's3://acme-wh-bucket',
-					created_at: '2026-07-01T00:00:00Z',
-					status: 'active',
-				},
-			],
+			warehouses: [WAREHOUSE],
 		},
+		'GET /management/v1/warehouses/acme-wh': WAREHOUSE,
 	});
-	await page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
+	await seedLabels(page, [RAW_BRONZE, OWNED_GOLD]);
+});
+
+const RAW_BRONZE = { id: 'acme-wh$bronze', labels: { raw: null } };
+const OWNED_GOLD = { id: 'acme-wh$gold', labels: { owner: 'research' } };
+
+const seedLabels = (page: Page, labelled: readonly { id: string; labels: object }[]) =>
+	page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
 		data: {
 			bearer: token,
 			definitions: [
@@ -78,13 +79,9 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 					allowed_values: ['data-eng', 'research'],
 				},
 			],
-			objects: [
-				{ kind: 'namespace', id: 'acme-wh$bronze', project: 'acme', labels: { raw: null } },
-				{ kind: 'namespace', id: 'acme-wh$gold', project: 'acme', labels: { owner: 'research' } },
-			],
+			objects: labelled.map((object) => ({ kind: 'namespace', project: 'acme', ...object })),
 		},
 	});
-});
 
 /** The link of a namespace's row, by the namespace's full id. */
 const nsLink = (page: Page, id: string) =>
@@ -140,11 +137,45 @@ test('the label filter narrows the namespaces to those carrying it, in the URL',
 	await expect(nsLink(page, 'acme-wh$silver')).toHaveCount(0);
 });
 
+test('a label finds nothing until the projects are read, and keeps what it found where a later read fails', async ({
+	page,
+}) => {
+	const unread = {
+		'GET /management/v1/projects': { status: 503, body: { detail: 'Service Unavailable' } },
+		// The mock answers it from the listing.
+		'GET /management/v1/projects/acme': PROJECT,
+	};
+	await page.clock.install();
+	await seed(page, unread);
+	await page.goto('/projects/acme/namespaces?label=owner');
+	await expect(page.getByTestId('label-read-notice')).toContainText('No labels could be read');
+	await seed(page, { 'GET /management/v1/projects': { projects: [PROJECT] } });
+	await page.getByTestId('project-switcher').click();
+	await page.getByRole('menuitem', { name: 'Try again' }).click();
+	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
+
+	await seed(page, unread);
+	await page.clock.fastForward('00:10');
+	await page.getByRole('link', { name: 'Overview', exact: true }).click();
+	await expect(page).toHaveURL(/\/projects\/acme$/);
+	await page.goBack();
+	await expect(page.getByTestId('out-of-date')).toBeVisible();
+	await expect(await cellUnder(page, nsLink(page, 'acme-wh$gold'), 'Labels')).toHaveText(
+		'owner=research',
+	);
+});
+
 test('New namespace creates one in the chosen warehouse through the spec door, and lists it', async ({
 	page,
 }) => {
 	// With the mode `Create` the catalog refuses a name that is already in use.
-	await seed(page, { 'POST /v1/namespace/acme-wh%24raw/create': { properties: {} } });
+	await seed(page, {
+		'POST /v1/namespace/acme-wh%24raw/create': { properties: {} },
+		'POST /v1/namespace/acme-wh%24gold/create': {
+			status: 409,
+			body: { code: 2, detail: 'namespace already exists: acme-wh$gold' },
+		},
+	});
 	await page.goto('/projects/acme/namespaces');
 	await page.getByRole('button', { name: 'New namespace' }).click();
 	const form = page.getByRole('form', { name: 'Create namespace' });
@@ -154,6 +185,9 @@ test('New namespace creates one in the chosen warehouse through the spec door, a
 	await form.getByRole('textbox', { name: 'Name' }).fill('a$b');
 	await expect(form.getByRole('textbox', { name: 'Name' })).toHaveAttribute('aria-invalid', 'true');
 	await expect(form.getByRole('alert')).toContainText('A name holds no $');
+	await form.getByRole('textbox', { name: 'Name' }).fill('gold');
+	await form.getByRole('button', { name: 'Create' }).click();
+	await expect(form.getByRole('alert')).toHaveText('acme-wh already has a namespace of that name.');
 	await form.getByRole('textbox', { name: 'Name' }).fill('raw');
 	await seed(page, {
 		'GET /v1/namespace/acme-wh/list': { namespaces: ['bronze', 'gold', 'raw', 'silver'] },
@@ -164,109 +198,168 @@ test('New namespace creates one in the chosen warehouse through the spec door, a
 		.poll(async () => await callTo(page, '/v1/namespace/acme-wh%24raw/create'))
 		.toMatchObject({ method: 'POST', body: { mode: 'Create' } });
 	await expect(page.getByRole('dialog')).toHaveCount(0);
-	await expect(page.getByRole('status').filter({ hasText: 'created' })).toContainText(
-		'namespace acme-wh$raw created',
+	await expect(page.getByRole('status').filter({ hasText: 'Created' })).toHaveText(
+		'Created acme-wh › raw.',
 	);
 	await expect(nsLink(page, 'acme-wh$raw')).toBeVisible();
 });
 
-test('a person drops a namespace with everything in it, and it leaves the list', async ({
+/** Opens the question about dropping a namespace of the warehouse. */
+async function openDrop(page: Page, name: string): Promise<Locator> {
+	await page.goto('/projects/acme/namespaces');
+	await page.getByRole('button', { name: `Drop namespace ${name}`, exact: true }).click();
+	const dialog = page.getByRole('alertdialog', { name: `Drop the namespace ${name}` });
+	await expect(dialog).toBeVisible();
+	return dialog;
+}
+
+const drop = (dialog: Locator) => dialog.getByRole('button', { name: 'Drop namespace' });
+
+test('a dropped namespace leaves the list and the tree, and Undo brings it back to both', async ({
 	page,
 }) => {
-	await page.goto('/projects/acme/namespaces');
-	await expect(nsLink(page, 'acme-wh$bronze')).toBeVisible();
-	// Set before the click, because the page reads the list again as part of the drop.
+	const uuid = '5e883388-5ab8-46ff-b835-7d29bf4a72f6';
+	const undrop = `/management/v1/namespace/acme-wh%24bronze/undrop?uuid=${uuid}`;
 	await seed(page, {
-		'GET /management/v1/tables': AFTER_DROP,
-		'GET /v1/namespace/acme-wh/list': AFTER_DROP_LISTED,
 		'GET /management/v1/warehouses/acme-wh/statistics?namespace=acme-wh%24bronze': {
 			tables: 13,
 			namespaces: 4,
 		},
+		'GET /management/v1/namespace/acme-wh%24bronze/tasks': [
+			{
+				kind: 'namespace',
+				id: 'acme-wh$bronze',
+				uuid,
+				location: 's3://acme-wh-bucket/bronze',
+				dropped_by: 'user:alice',
+				dropped_at: '2025-12-23T14:12:00Z',
+				expires_at: '2035-12-30T14:12:00Z',
+			},
+		],
+		[`POST ${undrop}`]: { properties: {} },
+		// The question reads which namespace it is about, because an older one of the name can be in the trash.
+		'POST /v1/namespace/acme-wh%24bronze/describe': { properties: { 'rask.uuid': uuid } },
 	});
-	await page.getByRole('button', { name: 'Drop namespace acme-wh$bronze', exact: true }).click();
-	const dialog = page.getByRole('alertdialog');
-	await expect(dialog).toContainText('Drop namespace acme-wh$bronze');
-	await expect(dialog).toContainText('also drop the 13 tables and 4 namespaces inside');
-	await dialog.getByRole('checkbox').check(); // Cascade, because `bronze` has a table.
-	await dialog.getByRole('button', { name: 'Drop', exact: true }).click();
-	await expect
-		.poll(async () => await callTo(page, '/v1/namespace/acme-wh%24bronze/drop'))
-		.toMatchObject({ method: 'POST', body: { behavior: 'Cascade' } });
-	// A dialog that stayed open could send the drop again.
+	await page.clock.install();
+	const dialog = await openDrop(page, 'bronze');
+	const inTree = page.getByRole('treeitem', { name: 'bronze', exact: true, includeHidden: true });
+	await expect(inTree).toHaveCount(1);
+	await expect(dialog).toContainText(
+		'It holds 13 tables and 4 namespaces, dropped with it, every version, tag and branch included.',
+	);
+	await expect(dialog).toContainText('It can be restored for 7 days, until');
+	// Set before the click, because the page reads the lists again as part of the drop.
+	await seed(page, {
+		'GET /management/v1/tables': AFTER_DROP,
+		'GET /v1/namespace/acme-wh/list': AFTER_DROP_LISTED,
+	});
+	await seedLabels(page, [{ ...RAW_BRONZE, labels: {} }]);
+	// What was read within the last second is not read again after the drop, and would still have the label.
+	await page.clock.fastForward('00:10');
+	await dialog.getByLabel('Type bronze to confirm').fill('bronze');
+	await drop(dialog).click();
+
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 	await expect(nsLink(page, 'acme-wh$bronze')).toHaveCount(0);
+	await expect(inTree).toHaveCount(0);
 	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
-	await expect(page.getByRole('status').filter({ hasText: 'dropped' })).toContainText(
-		'namespace acme-wh$bronze dropped (cascade)',
-	);
-});
-
-test('a drop takes nothing along unless the person asked for it', async ({ page }) => {
-	await page.goto('/projects/acme/namespaces');
-	await page.getByRole('button', { name: 'Drop namespace acme-wh$gold', exact: true }).click();
-	const dialog = page.getByRole('alertdialog');
-	await expect(dialog).toContainText('Drop namespace acme-wh$gold');
-	// The cascade box stays empty, so the drop must be sent as `Restrict`, which refuses a namespace that is not empty.
-	await dialog.getByRole('button', { name: 'Drop', exact: true }).click();
-	await expect
-		.poll(async () => await callTo(page, '/v1/namespace/acme-wh%24gold/drop'))
-		.toMatchObject({ method: 'POST', body: { behavior: 'Restrict' } });
-	await expect(page.getByRole('alertdialog')).toHaveCount(0);
-});
-
-test('a drop that would end the recovery of dropped tables is refused in its dialog, which names them', async ({
-	page,
-}) => {
-	const detail =
-		"namespace 'acme-wh$silver' is where 2 dropped object(s) in the trash would be restored: undrop them first, " +
-		'or drop the namespace with behavior=Cascade under a grace period, which keeps it restorable too';
-	await seed(page, {
-		'POST /v1/namespace/acme-wh%24silver/drop': {
-			status: 409,
-			body: {
-				type: 'https://lance.org/problems/heldintrasherror',
-				title: 'HeldInTrashError',
-				status: 409,
-				code: 3,
-				holds: ['acme-wh$silver$features', 'acme-wh$silver$features'],
-				detail,
-				error: detail,
-			},
-		},
+	expect(await callTo(page, '/v1/namespace/acme-wh%24bronze/drop')).toMatchObject({
+		method: 'POST',
+		body: { behavior: 'Cascade' },
 	});
-	await page.goto('/projects/acme/namespaces');
-	await page.getByRole('button', { name: 'Drop namespace acme-wh$silver', exact: true }).click();
-	const dialog = page.getByRole('alertdialog');
-	// Someone who may skip the recovery window gets no refusal, so the loss is said before the drop.
-	await expect(dialog).toContainText(
-		'Whatever was dropped from it earlier can then no longer be restored.',
-	);
-	await dialog.getByRole('button', { name: 'Drop', exact: true }).click();
+	await expect(page.getByText('Dropped acme-wh › bronze', { exact: true })).toBeVisible();
+	await expect(
+		page.getByText('It can be restored until 30 Dec 2035, 14:12.', { exact: true }),
+	).toBeVisible();
 
-	const held = dialog.getByTestId('drop-hold');
-	await expect(held).toContainText(
-		'Not dropped: 2 dropped objects can still be restored into this namespace.',
-	);
-	// Two tables of one name were dropped, and both would be lost.
-	await expect(held.getByRole('listitem')).toHaveText([
-		'acme-wh › silver › features',
-		'acme-wh › silver › features',
-	]);
-	await expect(held.getByRole('link', { name: 'the warehouse’s page' })).toHaveAttribute(
-		'href',
-		'/projects/acme/warehouses/acme-wh',
-	);
-	await expect(nsLink(page, 'acme-wh$silver')).toBeVisible();
+	await seed(page, {
+		'GET /management/v1/tables': ALL_TABLES,
+		'GET /v1/namespace/acme-wh/list': LISTED,
+	});
+	await seedLabels(page, [RAW_BRONZE]);
+	await page.getByRole('button', { name: 'Undo', exact: true }).click();
+	await expect(page.getByText('Restored acme-wh › bronze', { exact: true })).toBeVisible();
+	await expect(await cellUnder(page, nsLink(page, 'acme-wh$bronze'), 'Labels')).toHaveText('raw');
+	await expect(inTree).toHaveCount(1);
+	expect(await callTo(page, undrop)).toMatchObject({ method: 'POST' });
+	await page.getByRole('button', { name: 'Open', exact: true }).click();
+	await expect(page).toHaveURL(/\/projects\/acme\/namespaces\/acme-wh%24bronze$/);
 });
 
-test('cancelling a drop drops nothing', async ({ page }) => {
-	await page.goto('/projects/acme/namespaces');
-	await page.getByRole('button', { name: 'Drop namespace acme-wh$gold', exact: true }).click();
-	await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+test('a drop waits for the namespace’s name, and cancelling it drops nothing', async ({ page }) => {
+	const dialog = await openDrop(page, 'gold');
+	const name = dialog.getByLabel('Type gold to confirm');
+	await expect(drop(dialog)).toBeDisabled();
+	await name.fill('Gold');
+	await expect(drop(dialog)).toBeDisabled();
+	await name.fill('gold');
+	await expect(drop(dialog)).toBeEnabled();
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 	expect(await callTo(page, '/v1/namespace/acme-wh%24gold/drop')).toBeUndefined();
 	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
+});
+
+for (const { over, body, problem, hold, link } of [
+	{
+		over: 'dropped tables that can still be restored into it',
+		body: {
+			type: 'https://lance.org/problems/heldintrasherror',
+			title: 'HeldInTrashError',
+			status: 409,
+			code: 3,
+			holds: ['acme-wh$silver$features', 'acme-wh$silver$scans'],
+			detail: "namespace 'acme-wh$silver' is where 2 dropped object(s) would be restored",
+		},
+		problem: 'Not dropped: what was dropped from it before can still be restored into it.',
+		hold: 'Restore these first, from the trash on the warehouse’s page: acme-wh › silver › features, acme-wh › silver › scans.',
+		link: '/projects/acme/warehouses/acme-wh',
+	},
+	{
+		over: 'a protected table in it',
+		body: {
+			type: 'https://lance.org/problems/protectedtableerror',
+			title: 'ProtectedTableError',
+			status: 409,
+			code: 3,
+			protected: 'acme-wh$silver$features',
+			detail: "table 'acme-wh$silver$features' is protected against deletion",
+		},
+		problem: 'Not dropped: a table in it is protected.',
+		hold: 'First clear the protection of acme-wh › silver › features, under Settings on its page.',
+		link: '/projects/acme/tables/acme-wh%24silver%24features',
+	},
+]) {
+	test(`a drop refused over ${over} says in its dialog what to do first, with the way there`, async ({
+		page,
+	}) => {
+		await seed(page, { 'POST /v1/namespace/acme-wh%24silver/drop': { status: 409, body } });
+		const dialog = await openDrop(page, 'silver');
+		await dialog.getByLabel('Type silver to confirm').fill('silver');
+		await drop(dialog).click();
+
+		await expect(dialog.getByRole('alert')).toHaveText(problem);
+		await expect(dialog.getByTestId('drop-hold')).toHaveText(hold);
+		await expect(dialog.getByTestId('drop-hold').getByRole('link')).toHaveAttribute('href', link);
+	});
+}
+
+test('a drop that may not be made, or that nothing confirms, says so in its dialog, which stays open', async ({
+	page,
+}) => {
+	const door = 'POST /v1/namespace/acme-wh%24gold/drop';
+	await seed(page, { [door]: { status: 403, body: { detail: 'forbidden' } } });
+	const dialog = await openDrop(page, 'gold');
+	await dialog.getByLabel('Type gold to confirm').fill('gold');
+	await drop(dialog).click();
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'You may not drop this namespace: only a modifier or an owner of it may.',
+	);
+	await seed(page, { [door]: { status: 500, body: { detail: 'Internal Server Error' } } });
+	await drop(dialog).click();
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Not confirmed: the catalog failed (HTTP 500), so it may have been dropped. Reload to see.',
+	);
 });
 
 test('a row offers its drop, and the header New namespace, only where the reader may, the page judged in one batch', async ({
@@ -281,7 +374,7 @@ test('a row offers its drop, and the header New namespace, only where the reader
 	await page.goto('/projects/acme/namespaces');
 	const bronze = page.locator('tr', { has: nsLink(page, 'acme-wh$bronze') });
 	const gold = page.locator('tr', { has: nsLink(page, 'acme-wh$gold') });
-	await expect(gold.getByRole('button', { name: 'Drop namespace acme-wh$gold' })).toBeVisible();
+	await expect(gold.getByRole('button', { name: 'Drop namespace gold' })).toBeVisible();
 	await expect(bronze).toBeVisible();
 	await expect(bronze.getByRole('button', { name: /^Drop namespace/ })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'New namespace' })).toHaveCount(0);
@@ -299,19 +392,6 @@ test('a row offers its drop, and the header New namespace, only where the reader
 			})),
 		],
 	});
-});
-
-test('a refused drop says so and keeps the namespace listed', async ({ page }) => {
-	await seed(page, {
-		'POST /v1/namespace/acme-wh%24gold/drop': { status: 403, body: { detail: 'forbidden' } },
-	});
-	await page.goto('/projects/acme/namespaces');
-	await page.getByRole('button', { name: 'Drop namespace acme-wh$gold', exact: true }).click();
-	await page.getByRole('alertdialog').getByRole('button', { name: 'Drop', exact: true }).click();
-	await expect(page.getByRole('alert').filter({ hasText: 'Denied' })).toContainText(
-		'Denied: dropping acme-wh$gold needs the modify access level (can_delete).',
-	);
-	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
 });
 
 test('a warehouse whose listing failed says so — it never reads as "no namespaces"', async ({

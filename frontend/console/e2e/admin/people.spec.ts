@@ -175,13 +175,13 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 		'can then manage its people, roles and warehouses, and read, change and drop every table in it.',
 	);
 	await question.getByRole('button', { name: 'Make admin' }).click();
-	await expect(page.getByTestId('members-message')).toHaveText('Changed to admin.');
+	await expect(page.getByTestId('members-message')).toHaveText('Gina Ek is admin now.');
 
 	await gina.getByRole('button', { name: `Remove ${GINA} as member` }).click();
 	await expect(question).toContainText('Remove the member access to project acme?');
 	await expect(question).toContainText('no longer sees the project and its roles as a member.');
 	await question.getByRole('button', { name: 'Remove' }).click();
-	await expect(page.getByTestId('members-message')).toHaveText('Removed the member access.');
+	await expect(page.getByTestId('members-message')).toHaveText('Removed Gina Ek as member.');
 
 	const puts = (await callsTo(page, '/management/v1/projects/acme/members')).filter(
 		(c) => c.method !== 'GET',
@@ -198,6 +198,36 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 		.locator('[data-slot="activity-entry"]')
 		.filter({ hasText: 'Make Gina Ek admin' });
 	await expect(entry.getByRole('button', { name: `Copy ${GINA}` })).toBeVisible();
+});
+
+test('a change of level is finished in the project it was asked for, though the page shows another by then', async ({
+	page,
+}) => {
+	const project = (name: string) => ({ project: name, warehouses: [], admins: [] });
+	await seed(page, {
+		'GET /management/v1/projects': { projects: [project('acme'), project('beta')] },
+	});
+	const members = '/api/catalog/management/v1/projects/acme/members';
+	let answer = (): void => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	await page.route(`**${members}`, async (route) => {
+		if (route.request().method() === 'PUT') await held;
+		await route.fallback();
+	});
+	await page.goto('/projects/beta/members');
+	await page.getByTestId('project-switcher').click();
+	await page.getByRole('menuitem', { name: 'acme' }).click();
+	await page.getByRole('link', { name: 'Members', exact: true }).click();
+	await page.getByRole('button', { name: `Make ${GINA} admin` }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Make admin' }).click();
+	// In one step, as from the browser's list of earlier pages, so that the page is kept and shows the other project.
+	await page.evaluate(() => history.go(-2));
+	// The address changes before the page does.
+	await expect(page.getByTestId('project-switcher')).toContainText('beta');
+
+	const revoke = page.waitForRequest((request) => request.method() === 'DELETE');
+	answer();
+	expect(new URL((await revoke).url()).pathname).toBe(members);
 });
 
 test('a member git declares is marked so and offers no write control', async ({ page }) => {
@@ -270,7 +300,19 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 	);
 
 	await stewards.getByRole('button', { name: 'Delete role stewards' }).click();
-	await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+	const ending = page.getByRole('alertdialog', { name: 'Delete role stewards' });
+	await expect(ending).toContainText('every grant made to it is revoked');
+	await expect(ending.getByRole('button', { name: 'Delete role' })).toBeDisabled();
+	await ending.getByLabel('Type stewards to confirm').fill('stewards');
+	const last = `DELETE /management/v1/projects/acme/roles/${ROLE}`;
+	await seed(page, { [last]: { status: 503, body: { detail: 'Service Unavailable' } } });
+	await ending.getByRole('button', { name: 'Delete role' }).click();
+	await expect(ending.getByRole('alert')).toHaveText(
+		'Not confirmed: the catalog failed (HTTP 503). Deleting role stewards may have happened.',
+	);
+	await seed(page, { [last]: { role: role(ROLE, 'stewards', 'self'), tuples_revoked: 3 } });
+	await ending.getByRole('button', { name: 'Delete role' }).click();
+	await expect(ending).toHaveCount(0);
 	await expect(page.getByTestId('roles-message')).toHaveText(
 		'Deleted role stewards (3 grants revoked).',
 	);
@@ -307,7 +349,7 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 		(await callsTo(page, `/management/v1/projects/acme/roles/${ROLE}`)).filter(
 			(c) => c.method === 'DELETE',
 		),
-	).toHaveLength(1);
+	).toHaveLength(2);
 });
 
 test('a reader the self-view refuses sees the people and no write control, and fills only a role they own', async ({

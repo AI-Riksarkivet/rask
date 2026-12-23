@@ -8,9 +8,10 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import type { ApiResult } from '#lib/api/client.ts';
 	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';
-	import { failedInWords } from '#lib/projects.ts';
+	import { failedInWords } from '#lib/failed-in-words.ts';
 	import { fetchRecentCommits } from '#lib/data/remote/commits.api.ts';
-	import { fetchWarehouses, fetchWarehouseTrash } from '#lib/data/remote/warehouses.api.ts';
+	import { fetchTrash } from '#lib/data/remote/catalog.api.ts';
+	import { fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
 	import { REFUSED_PAGE, fetchRefusedEvents } from '#lib/admin/refused-events.api.ts';
 	import Link from '#lib/Link.svelte';
 	import { DUE_PAGE, fetchMaintenanceDue } from './attention.api.ts';
@@ -99,7 +100,7 @@
 		return listing?.ok ? listing.data.map((w) => w.id) : [];
 	});
 	const trashReads = $derived(
-		warehouseIds.slice(0, TRASH_WAREHOUSES).map((id) => fetchWarehouseTrash(id)),
+		warehouseIds.slice(0, TRASH_WAREHOUSES).map((warehouse) => fetchTrash({ warehouse })),
 	);
 	const trash = $derived.by((): Answer => {
 		const listing = warehousesRead.current;

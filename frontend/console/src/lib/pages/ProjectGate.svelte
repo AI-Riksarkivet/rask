@@ -8,6 +8,7 @@
 	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import type { ProjectSummary } from '#lib/catalog.ts';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { fetchProject } from '#lib/remote/warehouses.api.ts';
 
 	let {
@@ -23,15 +24,7 @@
 
 	const read = $derived(fetchProject(project));
 	const answer = $derived(read.current);
-	const hidden = $derived(answer?.ok === false && [403, 404].includes(answer.status));
-
-	let last: { project: string; detail: ProjectSummary } | null = null;
-	/** The project as last read. A later read that gets no answer changes nothing, because the page may hold what the
-	 *  reader has typed. */
-	const detail = $derived.by(() => {
-		if (answer?.ok) last = { project, detail: answer.data };
-		return last?.project === project && !hidden ? last.detail : null;
-	});
+	const detail = $derived(answer?.ok ? answer.data : null);
 </script>
 
 {@render header?.(detail)}
@@ -50,7 +43,7 @@
 			> to see this project.
 		</Alert.Title>
 	</Alert.Root>
-{:else if hidden}
+{:else if answer.status === 403 || answer.status === 404}
 	<!-- The same words for both, so that they do not tell that the project exists. -->
 	<Empty.Root size="sm" align="start" data-testid="project-not-visible">
 		<Empty.Title>
@@ -59,12 +52,5 @@
 		</Empty.Title>
 	</Empty.Root>
 {:else}
-	<!-- Status 0 means that nothing answered, so there is no HTTP status to print. -->
-	<Alert.Root variant="destructive" size="sm" class="text-sm">
-		<Alert.Title
-			>The catalog could not be reached{answer.status === 0
-				? ''
-				: ` (HTTP ${answer.status})`}.</Alert.Title
-		>
-	</Alert.Root>
+	<ReadFailed what="The project" failure={answer} onretry={() => void read.refresh()} />
 {/if}

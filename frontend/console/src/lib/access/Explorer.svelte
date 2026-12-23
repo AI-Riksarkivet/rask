@@ -29,13 +29,13 @@
 	function readAgain(): void {
 		if (question?.ask === 'why') {
 			const { ask: _why, ...parts } = question;
-			void fetchWhy(parts).refresh();
+			fetchWhy.refreshIfRead(parts);
 		} else if (question?.ask === 'who') {
 			const { ask: _who, ...parts } = question;
-			void fetchWho(parts).refresh();
+			fetchWho.refreshIfRead(parts);
 		} else if (question?.ask === 'what') {
 			const { ask: _what, ...parts } = question;
-			void fetchWhat(parts).refresh();
+			fetchWhat.refreshIfRead(parts);
 		}
 	}
 	liveRead(controlTick, readAgain);

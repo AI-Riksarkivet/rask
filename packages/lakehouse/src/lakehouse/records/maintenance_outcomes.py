@@ -1,4 +1,4 @@
-"""The last outcome of each table's maintenance pass, a row of `rask.maintenance_outcomes`.
+"""The last outcome of each table's maintenance pass and what one last removed, a row of `rask.maintenance_outcomes`.
 
 Maintenance writes it and the catalog answers it to whoever may describe the table, so it keeps no exception message,
 which may carry a location, a key or a store's answer. The row goes with its table's row in `rask.governed_objects`.
@@ -7,11 +7,11 @@ which may carry a location, a key or a store's answer. The row goes with its tab
 import re
 import uuid as uuids
 from datetime import datetime
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, Text, Uuid, case, func, literal, null
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, Text, Uuid, case, func, literal, null
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Field as RowField
 from sqlmodel import SQLModel, col, select
@@ -30,6 +30,8 @@ __all__ = [
     "OutcomeRow",
     "PassFailure",
     "PassOutcomeRecord",
+    "PassRemoval",
+    "RemovalRecord",
     "read_outcome",
     "record_outcome",
 ]
@@ -72,6 +74,21 @@ class PassFailure(BaseModel):
     error_class: str
 
 
+class PassRemoval(BaseModel):
+    """What a pass removed from a table and its branches: how many old versions, and the bytes freed."""
+
+    model_config = ConfigDict(frozen=True)
+
+    versions: int
+    bytes: int
+
+
+class RemovalRecord(PassRemoval):
+    """The last removal a table's row holds."""
+
+    at: datetime
+
+
 class PassOutcomeRecord(BaseModel):
     """A table's last pass as its row holds it."""
 
@@ -85,6 +102,8 @@ class PassOutcomeRecord(BaseModel):
     consecutive_failures: int = 0
     #: Why the pass left a dataset of the table alone; `None` when it maintained each, or failed.
     declined_by: DeclinedBy | None = None
+    #: What the last pass that removed anything removed, which may be an earlier pass than this one; `None` when none has.
+    last_removal: RemovalRecord | None = None
 
 
 class OutcomeRow(SQLModel, table=True):
@@ -100,16 +119,22 @@ class OutcomeRow(SQLModel, table=True):
     error_class: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
     consecutive_failures: int = RowField(sa_column=Column(Integer, nullable=False))
     declined_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    removed_at: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    removed_versions: int | None = RowField(default=None, sa_column=Column(Integer, nullable=True))
+    removed_bytes: int | None = RowField(default=None, sa_column=Column(BigInteger, nullable=True))
 
 
 def _class_name(name: str) -> str:
     return name if _CLASS_NAME.fullmatch(name) else "Error"
 
 
-async def record_outcome(session: AsyncSession, table_uuid: str, *, failure: PassFailure | None, declined_by: DeclinedBy | None) -> bool:
+async def record_outcome(
+    session: AsyncSession, table_uuid: str, *, failure: PassFailure | None, declined_by: DeclinedBy | None, removed: PassRemoval | None
+) -> bool:
     """Record a pass of the table `table_uuid` that ended now, on the database's clock.
 
-    A failure counts one more than the row held; any other pass sets the count to 0.
+    A failure counts one more than the row held; any other pass sets the count to 0. A pass that `removed` nothing leaves
+    the last removal as it is.
 
     Returns:
         `False`, with nothing written, when the table's row is gone.
@@ -121,8 +146,12 @@ async def record_outcome(session: AsyncSession, table_uuid: str, *, failure: Pas
     failed_at = null() if step is None else literal(step, Text)
     named = null() if error_class is None else literal(error_class, Text)
     declined = null() if declined_by is None else literal(declined_by, Text)
-    rows = sa.select(literal(key, Uuid), func.now(), literal(ok, Boolean), failed_at, named, literal(0 if ok else 1), declined).where(standing(key))
-    columns = ["object_uuid", "attempted_at", "ok", "failed_at", "error_class", "consecutive_failures", "declined_by"]
+    removal: dict[str, sa.ColumnElement[Any]] = {}
+    if removed is not None:
+        removal = {"removed_at": func.now(), "removed_versions": literal(removed.versions), "removed_bytes": literal(removed.bytes, BigInteger)}
+    values = (literal(key, Uuid), func.now(), literal(ok, Boolean), failed_at, named, literal(0 if ok else 1), declined, *removal.values())
+    rows = sa.select(*values).where(standing(key))
+    columns = ["object_uuid", "attempted_at", "ok", "failed_at", "error_class", "consecutive_failures", "declined_by", *removal]
     statement = insert(OutcomeRow).from_select(columns, rows)
     upsert = statement.on_conflict_do_update(
         index_elements=["object_uuid"],
@@ -133,6 +162,7 @@ async def record_outcome(session: AsyncSession, table_uuid: str, *, failure: Pas
             "error_class": statement.excluded.error_class,
             "consecutive_failures": case((statement.excluded.ok, literal(0)), else_=col(OutcomeRow.consecutive_failures) + 1),
             "declined_by": statement.excluded.declined_by,
+            **{name: statement.excluded[name] for name in removal},
         },
     ).returning(col(OutcomeRow.object_uuid))
     return await written_while_it_stands(session, upsert)
@@ -143,4 +173,5 @@ async def read_outcome(session: AsyncSession, table_uuid: str) -> PassOutcomeRec
     row = (await session.exec(select(OutcomeRow).where(col(OutcomeRow.object_uuid) == uuids.UUID(table_uuid)))).first()
     if row is None:
         return None
-    return PassOutcomeRecord.model_validate(row.model_dump(exclude={"object_uuid"}))
+    removal = None if row.removed_at is None else {"at": row.removed_at, "versions": row.removed_versions, "bytes": row.removed_bytes}
+    return PassOutcomeRecord.model_validate({**row.model_dump(exclude={"object_uuid"}), "last_removal": removal})

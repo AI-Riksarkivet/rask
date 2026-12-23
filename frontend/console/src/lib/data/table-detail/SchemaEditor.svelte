@@ -3,7 +3,6 @@
 	// access. The backfill control is always disabled; `./unavailable` says why.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
-	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import * as Field from '@ui-kit/core/field';
 	import { GatedAction } from '@ui-kit/core/gated-action';
 	import { Input } from '@ui-kit/core/input';
@@ -11,6 +10,9 @@
 	import * as Table from '@ui-kit/core/table';
 	import { ArrowDownToLine, Check, Pencil, Replace, Trash2, X } from '@lucide/svelte';
 	import { tick } from 'svelte';
+	import type { ApiFailure, ApiResult } from '#lib/api/client.ts';
+	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { RETYPE_TYPES } from '../catalog';
 	import { addColumn, dropColumn, renameColumn, retypeColumn } from '../remote/catalog.api';
 	import { typeName, type SchemaField } from './type-name';
@@ -34,12 +36,12 @@
 	let dropError = $state<string | null>(null);
 	let rowsEl = $state<HTMLElement | null>(null);
 
-	function refusal(status: number, detail: string): string {
-		if (status === 401) return 'Sign in to change the schema.';
-		if (status === 403)
-			return 'You may not change this table’s schema: that needs write access to it.';
-		return detail;
-	}
+	const refusal = (failure: ApiFailure): string =>
+		writeFailed(failure, {
+			act: 'change this table’s columns',
+			maybe: 'the columns may have changed',
+			rule: 'that needs write access to it',
+		});
 
 	/** Gives the focus back to the button that opened a row's editor, which is only there after the next render. */
 	async function focusOpener(column: string, kind: 'rename' | 'retype'): Promise<void> {
@@ -75,9 +77,7 @@
 		return () => form.removeEventListener('keydown', onkey);
 	}
 
-	async function run(
-		write: () => Promise<{ ok: boolean; status?: number; detail?: string }>,
-	): Promise<boolean> {
+	async function run(write: () => Promise<ApiResult<unknown>>): Promise<boolean> {
 		if (busy) return false;
 		busy = true;
 		error = null;
@@ -87,7 +87,7 @@
 				await onchanged();
 				return true;
 			}
-			error = refusal(res.status ?? 0, res.detail ?? '');
+			error = refusal(res);
 			return false;
 		} finally {
 			busy = false;
@@ -128,7 +128,7 @@
 				dropOpen = false;
 				dropping = null;
 				await onchanged();
-			} else dropError = refusal(res.status, res.detail);
+			} else dropError = refusal(res);
 		} finally {
 			busy = false;
 		}
@@ -169,7 +169,6 @@
 									>
 										{#if editing.kind === 'rename'}
 											<!-- The field opens on the reader's own click. -->
-											<!-- svelte-ignore a11y_autofocus -->
 											<Input
 												size="sm"
 												class="w-40 font-mono"

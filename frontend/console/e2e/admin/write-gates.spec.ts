@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { MOCK_CATALOG } from './ports';
 import { mockMe, signIn, TOKEN } from './session';
 import { tableStats } from '../table-stats';
+import { warehouse } from '../warehouse';
 
 // A page offers a write only to a reader whom the catalog lets make it. The Members and Roles pages, the rows of the
 // Namespaces list and what git declares have tests of their own.
@@ -36,10 +37,11 @@ const TABLE_ROUTES: Record<string, unknown> = {
 				name: 'work',
 				parent_branch: null,
 				parent_version: 1,
-				deleted_at: '2026-12-20T09:15:00Z',
-				expires_at: '2027-01-20T09:15:00Z',
+				deleted_at: '2023-12-20T09:15:00Z',
+				expires_at: '2099-01-20T09:15:00Z',
 			},
 		],
+		grace_days: 7,
 	},
 	[`POST /v1/table/${ORDERS}/index/list`]: { indexes: [] },
 	[`POST /management/v1/table/${ORDERS}/policy/describe`]: {
@@ -65,23 +67,17 @@ const dropped = (kind: 'table' | 'namespace', id: string, uuid: string, day: num
 	uuid,
 	location: 's3://acme/dropped',
 	dropped_by: 'dex~alice',
-	dropped_at: `2026-12-${day}T09:15:00Z`,
-	expires_at: `2027-01-${day}T09:15:00Z`,
+	// In a year that is past, because a moment of this year prints without it.
+	dropped_at: `2023-12-${day}T09:15:00Z`,
+	expires_at: `2099-01-${day}T09:15:00Z`,
 	expired: false,
 });
-const undrop = (path: string, day: number): Control => [
+const restore = (path: string, day: number): Control => [
 	'button',
-	`Undrop ${path}, dropped 2026-12-${day} 09:15:00 UTC`,
+	`Restore ${path}, dropped ${day} Dec 2023, 09:15`,
 ];
 
-const WAREHOUSE = {
-	id: 'acme',
-	project: 'acme',
-	bucket: 'acme',
-	root_uri: 's3://acme',
-	created_at: '2026-07-01T00:00:00Z',
-	status: 'active',
-};
+const WAREHOUSE = warehouse('acme');
 
 /** The label `pii`, defined in the project `acme` and carried by the table and the namespace. */
 const LABELS = {
@@ -143,9 +139,9 @@ const PLACES: {
 		},
 		// Two tables of one name were dropped, so only the uuid tells which one is refused.
 		refusals: [
-			{ deny: [`table ${FIRST_OLD} can_drop`], gone: [undrop('acme › raw › old', 20)] },
-			{ deny: [`table ${LATER_OLD} can_drop`], gone: [undrop('acme › raw › old', 21)] },
-			{ deny: [`namespace ${STAGING} can_delete`], gone: [undrop('acme › staging', 22)] },
+			{ deny: [`table ${FIRST_OLD} can_drop`], gone: [restore('acme › raw › old', 20)] },
+			{ deny: [`table ${LATER_OLD} can_drop`], gone: [restore('acme › raw › old', 21)] },
+			{ deny: [`namespace ${STAGING} can_delete`], gone: [restore('acme › staging', 22)] },
 		],
 	},
 	{
@@ -195,10 +191,10 @@ const PLACES: {
 		refusals: [
 			{ deny: ['can_write_data'], gone: ROW_WRITES },
 			{ deny: ['can_write_data', 'can_classify'], gone: [...ROW_WRITES, ...items('Properties…')] },
-			{ deny: ['can_drop'], gone: items('Maintenance policy…') },
+			{ deny: ['can_drop'], gone: items('Old versions…') },
 			{
 				deny: ['can_drop', 'can_deregister', 'can_set_protection'],
-				gone: items('Maintenance policy…', 'Rename, protect or drop…'),
+				gone: items('Old versions…', 'Rename, protect or drop…'),
 			},
 		],
 	},
@@ -211,7 +207,7 @@ const PLACES: {
 			{ deny: ['can_drop'], gone: buttons('Rename', 'Drop table') },
 			{ deny: ['namespace acme$raw can_create_table'], gone: buttons('Rename') },
 			{ deny: ['can_deregister'], gone: buttons('Deregister') },
-			{ deny: ['can_set_protection'], gone: [['switch', 'Protected from a drop']] },
+			{ deny: ['can_set_protection'], gone: [['switch', 'Protected']] },
 		],
 	},
 	{
@@ -220,13 +216,13 @@ const PLACES: {
 		routes: TABLE_ROUTES,
 		refusals: [
 			{ deny: ['can_create_branch'], gone: buttons('Create branch') },
-			{ deny: ['can_create_tag'], gone: buttons('Create tag', 'Tag v2') },
+			{ deny: ['can_create_tag'], gone: buttons('Create tag', 'Tag') },
 			{ deny: ['can_update_tag'], gone: buttons('Move tag blessed') },
 			{
 				deny: ['can_drop'],
 				gone: buttons('Delete branch dev', 'Restore branch work', 'Delete tag blessed'),
 			},
-			{ deny: ['can_restore'], gone: buttons('Restore v2') },
+			{ deny: ['can_restore'], gone: buttons('Restore') },
 		],
 	},
 	{
@@ -248,7 +244,7 @@ const PLACES: {
 				trash: [dropped('table', 'acme$raw$old', FIRST_OLD, 20)],
 			},
 		},
-		refusals: [{ deny: [`table ${FIRST_OLD} can_drop`], gone: buttons('Undrop this table') }],
+		refusals: [{ deny: [`table ${FIRST_OLD} can_drop`], gone: buttons('Restore this table') }],
 	},
 ];
 
@@ -387,8 +383,8 @@ test('what lies in a deactivated warehouse says so, and is offered no write', as
 
 	await visit('/warehouses/acme');
 	await expect(notice).toBeVisible();
-	await expect(main.getByRole('cell', { name: 'acme › raw › old' })).toBeVisible();
-	await expect(main.getByRole('button', { name: /^Undrop/ })).toHaveCount(0);
+	await expect(main.getByRole('cell', { name: 'raw › old', exact: true })).toBeVisible();
+	await expect(main.getByRole('button', { name: /^Restore/ })).toHaveCount(0);
 
 	await visit('/namespaces');
 	await expect(main.getByRole('link', { name: 'raw', exact: true })).toBeVisible();

@@ -4,16 +4,20 @@
  *
  * What a caller relies on:
  *  - Calling a read with the same arguments returns the same instance, so a write's
- *    `void read().refresh()` updates every holder of it.
- *  - A call reuses a read settled within {@link FRESH_MS} and otherwise reads again.
- *  - A failing read rejects and leaves `.current` as it was.
+ *    `read.refreshIfRead()` updates every holder of it.
+ *  - A call reuses a read settled within {@link FRESH_MS} and otherwise reads again, so `read().refresh()`
+ *    can send two requests.
+ *  - Once a read has been answered, a later one that is not changes neither `.current` nor `.error`. A page may hold what
+ *    the reader has typed, or say how a write went, and a "could not be read" in its place would take that away. The read
+ *    stands in {@link unanswered} until it is answered, and `OutOfDate.svelte` says so and reads it again.
  *  - An effect that calls `read()` does not re-run when that read starts or settles.
  *  - `.current` may be an answer from an earlier visit, shown while the new read is out. A holder that
  *    must act only on what was read now holds `read().visit()` and waits for its `settled`.
  */
 import { error, isHttpError } from '@sveltejs/kit';
-import type { ApiResult } from '#lib/api/client.ts';
+import { unconfirmed, type ApiResult } from '#lib/api/client.ts';
 import { untrack } from 'svelte';
+import { SvelteSet } from 'svelte/reactivity';
 import { activity, type ActivityOutcome } from './activity.svelte.ts';
 
 /** A read settled this recently is reused by the next call instead of read again. */
@@ -42,15 +46,39 @@ async function validated<Out>(
 	return result.value;
 }
 
-/** One read, held: a promise of its latest answer, with `.current`, `.error` and `.loading` reactive. The
- *  promise is a plain field, so an effect that awaits a read does not re-run when it is refreshed. */
+/** Whether a read came back without an answer: its value, or a part of a value made of several requests. A 401 and a 429
+ *  are none either, because the catalog did not look at what was asked. */
+function gotNoAnswer(value: unknown): boolean {
+	if (typeof value !== 'object' || value === null) return false;
+	const parts: unknown[] = 'ok' in value ? [value] : Object.values(value).flat();
+	return parts.some(
+		(part) =>
+			typeof part === 'object' &&
+			part !== null &&
+			'ok' in part &&
+			part.ok === false &&
+			'status' in part &&
+			typeof part.status === 'number' &&
+			([401, 429].includes(part.status) || unconfirmed({ status: part.status })),
+	);
+}
+
+/** The reads whose last read got no answer, while `.current` holds an earlier one. */
+export const unanswered = new SvelteSet<Query<unknown>>();
+
+/** One read, held: a promise of what it last came back with, with `.current`, `.error` and `.loading` reactive.
+ *  The promise is a plain field, so an effect that awaits a read does not re-run when it is refreshed. */
 class Query<T> implements Promise<T> {
+	/** The last answer, or a failure while there has been none. */
 	current = $state.raw<T | undefined>(undefined);
+	/** What the read threw, while there has been no answer. */
 	error = $state.raw<unknown>(undefined);
 	loading = $state(false);
-	/** How many reads settled, and how many of those answered, for a {@link Visit} to compare against. */
+	/** What the last read came back with, an answer or not; `undefined` where it threw. */
+	outcome = $state.raw<T | undefined>(undefined);
+	/** How many reads have settled, and which of them, counted from 1, was the last to be answered. */
 	settles = $state(0);
-	answers = $state(0);
+	answeredAt = $state(0);
 	#run: () => Promise<T>;
 	#promise: Promise<T>;
 	#settledAt = 0;
@@ -63,29 +91,30 @@ class Query<T> implements Promise<T> {
 		this.#promise = this.#start();
 	}
 
+	#settle(answered: boolean, value: T | undefined, thrown?: unknown): void {
+		this.settles += 1;
+		this.outcome = value;
+		if (answered) this.answeredAt = this.settles;
+		if (answered || this.answeredAt === 0) {
+			this.current = value;
+			this.error = thrown;
+			unanswered.delete(this);
+		} else unanswered.add(this);
+		this.loading = false;
+		this.#settledAt = Date.now();
+	}
+
 	#start(): Promise<T> {
 		const generation = ++this.#generation;
 		const latest = (): boolean => generation === this.#generation;
 		this.loading = true;
 		const promise = this.#run().then(
 			(value) => {
-				if (latest()) {
-					this.current = value;
-					this.error = undefined;
-					this.loading = false;
-					this.#settledAt = Date.now();
-					this.answers += 1;
-					this.settles += 1;
-				}
+				if (latest()) this.#settle(!gotNoAnswer(value), value);
 				return value;
 			},
 			(err: unknown) => {
-				if (latest()) {
-					this.error = err;
-					this.loading = false;
-					this.#settledAt = Date.now();
-					this.settles += 1;
-				}
+				if (latest()) this.#settle(false, undefined, err);
 				throw err;
 			},
 		);
@@ -133,33 +162,28 @@ class Query<T> implements Promise<T> {
 }
 
 /** A read as seen by a page that must act only on what was read since it opened. `settled` is true once a
- *  read of this visit has answered or failed, and `current` is set only by an answer read during it.
+ *  read of this visit has answered or failed. `current` is the last answer of this visit, or what its last read
+ *  came back with while there has been none.
  *
  *  A read in flight when the visit begins counts as this visit's. An idle one settled within
- *  {@link FRESH_MS}, or the call would have started another, so its last answer counts too. */
+ *  {@link FRESH_MS}, or the call would have started another, so its last read counts too. */
 class Visit<T> {
 	readonly #read: Query<T>;
-	readonly #settlesBefore: number;
-	readonly #answersBefore: number;
+	/** How many reads had settled before the first that counts. */
+	readonly #before: number;
 
 	constructor(read: Query<T>) {
 		this.#read = read;
-		const { settles, answers, loading, failed } = untrack(() => ({
-			settles: read.settles,
-			answers: read.answers,
-			loading: read.loading,
-			failed: read.error !== undefined,
-		}));
-		this.#settlesBefore = loading ? settles : settles - 1;
-		this.#answersBefore = loading || failed ? answers : answers - 1;
+		this.#before = untrack(() => (read.loading ? read.settles : read.settles - 1));
 	}
 
 	get settled(): boolean {
-		return this.#read.settles > this.#settlesBefore;
+		return this.#read.settles > this.#before;
 	}
 
 	get current(): T | undefined {
-		return this.#read.answers > this.#answersBefore ? this.#read.current : undefined;
+		if (this.#read.answeredAt > this.#before) return this.#read.current;
+		return this.settled ? this.#read.outcome : undefined;
 	}
 }
 
@@ -167,9 +191,10 @@ const keyOf = (args: unknown[]): string => JSON.stringify(args);
 
 /** A declared read: call it for the instance its arguments name. */
 type Read<A extends unknown[], T> = ((...args: A) => Query<T>) & {
-	/** Re-read the instance if anything has read it since the page loaded, else do nothing. */
+	/** After a write: re-read the instance if anything has read it since the page loaded, else do nothing. */
 	refreshIfRead(...args: A): void;
-	/** Re-read every instance, or those whose arguments `which` picks, for a write that cannot name each one it changed. */
+	/** After a write that cannot name each instance it changed: re-read every one, or those whose arguments `which`
+	 *  picks. */
 	refreshEveryRead(which?: (...args: A) => boolean): void;
 };
 

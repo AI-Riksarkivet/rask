@@ -49,7 +49,7 @@ may not see is left out with every link that touches it, and the answer says `co
 |---|---|
 | `upstream?depth=` | what the table was written from, within `depth` links (1 to 20, default 20) |
 | `downstream?depth=` | what was written from the table, within `depth` links |
-| `provenance?version=&branch=` | the run behind one version: operation, author, time, run and job, and each input at its version and branch |
+| `provenance?version=&branch=` | the run behind one version, or behind the last commit that changed rows or columns when `version` is left out: operation, author, time, run and job, and each input at its version and branch |
 
 A project's own commits, newest first, are at `GET /management/v1/projects/{id}/commits`, read from the same rows and judged the
 same way, a page at a time. A table belongs to the project of the warehouse its name starts with, a dropped

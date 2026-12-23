@@ -88,8 +88,14 @@ export const createProject = command(
 	({ id }) => `Create project ${id}`,
 	v.object({ id: v.string(), name: v.optional(v.nullable(v.string())) }),
 	// `name` is not sent: the catalog keeps no project name and refuses an unknown field.
-	async ({ id }): Promise<ApiResult<unknown>> =>
-		catalogJSON('/management/v1/projects', { method: 'POST', body: JSON.stringify({ id }) }),
+	async ({ id }): Promise<ApiResult<unknown>> => {
+		const result = await catalogJSON('/management/v1/projects', {
+			method: 'POST',
+			body: JSON.stringify({ id }),
+		});
+		fetchVisibleProjects.refreshIfRead();
+		return result;
+	},
 );
 
 /** Deletes an empty project; its warehouses must be deleted first. Needs `can_administer`.
@@ -103,13 +109,16 @@ export const deleteProject = command(
 		/** Deletes the project even when it is protected; it still has to be empty. */
 		force: v.optional(v.boolean()),
 	}),
-	async ({ project, force }): Promise<ApiResult<{ project: string; tuples_revoked: number }>> =>
-		parsed(
+	async ({ project, force }): Promise<ApiResult<{ project: string; tuples_revoked: number }>> => {
+		const result = parsed(
 			await catalogJSON(`/management/v1/projects/${enc(project)}${force ? '?force=true' : ''}`, {
 				method: 'DELETE',
 			}),
 			DeleteProjectSchema,
-		),
+		);
+		fetchVisibleProjects.refreshIfRead();
+		return result;
+	},
 );
 
 const NamespaceTablesSchema = mirrors<Wire['ListTablesResponse']>()(

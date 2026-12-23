@@ -703,6 +703,17 @@ class DeleteProfile(RequestBody):
             raise ValueError("a `soft` delete profile needs `grace_days`, and `hard` and `estate` take none")
         return self
 
+    @classmethod
+    def own(cls, record: WarehouseRecord) -> Self | None:
+        """The profile the warehouse sets itself, `None` where the estate's default applies."""
+        mode = record.delete_mode
+        return None if mode in (None, DeleteMode.ESTATE) else cls(mode=mode, grace_days=record.trash_grace_days)
+
+    @classmethod
+    def keeping(cls, grace_days: float) -> Self:
+        """The profile that keeps a drop for `grace_days`: `hard` for 0."""
+        return cls(mode=DeleteMode.SOFT, grace_days=grace_days) if grace_days else cls(mode=DeleteMode.HARD)
+
 
 class CreateWarehouseRequest(RequestBody):
     id: str
@@ -753,11 +764,12 @@ class WarehouseResponse(BaseModel):
     managed_by: Literal["git", "self"] = "self"
     #: The warehouse's own delete profile; `None` when the estate's default applies.
     delete_profile: DeleteProfile | None = None
+    #: What a drop in the warehouse does now, `soft` or `hard`: its own profile, or the estate's default where it has none.
+    effective_delete_profile: DeleteProfile
 
     @classmethod
-    def of(cls, record: WarehouseRecord) -> Self:
-        """The answer for `record`."""
-        mode = record.delete_mode
+    def of(cls, record: WarehouseRecord, *, estate: float) -> Self:
+        """The answer for `record`. `estate` is the days the estate keeps a drop where the warehouse sets nothing."""
         return cls(
             id=record.id,
             bucket=record.bucket,
@@ -769,7 +781,8 @@ class WarehouseResponse(BaseModel):
             endpoint=record.endpoint,
             created_at=record.created_at,
             managed_by="git" if record.managed_by == "git" else "self",
-            delete_profile=None if mode in (None, DeleteMode.ESTATE) else DeleteProfile(mode=mode, grace_days=record.trash_grace_days),
+            delete_profile=DeleteProfile.own(record),
+            effective_delete_profile=DeleteProfile.keeping(record.grace_days(estate=estate)),
         )
 
 
@@ -1012,6 +1025,16 @@ _DECLINED_SUMMARIES: Final[dict[DeclinedBy, str]] = {
 }
 
 
+class MaintenanceRemoval(BaseModel):
+    """What one maintenance pass removed from a table and its branches."""
+
+    at: AwareDatetime
+    #: How many old versions. It is 0 when the pass only deleted files that no version used.
+    versions: int = Field(ge=0)
+    #: How many bytes that freed.
+    bytes: int = Field(ge=0)
+
+
 class LastMaintenancePass(BaseModel):
     """The table's last maintenance pass: when it ran and how it ended.
 
@@ -1030,6 +1053,9 @@ class LastMaintenancePass(BaseModel):
     summary: str
     #: How many passes in a row have failed, this one included.
     consecutive_failures: int = Field(ge=0)
+    #: The last pass that removed anything, which may be an earlier one; absent when none has. What the table's own
+    #: `maintenance/run` door removes is not counted here.
+    last_removal: MaintenanceRemoval | None = None
 
     @classmethod
     def of(cls, record: PassOutcomeRecord) -> Self:
@@ -1045,6 +1071,7 @@ class LastMaintenancePass(BaseModel):
             declined_by=declined_by,
             summary=_PASS_SUMMARIES[record.failed_at] if declined_by is None else _DECLINED_SUMMARIES[declined_by],
             consecutive_failures=record.consecutive_failures,
+            last_removal=None if record.last_removal is None else MaintenanceRemoval.model_validate(record.last_removal, from_attributes=True),
         )
 
 

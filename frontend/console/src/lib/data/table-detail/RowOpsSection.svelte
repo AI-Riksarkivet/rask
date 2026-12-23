@@ -4,10 +4,13 @@
 	import { Plus } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
-	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
-	import { DELIMITER } from '#lib/api/identifiers.ts';
+	import type { ApiFailure } from '#lib/api/client.ts';
+	import { leafSegment } from '#lib/api/identifiers.ts';
+	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { plural } from '#lib/plural.ts';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { deleteRows, updateRows } from '../remote/catalog.api';
 
 	let { table, onchanged }: { table: string; onchanged: () => Promise<void> } = $props();
@@ -20,7 +23,7 @@
 	let confirming = $state<'delete' | 'update-all' | null>(null);
 	let confirmOpen = $state(false);
 	/** What must be typed to confirm. */
-	const tableName = $derived(table.slice(table.lastIndexOf(DELIMITER) + 1));
+	const tableName = $derived(leafSegment(table));
 	const confirmError = $derived(rowMsg && !rowMsg.ok ? rowMsg.text : null);
 
 	function ask(kind: 'delete' | 'update-all'): void {
@@ -43,15 +46,21 @@
 		rowSets.some((s) => (s.column.trim() === '') !== (s.expression.trim() === '')),
 	);
 
-	function rowFail(status: number, detail: string): void {
-		if (status === 401) rowMsg = { ok: false, text: 'Sign in to change rows.' };
-		else if (status === 403)
-			rowMsg = {
-				ok: false,
-				text: 'You may not change this table’s rows: that needs write access to it.',
-			};
-		else rowMsg = { ok: false, text: detail };
+	function rowFail(failure: ApiFailure, done: 'changed' | 'been deleted'): void {
+		rowMsg = {
+			ok: false,
+			text: writeFailed(failure, {
+				act: 'change this table’s rows',
+				maybe: `the rows may have ${done}`,
+				rule: 'that needs write access to it',
+			}),
+		};
 	}
+	/** Where a write went, and the way back from it. */
+	const wrote = (version: number | null | undefined): string =>
+		version == null
+			? 'The version before it can be restored, on Versions.'
+			: `That is v${version}, and the version before it can be restored, on Versions.`;
 
 	async function runUpdateRows(): Promise<void> {
 		const sets = rowSetPairs;
@@ -67,13 +76,11 @@
 			if (res.ok) {
 				rowMsg = {
 					ok: true,
-					text: `Updated ${res.data.updated_rows} row${res.data.updated_rows === 1 ? '' : 's'} → v${res.data.version}.`,
+					text: `Updated ${plural(res.data.updated_rows, 'row')}. ${wrote(res.data.version)}`,
 				};
 				confirmOpen = false;
 				await onchanged();
-			} else rowFail(res.status, res.detail);
-		} catch (err) {
-			rowMsg = { ok: false, text: `update response drifted from the contract: ${String(err)}` };
+			} else rowFail(res, 'changed');
 		} finally {
 			rowBusy = false;
 		}
@@ -90,14 +97,12 @@
 				// The answer to a delete has no row count.
 				rowMsg = {
 					ok: true,
-					text: `Deleted rows matching the predicate${res.data.version != null ? ` → v${res.data.version}` : ''}.`,
+					text: `Deleted the rows where ${predicate}. ${wrote(res.data.version)}`,
 				};
 				// Closed only here: a refusal is shown in the dialog.
 				confirmOpen = false;
 				await onchanged();
-			} else rowFail(res.status, res.detail);
-		} catch (err) {
-			rowMsg = { ok: false, text: `delete response drifted from the contract: ${String(err)}` };
+			} else rowFail(res, 'been deleted');
 		} finally {
 			rowBusy = false;
 		}
@@ -106,9 +111,8 @@
 
 <section class="mb-5">
 	<p class="text-muted-foreground mb-2 max-w-[78ch] text-sm">
-		A SQL filter over the table's columns picks the rows. Update sets each column below to its new
-		value in the rows it matches (no filter changes every row); delete removes them (a filter is
-		required). Both need writer access.
+		An update without a filter changes every row, and a delete needs one. Each writes a new version,
+		and the version before it can be restored on Versions.
 	</p>
 	<Field.Root label="Row filter" class="mb-1.5">
 		{#snippet children(control)}
@@ -139,8 +143,7 @@
 	{#if rowSetPartial}
 		<Alert.Root variant="warning" size="sm" role="status" class="text-sm">
 			<Alert.Title>
-				A column is missing its new value, or a new value its column. Fill in both or clear both; a
-				half-filled pair is never dropped silently.
+				A column is missing its new value, or a new value its column. Fill in both, or clear both.
 			</Alert.Title>
 		</Alert.Root>
 	{/if}
@@ -150,7 +153,7 @@
 			disabled={rowBusy || rowSetPairs.length === 0 || rowSetPartial}
 			onclick={update}
 		>
-			{rowBusy ? '…' : 'Update rows'}
+			{rowBusy ? 'Working…' : 'Update rows'}
 		</Button>
 		<Button
 			variant="destructive"

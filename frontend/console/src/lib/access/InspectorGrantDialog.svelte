@@ -11,6 +11,7 @@
 	import { Select } from '@ui-kit/core/select';
 	import PrincipalField from '#lib/people/PrincipalField.svelte';
 	import { principalWords } from '#lib/remote/principal-names.svelte.ts';
+	import { unlessBusy } from '#lib/unless-busy.ts';
 	import { writeTuple } from '../remote/access.api';
 	import GrantEffect from './GrantEffect.svelte';
 	import { ADMINS_ONLY, notDone } from './levels.ts';
@@ -119,7 +120,16 @@
 	}
 </script>
 
-<Dialog.Root bind:open onOpenChange={reset}>
+<Dialog.Root
+	bind:open={
+		() => open,
+		unlessBusy(
+			() => busy,
+			(next) => (open = next),
+		)
+	}
+	onOpenChange={reset}
+>
 	<Dialog.Trigger class={buttonVariants({ size: 'xs', variant: 'secondary' })}>
 		<Plus aria-hidden="true" />
 		{act}

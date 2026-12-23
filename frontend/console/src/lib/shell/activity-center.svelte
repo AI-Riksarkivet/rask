@@ -32,16 +32,21 @@
 		return groups;
 	}
 
-	function failureLabel(status: number | null): string {
-		if (status === null) return 'Failed';
-		if (status === 0) return 'Failed (unreachable)';
-		return `Failed (HTTP ${status})`;
+	/** Whether the write may have been made all the same: nothing answered, or the server failed. */
+	const unconfirmed = (entry: ActivityEntryLike): boolean =>
+		!entry.ok && entry.status !== null && (entry.status === 0 || entry.status >= 500);
+
+	function outcome(entry: ActivityEntryLike): string {
+		if (entry.ok) return 'Succeeded';
+		if (entry.status === null) return 'Failed';
+		if (entry.status === 0) return 'Not confirmed (no answer)';
+		return `${unconfirmed(entry) ? 'Not confirmed' : 'Failed'} (HTTP ${entry.status})`;
 	}
 </script>
 
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Bell, CircleCheck, CircleX } from '@lucide/svelte';
+	import { Bell, CircleCheck, CircleHelp, CircleX } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as Popover from '@ui-kit/core/popover';
 	import { cn, formatZoned } from '@ui-kit/core/utils';
@@ -125,7 +130,7 @@
 		</div>
 		<div class="max-h-[60svh] overflow-y-auto" data-slot="activity-list">
 			{#if entries.length === 0}
-				<NothingHere> Nothing yet. What you change here is listed with its outcome. </NothingHere>
+				<NothingHere>Nothing yet. What you change here is listed with its outcome.</NothingHere>
 			{:else}
 				{#each groups as group (group.key)}
 					<section aria-label={group.heading}>
@@ -137,6 +142,8 @@
 								<li class="flex items-start gap-2.5 px-3 py-2.5" data-slot="activity-entry">
 									{#if entry.ok}
 										<CircleCheck class="text-success mt-0.5 size-4 shrink-0" aria-hidden="true" />
+									{:else if unconfirmed(entry)}
+										<CircleHelp class="text-warning mt-0.5 size-4 shrink-0" aria-hidden="true" />
 									{:else}
 										<CircleX class="text-destructive mt-0.5 size-4 shrink-0" aria-hidden="true" />
 									{/if}
@@ -157,15 +164,23 @@
 										>
 											{formatZoned(entry.at)}
 										</time>
-										{#if entry.ok}
-											<p class="text-success text-xs">Succeeded</p>
-										{:else}
-											<p class="text-destructive-ink text-xs">{failureLabel(entry.status)}</p>
-											{#if entry.detail}
-												<p class="text-muted-foreground mt-0.5 text-xs break-words">
-													{entry.detail}
-												</p>
-											{/if}
+										<p
+											class={[
+												'text-xs',
+												entry.ok
+													? 'text-success'
+													: unconfirmed(entry)
+														? 'text-foreground'
+														: 'text-destructive-ink',
+											]}
+										>
+											{outcome(entry)}
+										</p>
+										<!-- Where nothing answered, the detail is the browser's own error. -->
+										{#if !entry.ok && entry.detail && entry.status !== 0}
+											<p class="text-muted-foreground mt-0.5 text-xs break-words">
+												{entry.detail}
+											</p>
 										{/if}
 									</div>
 								</li>

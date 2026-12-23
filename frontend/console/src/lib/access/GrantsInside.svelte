@@ -84,11 +84,10 @@
 				...(g.trashed ? { uuid: g.trashed.uuid } : {}),
 			});
 			// Who sees the object through what is in it can change with it.
-			if (mayHaveLanded(res))
-				await Promise.all([
-					...reads.map((read) => read.refresh()),
-					fetchReach({ kind, id }).refresh(),
-				]);
+			if (mayHaveLanded(res)) {
+				fetchReach.refreshIfRead({ kind, id });
+				await Promise.all([...reads.map((read) => read.refresh()), fetchReach({ kind, id })]);
+			}
 			if (!res.ok)
 				problem = notDone(
 					`${rungNoun(g.relation)} on ${named(g)}`,

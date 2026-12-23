@@ -1,10 +1,15 @@
 <script lang="ts">
 	// A table's columns, read only; `SchemaEditor` changes them.
+	import { Button } from '@ui-kit/core/button';
 	import * as Table from '@ui-kit/core/table';
 	import { typeName, type SchemaField } from './type-name';
 	import NothingHere from '#lib/NothingHere.svelte';
 
 	let { fields }: { fields: SchemaField[] } = $props();
+
+	/** The rest of a wide table waits for the reader, or everything below it would be far down the page. */
+	const SHOWN = 25;
+	let all = $state(false);
 </script>
 
 <section aria-labelledby="schema-heading" class="flex flex-col gap-2">
@@ -21,7 +26,7 @@
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
-				{#each fields as field (field.name)}
+				{#each all ? fields : fields.slice(0, SHOWN) as field (field.name)}
 					<Table.Row>
 						<Table.Cell class="font-mono whitespace-normal [overflow-wrap:anywhere]"
 							>{field.name}</Table.Cell
@@ -34,5 +39,10 @@
 				{/each}
 			</Table.Body>
 		</Table.Root>
+		{#if fields.length > SHOWN && !all}
+			<Button variant="ghost" size="sm" class="self-start" onclick={() => (all = true)}
+				>Show all {fields.length} columns</Button
+			>
+		{/if}
 	{/if}
 </section>

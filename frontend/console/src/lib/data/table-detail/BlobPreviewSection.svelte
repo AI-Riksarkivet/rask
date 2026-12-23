@@ -50,7 +50,7 @@
 	});
 </script>
 
-<section class="mb-5" aria-labelledby="blob-heading">
+<section aria-labelledby="blob-heading">
 	<h2 id="blob-heading" class="mb-2 text-base">Blob preview</h2>
 	{#if blobColumns.length === 0}
 		<NothingHere>No blob columns on this table.</NothingHere>

@@ -1,10 +1,10 @@
 import { DELIMITER } from '#lib/api/identifiers.ts';
+import { failedInWords } from '#lib/failed-in-words.ts';
 
 /** Why a level of the tree could not be read. */
 export function failedRead(failure: { status: number }): string {
-	if (failure.status === 0) return 'the catalog could not be reached';
 	if (failure.status === 403 || failure.status === 404) return 'not visible to you';
-	return `HTTP ${failure.status}`;
+	return failedInWords(failure);
 }
 
 export type TreeKind = 'warehouse' | 'namespace' | 'table';

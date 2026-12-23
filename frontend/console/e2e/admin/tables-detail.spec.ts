@@ -1,10 +1,11 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { catalogDown, catalogUp } from '../outage';
 import { tableStats } from '../table-stats';
+import { warehouse } from '../warehouse';
 
-// A table's page and its writes, against the mock catalog. The mock records each bearer's requests, and the tests check
-// them there. Only the row insert is answered with `page.route`.
+// A table's page and its writes, against the mock catalog, which records each bearer's requests for the tests to check.
 
 const json = (route: Route, body: unknown, status = 200) =>
 	route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -37,10 +38,7 @@ const DETAIL_ROUTES: Record<string, unknown> = {
 	[`POST /v1/table/${TABLE}/stats`]: tableStats(100, 2048, 1),
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: { blessed: { version: 2, manifestSize: 512 } } },
 	[`POST /v1/table/${TABLE}/branches/list`]: {
-		branches: {
-			main: { createAt: 1_700_000_000, manifestSize: 512, parentVersion: 0 },
-			dev: { createAt: 1_700_000_100, manifestSize: 1024, parentVersion: 1 },
-		},
+		branches: { dev: { createAt: 1_700_000_100, manifestSize: 1024, parentVersion: 1 } },
 	},
 	[`POST /v1/table/${TABLE}/index/list`]: {
 		indexes: [
@@ -112,11 +110,7 @@ const WRITE_ROUTES: Record<string, unknown> = {
 		retention_days: null,
 		retain_versions: 2,
 	},
-	[`POST /management/v1/table/${TABLE}/maintenance/run`]: {
-		ok: true,
-		old_versions_removed: 1,
-		bytes_removed: 512,
-	},
+	[`POST /v1/table/${TABLE}/version/delete`]: { deleted_count: 1 },
 	[`POST /v1/table/${TABLE}/add_columns`]: { version: 4 },
 	[`POST /v1/table/${TABLE}/alter_columns`]: { version: 4 },
 	[`POST /v1/table/${TABLE}/drop_columns`]: { version: 4 },
@@ -184,10 +178,18 @@ async function openSetting(page: Page, item: string): Promise<Locator> {
 
 async function openHistory(page: Page): Promise<void> {
 	await page.getByRole('tab', { name: 'versions' }).click();
-	await expect(page.getByRole('region', { name: 'Commit log' })).toBeVisible();
+	await expect(page.getByTestId('version-list')).toBeVisible();
 }
 
-test('the commit log lists every version newest-first, with branches and tags', async ({
+/** Picks an option of `select`. Its list is drawn outside its dialog, and the list of versions behind has options too. */
+async function pick(page: Page, select: Locator, option: RegExp): Promise<void> {
+	await select.click();
+	await page.locator('[data-slot="select-content"]').getByRole('option', { name: option }).click();
+}
+
+const toast = (page: Page): Locator => page.locator('[data-sonner-toast]');
+
+test('each tab names the panel it opens, and Versions holds the table’s branches and tags', async ({
 	page,
 }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
@@ -197,26 +199,17 @@ test('the commit log lists every version newest-first, with branches and tags', 
 		const panel = await tab.getAttribute('aria-controls');
 		if (panel !== null) await expect(page.locator(`[id="${panel}"]`)).toHaveCount(1);
 	}
-	await expect(page.getByText('Versions, branches & tags')).toHaveCount(0);
 	await openHistory(page);
-	const section = page.getByRole('region', { name: 'Commit log' });
-	const log = section.getByTestId('commit-log');
-	await expect(log.getByRole('row').nth(1)).toContainText('v3');
-	await expect(log).toContainText('v1');
-	await expect(log.getByRole('row', { name: /v2/ }).first()).toContainText('blessed');
-	await expect(section.getByRole('list', { name: 'Branches' })).toContainText('main');
-	await expect(section.getByRole('list', { name: 'Tags' })).toContainText(/blessed\s*names v2/);
-	// No form is open yet.
-	await expect(section.getByRole('textbox', { name: /name/i })).toHaveCount(0);
-	await expect(section.getByRole('button', { name: 'Create branch' })).toBeVisible();
-	await expect(section.getByRole('button', { name: 'Create tag' })).toBeVisible();
+	const branches = page.getByRole('list', { name: 'Branches', exact: true });
+	await expect(branches.getByRole('listitem')).toHaveText(['main', 'dev 1 KiB']);
+	await expect(page.getByRole('list', { name: 'Tags' })).toContainText(/blessed\s*names v2/);
 });
 
-test('a person tags the commit they selected', async ({ page }) => {
+test('a person tags the version they chose', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
-	await page.getByRole('button', { name: 'Details of v3', exact: true }).click();
-	await page.getByTestId('commit-panel').getByRole('button', { name: 'Tag v3' }).click();
+	await page.getByRole('option', { name: 'v3' }).click();
+	await page.getByTestId('version-panel').getByRole('button', { name: 'Tag', exact: true }).click();
 	const dialog = page.getByRole('dialog', { name: 'Tag version 3' });
 	await dialog.getByLabel('Tag name').fill('release-1');
 	await dialog.getByRole('button', { name: 'Create tag' }).click();
@@ -226,21 +219,27 @@ test('a person tags the commit they selected', async ({ page }) => {
 		.toEqual({ tag: 'release-1', version: 3 });
 });
 
-test('a restore waits for the version, typed', async ({ page }) => {
+test('a restore says that nothing is lost, and writes the version once it is confirmed', async ({
+	page,
+}) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
-	await page.getByRole('button', { name: 'Details of v2', exact: true }).click();
-	await page.getByTestId('commit-panel').getByRole('button', { name: 'Restore v2' }).click();
+	await page.getByRole('option', { name: 'v2' }).click();
+	await page
+		.getByTestId('version-panel')
+		.getByRole('button', { name: 'Restore', exact: true })
+		.click();
 	const dialog = page.getByRole('alertdialog', { name: 'Restore version 2' });
-	await expect(dialog).toContainText('A new version is written');
+	await expect(dialog).toContainText(
+		'A new version is written with the data and the columns of v2',
+	);
+	await expect(dialog).toContainText('v3 and every other version stay, so nothing is lost.');
 	// Opening the dialog sends nothing.
 	expect(await callTo(page, `/v1/table/${TABLE}/restore`)).toBeUndefined();
-	await expect(dialog.getByRole('button', { name: 'Restore' })).toBeDisabled();
-	await dialog.getByLabel('Type v2 to confirm').fill('v9');
-	await expect(dialog.getByRole('button', { name: 'Restore' })).toBeDisabled();
-	await dialog.getByLabel('Type v2 to confirm').fill('v2');
-	await dialog.getByRole('button', { name: 'Restore' }).click();
-	await expect.poll(() => bodyOf(page, `/v1/table/${TABLE}/restore`)).toEqual({ version: 2 });
+	await dialog.getByRole('button', { name: 'Restore v2' }).click();
+	await expect(toast(page)).toContainText('Restored v2');
+	await expect(dialog).toHaveCount(0);
+	expect(await bodyOf(page, `/v1/table/${TABLE}/restore`)).toEqual({ version: 2 });
 });
 
 test('an insert the catalog answers too late is not confirmed, and its retry sends the same key', async ({
@@ -265,18 +264,20 @@ test('an insert the catalog answers too late is not confirmed, and its retry sen
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	const section = await openSetting(page, 'Add rows');
-	await section.getByLabel('Rows to insert').fill('[{ "id": 9, "name": "z" }]');
-	await section.getByRole('button', { name: 'Insert' }).click();
+	await section.getByLabel('Rows to add').fill('[{ "id": 9, "name": "z" }]');
+	await section.getByRole('button', { name: 'Add rows' }).click();
 	await expect.poll(() => sent.length).toBe(1);
 
 	// A read would have timed out by now; a write is still waited for.
 	await page.clock.runFor(PAST_A_POLLS_TIMEOUT_MS);
-	await expect(section.getByRole('button', { name: '…' })).toBeVisible();
+	await expect(section.getByRole('button', { name: 'Adding…' })).toBeVisible();
 	await page.clock.runFor(WRITE_TIMEOUT_MS);
-	await expect(section).toContainText('Not confirmed');
+	await expect(section.getByRole('alert')).toHaveText(
+		'Not confirmed: the catalog did not answer, so the rows may have been added. Trying again is safe: it is done once.',
+	);
 	await held?.abort().catch(() => undefined);
-	await section.getByRole('button', { name: 'Retry' }).click();
-	await expect(section).toContainText('Inserted 1 row');
+	await section.getByRole('button', { name: 'Try again' }).click();
+	await expect(section).toContainText('Added 1 row.');
 
 	expect(sent.map((request) => request.bytes > 0)).toEqual([true, true]);
 	expect(sent[0]?.key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
@@ -296,66 +297,83 @@ test('drops an index once its name is typed', async ({ page }) => {
 	await expect.poll(() => callTo(page, `/v1/table/${TABLE}/index/id_idx/drop`)).toBeDefined();
 });
 
-test('a preview lists the versions a clean-up would delete and the tags that protect others', async ({
+/** The part of the Old versions panel that removes some now. */
+async function openCleanUp(page: Page): Promise<Locator> {
+	return (await openSetting(page, 'Old versions')).getByRole('region', {
+		name: 'Remove old versions now',
+	});
+}
+
+test('a clean-up names the versions that would go and the one a tag keeps, waits for the table’s name, and removes those alone', async ({
 	page,
 }) => {
+	const remove = `/v1/table/${TABLE}/version/delete`;
+	await seed(page, {
+		[`POST /management/v1/table/${TABLE}/maintenance/preview`]: {
+			current_version: 6,
+			total_versions: 6,
+			eligible_versions: [1, 2, 4],
+			protected_tags: { blessed: 3 },
+			retention_days: null,
+			retain_versions: 2,
+		},
+		[`POST ${remove}`]: {
+			status: 409,
+			body: { code: 19, detail: "tag 'late' at version 4 pins a version in the range" },
+		},
+	});
 	await page.goto('/projects/acme/tables/db1%24t');
-	const section = await openSetting(page, 'Maintenance policy');
-	const gc = section.getByRole('group', { name: 'Garbage collection' });
-	await gc.getByRole('spinbutton', { name: 'keep last' }).fill('2');
-	await gc.getByRole('button', { name: 'Preview' }).click();
-	await expect(gc).toContainText('1 version reclaimable');
-	await expect(gc).toContainText('blessed→v2');
+	const cleanUp = await openCleanUp(page);
+	await cleanUp.getByLabel('But keep the newest').fill('2');
+	await cleanUp.getByRole('button', { name: 'Show which would go' }).click();
+	await expect(cleanUp.getByTestId('versions-to-go')).toHaveText(
+		'3 versions of 6 would go: v1, v2 and v4. A tag keeps v3 (blessed).',
+	);
 	expect(await bodyOf(page, `/management/v1/table/${TABLE}/maintenance/preview`)).toEqual({
 		retention_days: null,
 		retain_versions: 2,
 	});
-});
 
-test('a clean-up of old versions waits for the table’s name, typed', async ({ page }) => {
-	await page.goto('/projects/acme/tables/db1%24t');
-	const gc = (await openSetting(page, 'Maintenance policy')).getByRole('group', {
-		name: 'Garbage collection',
-	});
-	await gc.getByRole('spinbutton', { name: 'keep last' }).fill('2');
-	await gc.getByRole('button', { name: 'Preview' }).click();
-	await gc.getByRole('button', { name: 'Reclaim now' }).click();
+	await cleanUp.getByRole('button', { name: 'Remove 3 versions…' }).click();
+	const confirm = page.getByRole('alertdialog', { name: 'Remove 3 old versions of t' });
+	await expect(confirm).toContainText('v1, v2 and v4 can then no longer be read or restored');
+	await expect(confirm.getByRole('button', { name: 'Remove for good' })).toBeDisabled();
 	// Opening the dialog sends nothing.
-	expect(await callTo(page, `/management/v1/table/${TABLE}/maintenance/run`)).toBeUndefined();
-	const confirm = page.getByRole('alertdialog');
-	await expect(confirm.getByRole('button', { name: 'Confirm reclaim' })).toBeDisabled();
-	await confirm.getByLabel(/Type .* to confirm/).fill('t');
-	await confirm.getByRole('button', { name: 'Confirm reclaim' }).click();
-	await expect
-		.poll(() => callTo(page, `/management/v1/table/${TABLE}/maintenance/run`))
-		.toBeDefined();
-	await expect(gc).toContainText('Reclaimed 1 version');
+	expect(await callTo(page, remove)).toBeUndefined();
+	await confirm.getByLabel('Type t to confirm').fill('t');
+	await confirm.getByRole('button', { name: 'Remove for good' }).click();
+	await expect(confirm.getByRole('alert')).toHaveText(
+		'Nothing was removed: a tag or a branch holds one of them now. Look again at which would go.',
+	);
+
+	await seed(page, { [`POST ${remove}`]: { deleted_count: 3 } });
+	await confirm.getByRole('button', { name: 'Remove for good' }).click();
+	await expect(cleanUp).toContainText('Removed 3 versions.');
+	// Each range ends before its second number.
+	expect(await bodyOf(page, remove)).toEqual({
+		ranges: [
+			{ start_version: 1, end_version: 3 },
+			{ start_version: 4, end_version: 5 },
+		],
+	});
 });
 
-test('a bound changed after its preview offers no reclaim until it is previewed again', async ({
+test('a bound changed after its preview offers no removal until it is previewed again', async ({
 	page,
 }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
-	const gc = (await openSetting(page, 'Maintenance policy')).getByRole('group', {
-		name: 'Garbage collection',
-	});
-	const keep = gc.getByRole('spinbutton', { name: 'keep last' });
+	const cleanUp = await openCleanUp(page);
+	const keep = cleanUp.getByLabel('But keep the newest');
+	const remove = cleanUp.getByRole('button', { name: 'Remove 1 version…' });
 	await keep.fill('10');
-	await gc.getByRole('button', { name: 'Preview' }).click();
-	await expect(gc.getByRole('button', { name: 'Reclaim now' })).toBeVisible();
+	await cleanUp.getByRole('button', { name: 'Show which would go' }).click();
+	await expect(remove).toBeVisible();
+	// What was shown belongs to the old bound.
 	await keep.fill('1');
-	// The previewed count belongs to the old bound.
-	await expect(gc.getByRole('button', { name: 'Reclaim now' })).toHaveCount(0);
-	await expect(gc).not.toContainText('reclaimable');
-	await gc.getByRole('button', { name: 'Preview' }).click();
-	await expect(gc.getByRole('button', { name: 'Reclaim now' })).toBeVisible();
-	await gc.getByRole('button', { name: 'Reclaim now' }).click();
-	const confirm = page.getByRole('alertdialog');
-	await confirm.getByLabel(/Type .* to confirm/).fill('t');
-	await confirm.getByRole('button', { name: 'Confirm reclaim' }).click();
-	await expect
-		.poll(() => bodyOf(page, `/management/v1/table/${TABLE}/maintenance/run`))
-		.toEqual({ retention_days: null, retain_versions: 1 });
+	await expect(remove).toHaveCount(0);
+	await expect(cleanUp.getByTestId('versions-to-go')).toHaveCount(0);
+	await cleanUp.getByRole('button', { name: 'Show which would go' }).click();
+	await expect(remove).toBeVisible();
 });
 
 test('a preview answered after its bound was edited is not shown', async ({ page }) => {
@@ -369,31 +387,32 @@ test('a preview answered after its bound was edited is not shown', async ({ page
 		await route.continue();
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
-	const gc = (await openSetting(page, 'Maintenance policy')).getByRole('group', {
-		name: 'Garbage collection',
-	});
-	const keep = gc.getByRole('spinbutton', { name: 'keep last' });
+	const cleanUp = await openCleanUp(page);
+	const keep = cleanUp.getByLabel('But keep the newest');
+	const look = cleanUp.getByRole('button', { name: 'Show which would go' });
 	await keep.fill('2');
-	await gc.getByRole('button', { name: 'Preview' }).click();
+	await look.click();
 	await asked;
 	await keep.fill('1');
 	release();
 	await expect
 		.poll(() => callTo(page, `/management/v1/table/${TABLE}/maintenance/preview`))
 		.toBeDefined();
-	await expect(gc.getByRole('button', { name: 'Preview' })).toBeEnabled();
-	await expect(gc).not.toContainText('reclaimable');
-	await expect(gc.getByRole('button', { name: 'Reclaim now' })).toHaveCount(0);
+	await expect(look).toBeEnabled();
+	await expect(cleanUp.getByTestId('versions-to-go')).toHaveCount(0);
 });
 
-test('a table’s maintenance view reads its last pass, what is due and the policy in force', async ({
+// In a year that is past, because a moment of this year prints without it.
+const RUN_AT = '2023-12-01T10:00:00Z';
+
+test('the maintenance card says for how long versions are kept, that runs failed, and what waits for a job of one’s own', async ({
 	page,
 }) => {
 	await seed(page, {
 		[`GET /management/v1/table/${TABLE}/tasks`]: {
 			trash: [],
 			maintenance: {
-				attempted_at: '2026-12-01T10:00:00Z',
+				attempted_at: RUN_AT,
 				outcome: 'failed',
 				failed_at: 'maintain',
 				error_class: 'CommitConflict',
@@ -407,7 +426,7 @@ test('a table’s maintenance view reads its last pass, what is due and the poli
 					table: decodeURIComponent(TABLE),
 					uuid: '00000000-0000-0000-0000-000000000001',
 					version: 3,
-					evaluated_at: '2026-12-01T09:00:00Z',
+					evaluated_at: '2023-12-01T09:00:00Z',
 					compaction: { candidate_fragments: 12, fragments: 40, tasks: 2 },
 					indices: [{ name: 'id_idx', index_type: 'BTREE', segments: 4, unindexed_rows: 500 }],
 				},
@@ -417,47 +436,99 @@ test('a table’s maintenance view reads its last pass, what is due and the poli
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	const health = page.getByRole('region', { name: 'Maintenance' });
-	await expect(health.getByTestId('health-last-pass')).toContainText('Failed');
-	await expect(health.getByTestId('health-last-pass')).toContainText(
-		'Failed while compacting or optimizing (CommitConflict), 3 passes in a row.',
+	const kept =
+		'A version is kept for 7 days, and the newest 5 whatever their age. The newest version stays, and so does one that a tag names or a branch starts from.';
+	await expect(health.getByTestId('health-policy')).toHaveText(
+		`Old versions ${kept} Its own policy applies.`,
 	);
-	await expect(health.getByTestId('health-due')).toContainText(
-		'Compaction: 12 fragments of 40 to merge, in 2 tasks.',
+	await expect(health.getByTestId('health-last-pass')).toHaveText(
+		'Last run 1 Dec 2023, 10:00. It failed, as did the 2 runs before it. The pass did not finish.',
 	);
-	await expect(health.getByTestId('health-due')).toContainText('500 rows not yet indexed');
-	await expect(health.getByTestId('health-policy')).toContainText(/Rows per fragment\s*1048576/);
-	await expect(health.getByTestId('health-policy')).toContainText('7 days and the newest 5');
+	await expect(health.getByTestId('health-due')).toHaveText(
+		'For your own job 12 of its 40 files are small enough to merge. Lance does it with compact_files(). The index id_idx does not cover 500 newer rows. Lance does it with optimize_indices(). As counted at v3.',
+	);
 	// The policy is changed from the Settings menu.
 	await expect(health.getByRole('button')).toHaveCount(0);
-	const settings = await openSetting(page, 'Maintenance policy');
+	const settings = await openSetting(page, 'Old versions');
+	await expect(settings.getByTestId('kept-for')).toHaveText(kept);
 	await expect(settings.getByRole('button', { name: 'Edit' })).toBeVisible();
 });
 
-test('a table that maintenance left alone reads as not fully maintained, with the reason', async ({
+for (const { what, run, words } of [
+	{
+		what: 'removed old versions',
+		run: { outcome: 'ok', last_removal: { at: RUN_AT, versions: 4, bytes: 2048 } },
+		words: 'It removed 4 old versions, which freed 2 KiB.',
+	},
+	{
+		what: 'found nothing to remove, where an earlier one had',
+		run: { outcome: 'ok', last_removal: { at: '2023-11-24T10:00:00Z', versions: 0, bytes: 512 } },
+		words:
+			'There was nothing to remove. It last removed something on 24 Nov 2023, 10:00: files that no version used, which freed 512 B.',
+	},
+	{
+		what: 'left the table alone',
+		run: {
+			outcome: 'declined',
+			summary: 'maintenance declined the table: its manifest carries flags it does not support',
+		},
+		words:
+			'It left the table alone. Maintenance declined the table: its manifest carries flags it does not support.',
+	},
+	// A run takes main and each branch in turn, and what stops it on one stops it on no other.
+	{
+		what: 'removed old versions of main and left a branch alone',
+		run: {
+			outcome: 'declined',
+			summary: 'maintenance declined the branch exp',
+			last_removal: { at: RUN_AT, versions: 4, bytes: 2048 },
+		},
+		words:
+			'It removed 4 old versions, which freed 2 KiB, and left the rest alone. Maintenance declined the branch exp.',
+	},
+	{
+		what: 'removed old versions of main and failed on a branch',
+		run: {
+			outcome: 'failed',
+			consecutive_failures: 1,
+			summary: 'The pass did not finish.',
+			last_removal: { at: RUN_AT, versions: 4, bytes: 2048 },
+		},
+		words: 'It failed. It removed 4 old versions, which freed 2 KiB. The pass did not finish.',
+	},
+])
+	test(`a last run that ${what} says so`, async ({ page }) => {
+		await seed(page, {
+			[`GET /management/v1/table/${TABLE}/tasks`]: {
+				trash: [],
+				maintenance: {
+					attempted_at: RUN_AT,
+					summary: 'The last maintenance pass completed.',
+					consecutive_failures: 0,
+					...run,
+				},
+			},
+		});
+		await page.goto('/projects/acme/tables/db1%24t');
+		await expect(page.getByTestId('health-last-pass')).toHaveText(
+			`Last run 1 Dec 2023, 10:00. ${words}`,
+		);
+	});
+
+test('a reader who may not maintain a table is told that, not that nothing waits', async ({
 	page,
 }) => {
-	const summary =
-		'maintenance declined the table: its manifest carries feature flags maintenance does not support';
-	await seed(page, {
-		[`GET /management/v1/table/${TABLE}/tasks`]: {
-			trash: [],
-			maintenance: {
-				attempted_at: '2026-12-01T10:00:00Z',
-				outcome: 'declined',
-				declined_by: 'manifest_flags',
-				summary,
-				consecutive_failures: 0,
-			},
-		},
+	// The due list leaves out the tables its reader may not maintain.
+	await page.request.post(`${MOCK_CATALOG}/__mock/permissions`, {
+		data: { bearer: token, deny: ['can_maintain'] },
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
-	const pass = page.getByTestId('health-last-pass');
-	await expect(pass).toContainText('Not fully maintained');
-	await expect(pass).toContainText(summary.replace('maintenance declined', 'Maintenance declined'));
-	await expect(pass).not.toContainText(/Failed|Succeeded/);
+	await expect(page.getByTestId('health-due')).toHaveText(
+		'For your own job What waits is shown to those who may maintain the table.',
+	);
 });
 
-test('a table without a policy of its own shows whose policy governs it, and what that applies', async ({
+test('a table without a policy of its own shows whose policy governs it, and what that keeps', async ({
 	page,
 }) => {
 	await seed(page, {
@@ -479,13 +550,12 @@ test('a table without a policy of its own shows whose policy governs it, and wha
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	const inForce = page.getByTestId('health-policy');
+	await expect(inForce).toContainText('Every version is kept.');
 	await expect(inForce).toContainText('The policy of project acme applies.');
-	await expect(inForce).toContainText(/Maintained\s*At most every 6 hours/);
-	await expect(inForce).toContainText(/Old versions kept\s*All: none is cleaned up/);
-	await expect(inForce).toContainText(/Index updates\s*Off/);
-	const section = await openSetting(page, 'Maintenance policy');
-	await expect(section).toContainText('No policy of its own. The policy of project acme applies.');
-	await expect(section).not.toContainText('Maintenance off');
+	const section = await openSetting(page, 'Old versions');
+	await expect(section).toContainText('The policy of project acme applies.');
+	await expect(section.getByRole('button', { name: 'Set a policy for this table' })).toBeVisible();
+	await expect(section.getByRole('button', { name: 'Edit' })).toHaveCount(0);
 });
 
 test('a part of the table that could not be read is said to be, never that the table has none', async ({
@@ -504,10 +574,12 @@ test('a part of the table that could not be read is said to be, never that the t
 		[`POST /v1/table/${TABLE}/index/list`]: unread,
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
-	await expect(page.getByTestId('health-policy')).toContainText('could not be read right now');
-	const policy = await openSetting(page, 'Maintenance policy');
-	await expect(policy.getByRole('status')).toContainText('The policy could not be read right now');
-	await expect(policy).not.toContainText('No policy');
+	await expect(page.getByTestId('health-policy')).toContainText(
+		'For how long they are kept could not be read right now.',
+	);
+	const policy = await openSetting(page, 'Old versions');
+	await expect(policy).toContainText('The policy could not be read right now');
+	await expect(policy.getByRole('button', { name: /^(Edit|Set a policy)/ })).toHaveCount(0);
 	await page.keyboard.press('Escape');
 	const indexes = await openSetting(page, 'Indexes');
 	await expect(indexes).toContainText('The indexes could not be read right now');
@@ -516,7 +588,7 @@ test('a part of the table that could not be read is said to be, never that the t
 	await page.goto('/projects/acme/tables/db1%24t?tab=versions');
 	await expect(page.getByText('The tags could not be read right now.')).toBeVisible();
 	await expect(page.getByText('Any other branch could not be read right now.')).toBeVisible();
-	await expect(page.getByText(/^No tags|^0 tags|^0 branches/)).toHaveCount(0);
+	await expect(page.getByText(/^No tags/)).toHaveCount(0);
 });
 
 test('the schema is a plain read table; column edits live behind the Settings menu', async ({
@@ -537,11 +609,13 @@ test('the schema is a plain read table; column edits live behind the Settings me
 		'Add rows…',
 		'Update or delete rows…',
 		'Indexes…',
-		'Maintenance policy…',
+		'Old versions…',
 		'Rename, protect or drop…',
 	]);
-	await expect(page.getByRole('menuitem', { name: 'Columns…' })).toBeFocused();
-	await page.keyboard.press('Enter');
+	const columns = page.getByRole('menuitem', { name: 'Columns…' });
+	await expect(columns).toBeFocused();
+	// Bits UI 2.18.1 gives the focus back to the menu for some 20 ms as it opens, and a key pressed then is lost.
+	await columns.press('Enter');
 	const panel = page.getByRole('dialog', { name: 'Columns' });
 	await expect(panel.getByRole('button', { name: 'Rename id' })).toBeVisible();
 	await page.keyboard.press('Escape');
@@ -769,12 +843,13 @@ test('a person moves a tag to another version', async ({ page }) => {
 	await openHistory(page);
 	await page.getByRole('button', { name: 'Move tag blessed' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Move tag blessed' });
-	await dialog.getByLabel('Version').click();
-	await page.getByRole('option', { name: 'v3', exact: true }).click();
+	await pick(page, dialog.getByLabel('Version'), /^v3 · Rows added · 14 Nov 2023, 22:16$/);
 	await dialog.getByRole('button', { name: 'Move tag' }).click();
-	await expect
-		.poll(() => bodyOf(page, `/v1/table/${TABLE}/tags/update`))
-		.toEqual({ tag: 'blessed', version: 3 });
+	await expect(toast(page)).toContainText('Moved the tag blessed to v3');
+	expect(await bodyOf(page, `/v1/table/${TABLE}/tags/update`)).toEqual({
+		tag: 'blessed',
+		version: 3,
+	});
 });
 
 test('a person creates a branch from a version', async ({ page }) => {
@@ -783,26 +858,104 @@ test('a person creates a branch from a version', async ({ page }) => {
 	await page.getByRole('button', { name: 'Create branch' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Create a branch' });
 	await dialog.getByLabel('Branch name').fill('feature');
-	await dialog.getByLabel('From version').click();
-	await page.getByRole('option', { name: 'v2', exact: true }).click();
+	await pick(page, dialog.getByLabel('From version'), /^v2 · /);
 	await dialog.getByRole('button', { name: 'Create branch' }).click();
-	await expect
-		.poll(() => bodyOf(page, `/v1/table/${TABLE}/branches/create`))
-		.toEqual({ name: 'feature', from_version: 2 });
+	await expect(toast(page)).toContainText('Created the branch feature');
 	await expect(dialog).toBeHidden();
+	expect(await bodyOf(page, `/v1/table/${TABLE}/branches/create`)).toEqual({
+		name: 'feature',
+		from_version: 2,
+	});
 });
 
-test('deleting a branch waits for its name, typed', async ({ page }) => {
+for (const { kind, door, code } of [
+	{ kind: 'branch', door: 'branches', code: 23 },
+	{ kind: 'tag', door: 'tags', code: 9 },
+]) {
+	test(`a ${kind} named like another says so in its dialog, and nothing of it is in the next one`, async ({
+		page,
+	}) => {
+		await seed(page, {
+			[`POST /v1/table/${TABLE}/${door}/create`]: {
+				status: 409,
+				body: { code, detail: `${kind} 'dev' already exists` },
+			},
+		});
+		await page.goto('/projects/acme/tables/db1%24t');
+		await openHistory(page);
+		await page.getByRole('button', { name: `Create ${kind}` }).click();
+		const dialog = page.getByRole('dialog', { name: `Create a ${kind}` });
+		await dialog.getByLabel(`${kind} name`).fill('dev');
+		await pick(page, dialog.getByLabel(/version$/i), /^v2 · /);
+		await dialog.getByRole('button', { name: `Create ${kind}` }).click();
+		await expect(dialog.getByRole('alert')).toHaveText(`A ${kind} of that name already exists.`);
+
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		const other = kind === 'tag' ? 'branch' : 'tag';
+		await page.getByRole('button', { name: `Create ${other}` }).click();
+		const next = page.getByRole('dialog', { name: `Create a ${other}` });
+		await expect(next.getByLabel(`${other} name`)).toHaveValue('');
+		await expect(next.getByRole('alert')).toHaveCount(0);
+	});
+}
+
+/** What the catalog answers for a deleted branch that it still keeps. */
+const keptBranch = (name: string) => ({
+	branches: [
+		{
+			name,
+			parent_branch: null,
+			parent_version: 2,
+			deleted_at: '2023-11-24T12:00:00Z',
+			expires_at: '2099-11-25T12:00:00Z',
+		},
+	],
+	grace_days: 7,
+});
+
+test('deleting a branch waits for its name, typed, and says until when it can be restored, with an Undo', async ({
+	page,
+}) => {
+	const deletedList = `POST /management/v1/table/${TABLE}/branches/deleted/list`;
+	await seed(page, {
+		[`POST /management/v1/table/${TABLE}/branches/restore`]: { restored: ['dev'] },
+	});
+	// Each write changes what the lists answer.
+	await page.route(`**/v1/table/${TABLE}/branches/delete`, async (route) => {
+		await seed(page, {
+			[deletedList]: keptBranch('dev'),
+			[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
+		});
+		await route.continue();
+	});
+	await page.route(`**/v1/table/${TABLE}/branches/restore`, async (route) => {
+		await seed(page, {
+			[deletedList]: { branches: [], grace_days: 7 },
+			[`POST /v1/table/${TABLE}/branches/list`]: { branches: { dev: { parentVersion: 1 } } },
+		});
+		await route.continue();
+	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
 	await page.getByRole('button', { name: 'Delete branch dev' }).click();
 	const dialog = page.getByRole('alertdialog', { name: 'Delete branch dev' });
+	await expect(dialog).toContainText('It can be restored for 7 days, until');
 	expect(await callTo(page, `/v1/table/${TABLE}/branches/delete`)).toBeUndefined();
 	await dialog.getByLabel('Type dev to confirm').fill('dev');
 	await dialog.getByRole('button', { name: 'Delete branch' }).click();
-	await expect
-		.poll(() => bodyOf(page, `/v1/table/${TABLE}/branches/delete`))
-		.toEqual({ name: 'dev' });
+	const deleted = toast(page).filter({ hasText: 'Deleted the branch dev' });
+	await expect(deleted).toContainText('It can be restored until 25 Nov 2099, 12:00.');
+	expect(await bodyOf(page, `/v1/table/${TABLE}/branches/delete`)).toEqual({ name: 'dev' });
+	const branches = page.getByRole('list', { name: 'Branches', exact: true });
+	await expect(branches.getByRole('listitem')).toHaveText(['main']);
+
+	await deleted.getByRole('button', { name: 'Undo' }).click();
+	await expect(toast(page).filter({ hasText: 'Restored the branch dev' })).toBeVisible();
+	await expect(branches.getByRole('listitem')).toHaveText([/^main$/, /^dev/]);
+	await expect(page.getByRole('list', { name: 'Deleted branches' })).toHaveCount(0);
+	expect(await bodyOf(page, `/management/v1/table/${TABLE}/branches/restore`)).toEqual({
+		name: 'dev',
+	});
 });
 
 test('the schema diff names each column added, removed or changed between two versions', async ({
@@ -844,28 +997,19 @@ test('a deleted branch the catalog keeps is listed with its deadline, and a pers
 	page,
 }) => {
 	await seed(page, {
-		[`POST /management/v1/table/${TABLE}/branches/deleted/list`]: {
-			branches: [
-				{
-					name: 'team/work',
-					parent_branch: null,
-					parent_version: 2,
-					deleted_at: '2026-11-24T12:00:00Z',
-					expires_at: '2026-11-25T12:00:00Z',
-				},
-			],
-		},
+		[`POST /management/v1/table/${TABLE}/branches/deleted/list`]: keptBranch('team/work'),
 		[`POST /management/v1/table/${TABLE}/branches/restore`]: { restored: ['team/work'] },
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
 	const kept = page.getByRole('list', { name: 'Deleted branches' }).getByRole('listitem');
 	await expect(kept).toContainText('team/work');
-	await expect(kept).toContainText('kept until 2026-11-25 12:00:00 UTC');
+	await expect(kept).toContainText('deleted, and can be restored until 25 Nov 2099, 12:00');
 	await kept.getByRole('button', { name: 'Restore branch team/work' }).click();
-	await expect
-		.poll(() => bodyOf(page, `/management/v1/table/${TABLE}/branches/restore`))
-		.toEqual({ name: 'team/work' });
+	await expect(toast(page)).toContainText('Restored the branch team/work');
+	expect(await bodyOf(page, `/management/v1/table/${TABLE}/branches/restore`)).toEqual({
+		name: 'team/work',
+	});
 });
 
 test('a table shows the version of its Lance file format', async ({ page }) => {
@@ -877,16 +1021,7 @@ test('a table shows the version of its Lance file format', async ({ page }) => {
 async function seedLabels(page: Page): Promise<void> {
 	await seed(page, {
 		'GET /management/v1/warehouses': {
-			warehouses: [
-				{
-					id: 'db1',
-					project: 'acme',
-					bucket: 'db1',
-					root_uri: 's3://db1',
-					status: 'active',
-					created_at: '2026-07-01T00:00:00Z',
-				},
-			],
+			warehouses: [warehouse('db1')],
 		},
 	});
 	await page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
@@ -986,7 +1121,7 @@ test('a refused label write is said in plain words, and the labels stay as they 
 	await page.getByRole('option', { name: 'pii' }).click();
 	await labels.getByRole('button', { name: 'Add label' }).click();
 	await expect(labels.getByRole('alert')).toHaveText(
-		'Denied: attaching a label on this table needs modifier access (can_label).',
+		'You may not change the labels of this table: only a modifier or an owner of it may.',
 	);
 	await expect(labels).toContainText('This table carries no label.');
 });
@@ -1083,105 +1218,221 @@ test('a refused contract read is said in one line, and the rest of the overview 
 	await expect(page.getByRole('heading', { name: 'Stats' })).toBeVisible();
 });
 
-test('a drop waits for the table’s name, typed, closes, and the registry row is gone', async ({
+const NESTED = 'db1%24ns%24t';
+
+/** Table `t` beside `u`, in namespace `ns` of warehouse `db1`. */
+const nestedRoutes = (): Record<string, unknown> => ({
+	...Object.fromEntries(
+		Object.entries({ ...DETAIL_ROUTES, ...WRITE_ROUTES }).map(([key, value]) => [
+			key.replace(TABLE, NESTED),
+			value,
+		]),
+	),
+	'GET /management/v1/tables': { tables: ['db1$ns$t', 'db1$ns$u'] },
+	'GET /v1/namespace/db1/list': { namespaces: ['ns'] },
+	'GET /v1/namespace/db1%24ns/table/list': { tables: ['t', 'u'] },
+	'GET /management/v1/warehouses/db1': warehouse('db1'),
+	'GET /management/v1/warehouses/db1/trash': { objects: [] },
+	[`GET /management/v1/table/${NESTED}/tasks`]: { trash: [] },
+	[`POST /v1/table/${NESTED}/drop`]: { transaction_id: `db1$ns$t$${DROPPED.uuid}` },
+});
+
+const DROPPED = {
+	kind: 'table',
+	id: 'db1$ns$t',
+	uuid: '7c1d2e3f-0000-4000-8000-000000000076',
+	location: 's3://lance-catalog/db1$ns$t',
+	dropped_by: 'e2e',
+	dropped_at: '2023-12-23T14:00:00Z',
+	expires_at: '2099-12-30T14:00:00Z',
+};
+
+/** The same once `t` is dropped. */
+const droppedRoutes = (): Record<string, unknown> => ({
+	'GET /management/v1/tables': { tables: ['db1$ns$u'] },
+	'GET /v1/namespace/db1%24ns/table/list': { tables: ['u'] },
+	'GET /management/v1/warehouses/db1/trash': { objects: [DROPPED] },
+	[`GET /management/v1/table/${NESTED}/tasks`]: { trash: [DROPPED] },
+	[`POST /v1/table/${NESTED}/describe`]: { status: 404, body: { detail: 'Table not found' } },
+});
+
+/** Has the catalog's answers change with the write that `path` sends. */
+async function thenAnswer(
+	page: Page,
+	path: string,
+	routes: Record<string, unknown>,
+): Promise<void> {
+	await page.route(`**/api/catalog${path}*`, async (route) => {
+		await seed(page, routes);
+		await route.continue();
+	});
+}
+
+const treeRow = (page: Page, name: string): Locator =>
+	page
+		.getByRole('tree', { name: 'Warehouses of acme' })
+		.getByRole('treeitem', { name, exact: true });
+
+/** Types the table's name in the dialog that is open, and presses its button. */
+async function confirmDanger(page: Page, action: 'Drop table' | 'Deregister'): Promise<void> {
+	const dialog = page.getByRole('alertdialog');
+	await dialog.getByLabel('Type t to confirm').fill('t');
+	await dialog.getByRole('button', { name: action, exact: true }).click();
+}
+
+test('a drop waits for the table’s name, typed, and leaves its reader in the namespace, which lists it as dropped', async ({
 	page,
 }) => {
-	// Warehouse `db1` keeps a dropped table for an hour.
-	await seed(page, {
-		'GET /management/v1/warehouses/db1': {
-			id: 'db1',
-			project: 'acme',
-			bucket: 'db1',
-			root_uri: 's3://db1',
-			status: 'active',
-			created_at: '2026-07-01T00:00:00Z',
-			delete_profile: { mode: 'soft', grace_days: 1 / 24 },
-		},
-	});
+	await seed(page, nestedRoutes());
+	await thenAnswer(page, `/v1/table/${NESTED}/drop`, droppedRoutes());
 	await page.goto('/projects/acme/tables');
-	await page.getByRole('link', { name: 't', exact: true }).click();
-	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t$/);
-	// What the list answers after the drop.
-	await seed(page, { 'GET /management/v1/tables': { tables: ['db1$other'] } });
+	await page.getByRole('main').getByRole('link', { name: 't', exact: true }).click();
+	await expect(treeRow(page, 't')).toHaveAttribute('aria-current', 'page');
 	const danger = await openSetting(page, 'Rename, protect or drop');
 	await danger.getByRole('button', { name: 'Drop table' }).click();
 	const dialog = page.getByRole('alertdialog', { name: 'Drop table t' });
-	await expect(dialog).toContainText('This drops db1$t');
-	await expect(dialog).toContainText(
-		/recoverable until \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC([+-]\d{2}:\d{2})?/,
-	);
-	await expect(dialog).not.toContainText('permanently');
+	await expect(dialog).toContainText('This drops db1 › ns › t with every version, tag and branch.');
+	await expect(dialog).toContainText(/It can be restored for 7 days, until .+\. After that/);
 	await expect(dialog.getByRole('button', { name: 'Drop table' })).toBeDisabled();
-	await dialog.getByLabel('Type t to confirm').fill('t');
-	await dialog.getByRole('button', { name: 'Drop table' }).click();
-	await expect.poll(() => callTo(page, `/v1/table/${TABLE}/drop`)).toBeDefined();
+	expect(await callTo(page, `/v1/table/${NESTED}/drop`)).toBeUndefined();
+	await confirmDanger(page, 'Drop table');
+
+	await expect(page).toHaveURL(/\/projects\/acme\/namespaces\/db1%24ns$/);
 	// A dialog left open could send the drop a second time.
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
-	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
-	await expect(page.getByRole('link', { name: 'other', exact: true })).toBeVisible();
-	await expect(page.getByRole('link', { name: 't', exact: true })).toHaveCount(0);
+	await expect(toast(page)).toContainText('Dropped db1 › ns › t');
+	await expect(toast(page)).toContainText('It can be restored until 30 Dec 2099, 14:00.');
+	const trash = page.getByRole('table', { name: 'Dropped from this namespace' });
+	await expect(trash.getByRole('cell', { name: 't', exact: true })).toBeVisible();
+	await expect(treeRow(page, 'u')).toBeVisible();
+	await expect(treeRow(page, 't')).toHaveCount(0);
 	// Back opens the page before the dropped table's own.
 	await page.goBack();
 	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
+	await expect(page.getByRole('main').getByRole('link', { name: 't', exact: true })).toHaveCount(0);
 });
 
-test('a table dropped from its danger zone leaves the warehouse tree, which listed it', async ({
+// The message with the Undo stays while its reader moves on, so each page that lists the table takes it back.
+for (const { on, goThere } of [
+	{ on: 'the page of its namespace', goThere: async () => {} },
+	{ on: 'the Tables list', goThere: async (page: Page) => void (await page.goBack()) },
+]) {
+	test(`Undo on ${on} restores the dropped table, which is listed there and in the tree again`, async ({
+		page,
+	}) => {
+		await seed(page, nestedRoutes());
+		await thenAnswer(page, `/v1/table/${NESTED}/drop`, droppedRoutes());
+		const undrop = `/management/v1/table/${NESTED}/undrop`;
+		await seed(page, { [`POST ${undrop}`]: { location: DROPPED.location } });
+		await thenAnswer(page, undrop, nestedRoutes());
+		await page.goto('/projects/acme/tables');
+		const listed = page.getByRole('main').getByRole('link', { name: 't', exact: true });
+		await listed.click();
+		const danger = await openSetting(page, 'Rename, protect or drop');
+		await danger.getByRole('button', { name: 'Drop table' }).click();
+		await confirmDanger(page, 'Drop table');
+		const trash = page.getByRole('table', { name: 'Dropped from this namespace' });
+		await expect(trash).toBeVisible();
+		await goThere(page);
+		await expect(
+			page.getByRole('main').getByRole('link', { name: 'u', exact: true }),
+		).toBeVisible();
+		await expect(listed).toHaveCount(0);
+
+		await toast(page).getByRole('button', { name: 'Undo' }).click();
+		const restored = toast(page).filter({ hasText: 'Restored db1 › ns › t' });
+		await expect(restored).toBeVisible();
+		// Several tables of the name may have been dropped.
+		expect(await callTo(page, `${undrop}?uuid=${DROPPED.uuid}`)).toBeDefined();
+		await expect(listed).toBeVisible();
+		await expect(trash).toHaveCount(0);
+		await expect(treeRow(page, 't')).toBeVisible();
+		await restored.getByRole('button', { name: 'Open' }).click();
+		await expect(page.getByRole('heading', { name: 'db1 › ns › t' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Schema' })).toBeVisible();
+	});
+}
+
+test('a drop for good offers no Undo, though an older table of its name can still be restored', async ({
 	page,
 }) => {
-	const NESTED = 'db1%24ns%24t';
 	await seed(page, {
-		...Object.fromEntries(
-			Object.entries({ ...DETAIL_ROUTES, ...WRITE_ROUTES }).map(([key, value]) => [
-				key.replace(TABLE, NESTED),
-				value,
-			]),
-		),
-		'GET /v1/namespace/db1/list': { namespaces: ['ns'] },
-		'GET /v1/namespace/db1%24ns/table/list': { tables: ['t', 'u'] },
+		...nestedRoutes(),
+		[`POST /v1/table/${NESTED}/drop`]: {
+			transaction_id: 'db1$ns$t$0f0e0d0c-0000-4000-8000-000000000077',
+		},
 	});
-	// Sets what the catalog answers after the drop, while the drop is under way.
+	// The trash holds the older one alone.
+	await thenAnswer(page, `/v1/table/${NESTED}/drop`, droppedRoutes());
+	await page.goto(`/projects/acme/tables/${NESTED}`);
+	const danger = await openSetting(page, 'Rename, protect or drop');
+	await danger.getByRole('button', { name: 'Drop table' }).click();
+	await confirmDanger(page, 'Drop table');
+	await expect(toast(page)).toHaveText('Dropped db1 › ns › t');
+});
+
+test('a drop keeps its question open until it is answered, and leaves a reader who went elsewhere where they are', async ({
+	page,
+}) => {
+	await seed(page, nestedRoutes());
+	let answer = (): void => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
 	await page.route(`**/api/catalog/v1/table/${NESTED}/drop`, async (route) => {
-		await seed(page, { 'GET /v1/namespace/db1%24ns/table/list': { tables: ['u'] } });
+		await held;
+		await seed(page, droppedRoutes());
 		await route.continue();
 	});
+	await page.goto('/projects/acme/tables');
+	await page.getByRole('main').getByRole('link', { name: 't', exact: true }).click();
+	const danger = await openSetting(page, 'Rename, protect or drop');
+	await danger.getByRole('button', { name: 'Drop table' }).click();
+	await confirmDanger(page, 'Drop table');
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('alertdialog', { name: 'Drop table t' })).toHaveAttribute(
+		'data-state',
+		'open',
+	);
+
+	await page.goBack();
+	await page.getByRole('main').getByRole('link', { name: 'u', exact: true }).click();
+	await expect(page).toHaveURL(/\/tables\/db1%24ns%24u$/);
+	answer();
+	await expect(toast(page)).toContainText('Dropped db1 › ns › t');
+	await expect(page).toHaveURL(/\/tables\/db1%24ns%24u$/);
+});
+
+test('a drop that is not confirmed says so, and the lists beside it are read again', async ({
+	page,
+}) => {
+	await seed(page, nestedRoutes());
+	await page.route(`**/api/catalog/v1/table/${NESTED}/drop`, async (route) => {
+		await seed(page, droppedRoutes());
+		await json(route, { detail: 'Service Unavailable' }, 503);
+	});
 	await page.goto(`/projects/acme/tables/${NESTED}`);
-	const tree = page.getByRole('tree', { name: 'Warehouses of acme' });
-	const row = (name: string) => tree.getByRole('treeitem', { name, exact: true });
-	await expect(row('t')).toHaveAttribute('aria-current', 'page');
-	await expect(row('t')).toHaveAttribute('aria-selected', 'true');
-	// Close and open both by hand: levels that opened by themselves would close when the page leaves the table.
-	for (const node of ['db1', 'ns']) {
-		await row(node).press('ArrowLeft');
-		await expect(row(node)).toHaveAttribute('aria-expanded', 'false');
-		await row(node).press('ArrowRight');
-		await expect(row(node)).toHaveAttribute('aria-expanded', 'true');
-	}
-	await (
-		await openSetting(page, 'Rename, protect or drop')
-	)
-		.getByRole('button', { name: 'Drop table' })
-		.click();
-	await page.getByRole('alertdialog').getByLabel('Type t to confirm').fill('t');
-	await page.getByRole('alertdialog').getByRole('button', { name: 'Drop table' }).click();
-	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
-	await expect(row('u')).toBeVisible();
-	await expect(row('t')).toHaveCount(0);
+	const inTree = page.getByRole('treeitem', { name: 't', exact: true, includeHidden: true });
+	await expect(inTree).toHaveCount(1);
+	const danger = await openSetting(page, 'Rename, protect or drop');
+	await danger.getByRole('button', { name: 'Drop table' }).click();
+	await confirmDanger(page, 'Drop table');
+	await expect(page.getByRole('alertdialog').getByRole('alert')).toHaveText(
+		'Not confirmed: the catalog failed (HTTP 503), so it may have been dropped. Reload to see.',
+	);
+	await expect(inTree).toHaveCount(0);
 });
 
 test('deregister confirms in its own words, once the table’s name is typed', async ({ page }) => {
-	await page.goto('/projects/acme/tables/db1%24t');
-	await (
-		await openSetting(page, 'Rename, protect or drop')
-	)
-		.getByRole('button', { name: 'Deregister' })
-		.click();
+	await seed(page, nestedRoutes());
+	await page.goto(`/projects/acme/tables/${NESTED}`);
+	const danger = await openSetting(page, 'Rename, protect or drop');
+	await danger.getByRole('button', { name: 'Deregister' }).click();
 	const dialog = page.getByRole('alertdialog', { name: 'Deregister table t' });
 	await expect(dialog).toContainText('Its data stays where it is');
-	await dialog.getByLabel('Type t to confirm').fill('t');
-	await dialog.getByRole('button', { name: 'Deregister', exact: true }).click();
-	await expect.poll(() => callTo(page, `/v1/table/${TABLE}/deregister`)).toBeDefined();
+	await confirmDanger(page, 'Deregister');
+	await expect(page).toHaveURL(/\/projects\/acme\/namespaces\/db1%24ns$/);
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
-	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
+	await expect(toast(page)).toContainText('Deregistered db1 › ns › t');
+	expect(await callTo(page, `/v1/table/${NESTED}/deregister`)).toBeDefined();
 });
 
 test('cancelling a drop drops nothing', async ({ page }) => {
@@ -1209,7 +1460,7 @@ test('a refused drop says so in its dialog and stays on the page', async ({ page
 	await dialog.getByLabel('Type t to confirm').fill('t');
 	await dialog.getByRole('button', { name: 'Drop table' }).click();
 	await expect(dialog.getByRole('alert')).toHaveText(
-		'You may not drop this table: that is its modifier’s.',
+		'You may not drop this table: only a modifier or an owner of it may.',
 	);
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t$/);
 });
@@ -1233,20 +1484,27 @@ test('a person renames a table and lands on its page under the new name', async 
 });
 
 test('a rename to a name already taken says so and stays on the page', async ({ page }) => {
-	// The catalog answers 409 when the new name is taken.
 	await seed(page, {
-		[`POST /v1/table/${TABLE}/rename`]: { status: 409, body: { detail: 'conflict' } },
+		[`POST /v1/table/${TABLE}/rename`]: {
+			status: 409,
+			body: { code: 5, detail: 'table already exists: db1.other' },
+		},
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	const danger = await openSetting(page, 'Rename, protect or drop');
 	await danger.getByLabel('Rename table to').fill('other');
 	await danger.getByRole('button', { name: 'Rename' }).click();
-	await expect(danger.getByRole('alert')).toHaveText('A table named db1$other already exists.');
+	await expect(danger.getByRole('alert')).toHaveText(
+		'Its namespace already has a table of that name.',
+	);
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t$/);
 	await expect(page.getByRole('heading', { name: 'db1 › t' })).toBeVisible();
 });
 
-test('the protection toggle sits beside the drop, reads the flag and sets it', async ({ page }) => {
+/** The name of the switch in the panel that renames, protects and drops. */
+const PROTECTED = 'Protected';
+
+test('a person protects a table, which then offers no drop and says why', async ({ page }) => {
 	await seed(page, {
 		[`GET /management/v1/table/${TABLE}/protection`]: {
 			id: 'db1$t',
@@ -1261,9 +1519,10 @@ test('the protection toggle sits beside the drop, reads the flag and sets it', a
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	const danger = await openSetting(page, 'Rename, protect or drop');
-	const toggle = danger.getByRole('switch', { name: 'Protected from a drop' });
+	const toggle = danger.getByRole('switch', { name: PROTECTED });
+	const drop = danger.getByRole('button', { name: 'Drop table' });
 	await expect(toggle).not.toBeChecked();
-	await expect(danger.getByRole('button', { name: 'Drop table' })).toBeVisible();
+	await expect(drop).toBeEnabled();
 	await toggle.click();
 	await expect
 		.poll(async () =>
@@ -1274,6 +1533,13 @@ test('the protection toggle sits beside the drop, reads the flag and sets it', a
 		)
 		.toEqual({ protected: true });
 	await expect(toggle).toBeChecked();
+	for (const name of ['Rename', 'Deregister', 'Drop table']) {
+		const button = danger.getByRole('button', { name });
+		await expect(button).toBeDisabled();
+		await expect(button).toHaveAccessibleDescription(
+			'The table is protected. Clear its protection first.',
+		);
+	}
 });
 
 const protectionPosts = async (page: Page): Promise<unknown[]> =>
@@ -1298,10 +1564,11 @@ test('clearing the protection waits for the table’s name, typed; one press sen
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	const danger = await openSetting(page, 'Rename, protect or drop');
-	const toggle = danger.getByRole('switch', { name: 'Protected from a drop' });
+	const toggle = danger.getByRole('switch', { name: PROTECTED });
 	await expect(toggle).toBeChecked();
+	await expect(danger.getByTestId('table-protection')).toContainText('e2e protected it.');
 	await toggle.click();
-	const confirm = page.getByRole('alertdialog');
+	const confirm = page.getByRole('alertdialog', { name: 'Clear the protection of t' });
 	await expect(confirm.getByRole('button', { name: 'Clear protection' })).toBeDisabled();
 	expect(await protectionPosts(page)).toEqual([]);
 	await confirm.getByLabel(/Type .* to confirm/).fill('t');
@@ -1309,6 +1576,7 @@ test('clearing the protection waits for the table’s name, typed; one press sen
 	await expect.poll(() => protectionPosts(page)).toEqual([{ protected: false }]);
 	await expect(confirm).toBeHidden();
 	await expect(toggle).not.toBeChecked();
+	await expect(danger.getByRole('button', { name: 'Drop table' })).toBeEnabled();
 });
 
 test('a refused clear of the protection says so in its dialog, and the switch stays on', async ({
@@ -1324,13 +1592,13 @@ test('a refused clear of the protection says so in its dialog, and the switch st
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	const danger = await openSetting(page, 'Rename, protect or drop');
-	const toggle = danger.getByRole('switch', { name: 'Protected from a drop' });
+	const toggle = danger.getByRole('switch', { name: PROTECTED });
 	await toggle.click();
 	const confirm = page.getByRole('alertdialog');
 	await confirm.getByLabel(/Type .* to confirm/).fill('t');
 	await confirm.getByRole('button', { name: 'Clear protection' }).click();
-	await expect(confirm.getByRole('alert')).toContainText(
-		'You may not change this table’s protection',
+	await expect(confirm.getByRole('alert')).toHaveText(
+		'You may not change this table’s protection: only a modifier or an owner of it may.',
 	);
 	await expect.poll(() => protectionPosts(page)).toEqual([{ protected: false }]);
 	await page.keyboard.press('Escape');
@@ -1343,7 +1611,7 @@ test('a refused protection write leaves the switch at the table’s own state', 
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	const danger = await openSetting(page, 'Rename, protect or drop');
-	const toggle = danger.getByRole('switch', { name: 'Protected from a drop' });
+	const toggle = danger.getByRole('switch', { name: PROTECTED });
 	await toggle.click();
 	await expect(danger.getByRole('alert')).toContainText(
 		'You may not change this table’s protection',
@@ -1362,7 +1630,9 @@ test('a person updates the rows a filter matches, and reads how many changed', a
 	await expect
 		.poll(() => bodyOf(page, `/v1/table/${TABLE}/update`))
 		.toEqual({ predicate: 'id > 3', updates: [['name', "'x'"]] });
-	await expect(section).toContainText('Updated 2 rows → v4.');
+	await expect(section).toContainText(
+		'Updated 2 rows. That is v4, and the version before it can be restored, on Versions.',
+	);
 });
 
 test('a half-filled column and new value blocks the update with an inline hint', async ({
@@ -1420,7 +1690,9 @@ test('deleting rows waits for the table’s name, typed', async ({ page }) => {
 		.poll(() => bodyOf(page, `/v1/table/${TABLE}/delete`))
 		.toEqual({ predicate: 'id = 9' });
 	// The answer to a delete has no row count.
-	await expect(section).toContainText('Deleted rows matching the predicate → v5.');
+	await expect(section).toContainText(
+		'Deleted the rows where id = 9. That is v5, and the version before it can be restored, on Versions.',
+	);
 	// A second delete asks for the name again.
 	await expect(confirm).toHaveCount(0);
 	await section.getByRole('button', { name: 'Delete rows' }).click();
@@ -1484,7 +1756,7 @@ test('a declared table says so, reads no data door, and offers only its first wr
 	const state = page.getByTestId('declared-table');
 	await expect(state).toContainText('Declared, waiting for its first write');
 	await expect(page.getByRole('tab')).toHaveCount(0);
-	await expect(page.getByText('Catalog unreachable')).toHaveCount(0);
+	await expect(page.getByTestId('read-failed')).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Add column' })).toHaveCount(0);
 	expect(sent).toEqual(['/v1/table/db1%24fresh/describe']);
 	await state.getByLabel('First rows, as a JSON array of objects').fill('[{"id": 1}]');
@@ -1499,16 +1771,16 @@ const TRASH_ENTRY = {
 	uuid: '7c1d2e3f-0000-4000-8000-000000000075',
 	location: 's3://lance-catalog/db1$dropped',
 	dropped_by: 'dex~08a8684b-db88-4b73-90a9-3cd1661f5431',
-	dropped_at: '2026-08-01T09:15:00Z',
-	expires_at: '2026-08-08T09:15:00Z',
+	dropped_at: '2023-08-01T09:15:00Z',
+	expires_at: '2099-08-08T09:15:00Z',
 };
 
 /** An earlier table of the same name, dropped too. */
 const EARLIER_ENTRY = {
 	...TRASH_ENTRY,
 	uuid: '7c1d2e3f-0000-4000-8000-000000000074',
-	dropped_at: '2026-07-30T09:15:00Z',
-	expires_at: '2026-08-06T09:15:00Z',
+	dropped_at: '2023-07-30T09:15:00Z',
+	expires_at: '2099-08-06T09:15:00Z',
 };
 
 const notRegistered: Record<string, unknown> = {
@@ -1516,90 +1788,119 @@ const notRegistered: Record<string, unknown> = {
 };
 
 /** A dropped table that can still be restored. */
-const droppedRoutes = (): Record<string, unknown> => ({
+const inTheTrash = (): Record<string, unknown> => ({
 	...notRegistered,
 	[`GET /management/v1/table/${GONE}/tasks`]: { trash: [EARLIER_ENTRY, TRASH_ENTRY] },
 });
 
-test('a dropped-but-recoverable table offers undrop, with the real deadline', async ({ page }) => {
-	await seed(page, droppedRoutes());
+test('a dropped table’s page says who dropped it and until when it can be restored, and offers that only in time', async ({
+	page,
+}) => {
+	await seed(page, inTheTrash());
 	await page.goto(`/projects/acme/tables/${GONE}`);
 
-	const panel = page.getByRole('region', { name: /still recoverable/ });
-	await expect(panel).toBeVisible();
-	await expect(panel).toContainText('still recoverable');
-	await expect(panel).toContainText('s3://lance-catalog/db1$dropped');
-	await expect(panel).toContainText('recoverable until 2026-08-08 09:15:00 UTC');
+	const dropped = page.getByTestId('dropped-table');
+	await expect(dropped.getByRole('heading')).toContainText(
+		'This table was dropped, and can be restored until 8 Aug 2099, 09:15',
+	);
 	// The catalog knows no name for this principal, so its key is shown.
-	await expect(panel).toContainText(TRASH_ENTRY.dropped_by);
-	await expect(panel.getByRole('button', { name: `Copy ${TRASH_ENTRY.dropped_by}` })).toBeVisible();
-	await expect(panel.getByRole('button', { name: 'Undrop this table' })).toBeVisible();
+	await expect(dropped).toContainText(`${TRASH_ENTRY.dropped_by} dropped it on 1 Aug 2023, 09:15.`);
+	await expect(
+		dropped.getByRole('button', { name: `Copy ${TRASH_ENTRY.dropped_by}` }),
+	).toBeVisible();
+	await expect(dropped.getByRole('button', { name: 'Restore this table' })).toBeVisible();
 
-	// The catalog refuses an undrop past the deadline.
+	// The catalog refuses a restore past the deadline.
 	await seed(page, {
-		[`GET /management/v1/table/${GONE}/tasks`]: { trash: [{ ...TRASH_ENTRY, expired: true }] },
+		[`GET /management/v1/table/${GONE}/tasks`]: {
+			trash: [{ ...TRASH_ENTRY, expires_at: '2023-08-08T09:15:00Z', expired: true }],
+		},
 	});
 	await page.reload();
-	await expect(page.getByRole('region', { name: /can no longer be recovered/ })).toContainText(
-		'was recoverable until 2026-08-08 09:15:00 UTC',
+	await expect(dropped.getByRole('heading')).toHaveText(
+		'This table was dropped, and it is too late to restore it',
 	);
-	await expect(page.getByRole('button', { name: 'Undrop this table' })).toHaveCount(0);
+	await expect(dropped).toContainText('It could be restored until 8 Aug 2023, 09:15.');
+	await expect(page.getByRole('button', { name: 'Restore this table' })).toHaveCount(0);
 });
 
-test('a trash record the console cannot read is said to be unreadable, not that the data is gone', async ({
+test('a trash record that could not be read is said to be unread, not that the table is gone', async ({
 	page,
 }) => {
 	// Only a 404 means that nothing can be restored. After any other failure the table may still be in the trash.
 	await seed(page, {
 		...notRegistered,
-		[`GET /management/v1/table/${GONE}/tasks`]: {
-			status: 500,
-			body: { detail: 'trash store unreachable' },
-		},
+		[`GET /management/v1/table/${GONE}/tasks`]: { status: 500, body: { detail: 'Internal' } },
 	});
 	await page.goto(`/projects/acme/tables/${GONE}`);
 
-	const panel = page.getByRole('status').filter({ hasText: 'Could not read this table' });
-	await expect(panel).toBeVisible();
-	await expect(panel).toContainText('Could not read this table');
-	await expect(panel).toContainText('trash store unreachable');
+	const unread = page.getByTestId('read-failed');
+	await expect(unread).toContainText(
+		'The catalog does not know this table. Whether its trash holds it could not be read: the catalog failed (HTTP 500).',
+	);
 	await expect(page.getByTestId('table-not-visible')).toHaveCount(0);
+
+	await seed(page, inTheTrash());
+	await unread.getByRole('button', { name: 'Try again' }).click();
+	await expect(page.getByTestId('dropped-table')).toBeVisible();
+	await expect(unread).toHaveCount(0);
 });
 
-test('a person undrops a table, and it opens again', async ({ page }) => {
-	await seed(page, {
-		...droppedRoutes(),
-		[`POST /management/v1/table/${GONE}/undrop`]: { location: TRASH_ENTRY.location },
-	});
-	await page.goto(`/projects/acme/tables/${GONE}`);
-	await expect(page.getByRole('region', { name: /still recoverable/ })).toBeVisible();
-
-	// The newest drop of the name.
-	const undrop = `/management/v1/table/${GONE}/undrop?uuid=${TRASH_ENTRY.uuid}`;
-	expect(await callTo(page, undrop)).toBeUndefined();
-	await seed(page, {
+test('a person restores a dropped table from its page, and it opens again', async ({ page }) => {
+	const undrop = `/management/v1/table/${GONE}/undrop`;
+	await seed(page, { ...inTheTrash(), [`POST ${undrop}`]: { location: TRASH_ENTRY.location } });
+	await thenAnswer(page, undrop, {
 		[`POST /v1/table/${GONE}/describe`]: { ...DESCRIBE, location: TRASH_ENTRY.location },
 	});
-	await page.getByRole('button', { name: 'Undrop this table' }).click();
+	await page.goto(`/projects/acme/tables/${GONE}`);
+	await page.getByRole('button', { name: 'Restore this table' }).click();
 	await expect(page.getByRole('heading', { name: 'Schema' })).toBeVisible();
-	await expect(page.getByRole('region', { name: /still recoverable/ })).toHaveCount(0);
-	await expect.poll(async () => await callTo(page, undrop)).not.toBeUndefined();
+	await expect(page.getByTestId('dropped-table')).toHaveCount(0);
+	await expect(toast(page)).toContainText('Restored db1 › dropped');
+	// The newest drop of the name.
+	expect(await callTo(page, `${undrop}?uuid=${TRASH_ENTRY.uuid}`)).toBeDefined();
 });
 
-test('a refused undrop shows the catalog’s reason, and can be tried again', async ({ page }) => {
+test('a refused restore says why, and can be tried again', async ({ page }) => {
 	await seed(page, {
-		...droppedRoutes(),
+		...inTheTrash(),
 		[`POST /management/v1/table/${GONE}/undrop`]: {
 			status: 403,
-			body: { detail: 'can_delete required on table:db1$dropped' },
+			body: { detail: 'can_drop required on table:db1$dropped' },
 		},
 	});
 	await page.goto(`/projects/acme/tables/${GONE}`);
-	await page.getByRole('button', { name: 'Undrop this table' }).click();
+	const restore = page.getByRole('button', { name: 'Restore this table' });
+	await restore.click();
+	await expect(page.getByTestId('undrop-problem')).toHaveText(
+		'You may not restore this table: only a modifier or an owner of it may.',
+	);
+	await expect(restore).toBeEnabled();
+});
 
-	await expect(page.getByTestId('undrop-problem')).toContainText('can_delete required');
-	// The panel stays, so that the reader can try again.
-	await expect(page.getByRole('region', { name: /still recoverable/ })).toBeVisible();
+test('a restore that nothing confirms says so over what was read before, which is read again on asking', async ({
+	page,
+}) => {
+	await page.clock.install();
+	await seed(page, inTheTrash());
+	await page.goto(`/projects/acme/tables/${GONE}`);
+	const restore = page.getByRole('button', { name: 'Restore this table' });
+	await expect(restore).toBeVisible();
+	// The page would read it again by itself too.
+	await page.clock.pauseAt(Date.now() + 10_000);
+	await catalogDown(page);
+	await restore.click();
+	const outOfDate = page.getByTestId('out-of-date');
+	await expect(outOfDate).toContainText('what you see may be out of date');
+	await expect(page.getByTestId('undrop-problem')).toHaveText(
+		'Not confirmed: the catalog failed (HTTP 503), so it may have been restored. Reload to see.',
+	);
+
+	await catalogUp(page);
+	await seed(page, { [`POST /v1/table/${GONE}/describe`]: DESCRIBE });
+	await outOfDate.getByRole('button', { name: 'Try again' }).click();
+	await expect(page.getByRole('heading', { name: 'Schema' })).toBeVisible();
+	await expect(outOfDate).toHaveCount(0);
 });
 
 test('a missing table reads as one the reader may not see, and is offered no recovery', async ({
@@ -1613,8 +1914,8 @@ test('a missing table reads as one the reader may not see, and is offered no rec
 	await expect(page.getByTestId('table-not-visible')).toHaveText(
 		`No table ${decodeURIComponent(GONE)} that you can see: it does not exist, or you hold no grant on it.`,
 	);
-	await expect(page.getByRole('region', { name: /still recoverable/ })).toHaveCount(0);
-	await expect(page.getByText('Could not read this table')).toHaveCount(0);
+	await expect(page.getByTestId('dropped-table')).toHaveCount(0);
+	await expect(page.getByTestId('read-failed')).toHaveCount(0);
 });
 
 test('Connect copies the reader’s own token, says what it carries and when it ends, and shows it nowhere', async ({

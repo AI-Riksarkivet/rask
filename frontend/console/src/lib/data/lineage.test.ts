@@ -1,137 +1,190 @@
 import { describe, expect, it } from 'vitest';
 
-import { lineageGraph, type TableLineage } from './lineage';
+import {
+	lineageOf,
+	summaryOf,
+	within,
+	type LineageDrawing,
+	type LinkCommit,
+	type TableLineage,
+} from './lineage';
 
-const ROOT = 'u-root';
-const href = (name: string): string => `/catalog/tables/${encodeURIComponent(name)}`;
-const runHref = (name: string, version: number, branch: string | null): string =>
-	`${href(name)}@${version}${branch ? `@${branch}` : ''}`;
+const ROOT = 'orders';
 
-function answer(
+/** A table whose uuid is its name, `depth` steps away; one that only a table not shown leads to has none. */
+const table = (uuid: string, depth: number | null, standing = true) => ({
+	uuid,
+	name: `acme$silver$${uuid}`,
+	standing,
+	depth,
+	via_hidden: depth === null,
+});
+
+const by = (job: string | null, version: number, author = 'dex~alice'): LinkCommit => ({
+	version,
+	committed_at: `2026-12-${String(version).padStart(2, '0')}T10:00:00Z`,
+	author,
+	job,
+	job_namespace: job === null ? null : 'pipelines',
+});
+
+const link = (input: string, output: string, commit: LinkCommit | null) => ({
+	input,
+	output,
+	commit,
+});
+
+const answer = (
 	direction: TableLineage['direction'],
 	tables: TableLineage['tables'],
 	links: TableLineage['links'],
-): TableLineage {
-	return {
-		table: 'acme$silver$t',
-		uuid: ROOT,
-		direction,
-		depth: 20,
-		tables,
-		links,
-		complete: true,
-	};
+): TableLineage => ({
+	table: `acme$silver$${ROOT}`,
+	uuid: ROOT,
+	direction,
+	depth: 20,
+	tables,
+	links,
+	complete: true,
+});
+
+/** Each arrow as `from > to` with what it says. A job is named with the tables it wrote, which tells two apart. */
+function arrows({ jobs, arrows: drawn }: LineageDrawing): string[] {
+	const names = new Map(
+		jobs.map(({ id, job, wrote }) => [id, `[${job ?? 'unnamed'} into ${[...wrote.keys()]}]`]),
+	);
+	const named = (id: string): string => names.get(id) ?? id;
+	return drawn
+		.map(({ source, target, says, back }) => {
+			const words = says === null || typeof says === 'string' ? says : `v${says.commit.version}`;
+			return `${named(source)} > ${named(target)}${words ? `: ${words}` : ''}${back ? ' (back)' : ''}`;
+		})
+		.toSorted();
 }
 
-const COMMIT = {
-	version: 4,
-	committed_at: '2026-12-01T10:00:00Z',
-	job: 'clean',
-	operation: 'Append',
-	run_id: 'run-1',
-	author: 'user:alice',
-};
-
-describe('lineageGraph', () => {
-	it('places what the table was written from left of it and what was written from it right, each edge from input to output with its commit', () => {
+describe('a table’s lineage', () => {
+	it('runs from what was read through each job, once, to what it wrote, as far as asked', () => {
 		const up = answer(
 			'upstream',
-			[{ uuid: 'u-a', name: 'acme$bronze$a', standing: true, depth: 1, via_hidden: false }],
-			[{ output: ROOT, input: 'u-a', commit: COMMIT }],
+			[table('lines', 1), table('people', 1), table('raw', 2), table('dump', 3)],
+			[
+				// Two versions of one table by one job, each reading another table.
+				link('lines', ROOT, by('clean', 4)),
+				link('people', ROOT, by('clean', 6)),
+				// One job that wrote two tables from the same one.
+				link('raw', 'lines', by('split', 2)),
+				link('raw', 'people', by('split', 3)),
+				link('dump', 'raw', by('load', 1)),
+			],
 		);
 		const down = answer(
 			'downstream',
-			[{ uuid: 'u-b', name: 'acme$gold$b', standing: true, depth: 1, via_hidden: false }],
-			[{ output: 'u-b', input: ROOT, commit: { ...COMMIT, job: null } }],
+			[table('report', 1), table('extract', 1)],
+			[link(ROOT, 'report', by(null, 7)), link(ROOT, 'extract', by(null, 8))],
 		);
 
-		const { nodes, edges } = lineageGraph(up, down, href, runHref);
+		const lineage = lineageOf(up, down)!;
 
-		const x = (id: string) => nodes.find((n) => n.id === id)?.position.x ?? NaN;
-		expect(x('u-a')).toBeLessThan(x(ROOT));
-		expect(x(ROOT)).toBeLessThan(x('u-b'));
-		expect(nodes.find((n) => n.id === ROOT)?.data).toMatchObject({ focus: true });
-		expect(nodes.find((n) => n.id === ROOT)?.data.href).toBeUndefined();
-		expect(nodes.find((n) => n.id === 'u-a')?.data.href).toBe('/catalog/tables/acme%24bronze%24a');
-		expect(
-			edges.map((e) => [e.source, e.target, e.data?.step, e.data?.run, e.data?.runHref]),
-		).toEqual([
-			['u-a', ROOT, 'clean', 'run-1', '/catalog/tables/acme%24silver%24t@4'],
-			// This commit names no job.
-			[ROOT, 'u-b', 'Append', 'run-1', '/catalog/tables/acme%24gold%24b@4'],
+		const oneStep = [
+			'[clean into orders] > orders: v6',
+			// Two writes that name no job are not known to be one piece of work.
+			'[unnamed into extract] > extract: v8',
+			'[unnamed into report] > report: v7',
+			'lines > [clean into orders]',
+			'orders > [unnamed into extract]',
+			'orders > [unnamed into report]',
+			'people > [clean into orders]',
+		];
+		const twoSteps = [
+			...oneStep,
+			'[split into lines,people] > lines: v2',
+			'[split into lines,people] > people: v3',
+			'raw > [split into lines,people]',
+		];
+		expect(arrows(within(lineage, 1))).toEqual(oneStep.toSorted());
+		expect(arrows(within(lineage, 2))).toEqual(twoSteps.toSorted());
+		expect(arrows(within(lineage, Infinity))).toEqual(
+			[...twoSteps, '[load into raw] > raw: v1', 'dump > [load into raw]'].toSorted(),
+		);
+		expect(within(lineage, 1).tables.map(({ uuid }) => uuid)).toEqual([
+			'extract',
+			'lines',
+			ROOT,
+			'people',
+			'report',
 		]);
+		expect(lineage.steps).toBe(3);
+		expect(summaryOf(lineage)).toEqual({
+			sources: 2,
+			readItself: false,
+			cloneOf: null,
+			jobs: ['clean'],
+			someUnnamed: false,
+			last: '2026-12-06T10:00:00Z',
+			written: 2,
+		});
 	});
 
-	it('joins a table reached only through a hidden one to the page’s table by a broken edge, in a band below the tables seen', () => {
+	it('joins a table that only a hidden one leads to by a broken line, and by none where a visible link leads there', () => {
 		const up = answer(
 			'upstream',
-			[{ uuid: 'u-far', name: 'acme$raw$far', standing: true, depth: null, via_hidden: true }],
-			[],
+			[table('far', null), table('ring-a', null), table('ring-b', null)],
+			[link('ring-b', 'ring-a', by('spin', 1)), link('ring-a', 'ring-b', by('spin', 2))],
 		);
-
-		const { nodes, edges } = lineageGraph(up, null, href, runHref);
-
-		expect(nodes.map((n) => n.id).sort()).toEqual(['u-far', ROOT].sort());
-		expect(edges).toHaveLength(1);
-		expect(edges[0]).toMatchObject({ source: 'u-far', target: ROOT, data: { broken: true } });
-		expect(nodes.find((n) => n.id === 'u-far')?.data.viaHidden).toBe(true);
-		const at = (id: string) => nodes.find((n) => n.id === id)?.position ?? { x: NaN, y: NaN };
-		expect(at('u-far').x).toBeLessThan(at(ROOT).x);
-		expect(at('u-far').y).toBeGreaterThan(at(ROOT).y);
-	});
-
-	it('draws no broken edge for a hidden-path table a visible link already leads towards the page’s table', () => {
 		const down = answer(
 			'downstream',
-			[
-				{ uuid: 'u-near', name: 'acme$gold$near', standing: true, depth: null, via_hidden: true },
-				{ uuid: 'u-next', name: 'acme$gold$next', standing: true, depth: null, via_hidden: true },
-			],
-			[{ output: 'u-next', input: 'u-near', commit: COMMIT }],
+			[table('near', null), table('next', null)],
+			[link('near', 'next', by('sum', 3))],
 		);
 
-		const { nodes, edges } = lineageGraph(null, down, href, runHref);
+		const lineage = lineageOf(up, down)!;
 
-		expect(edges.filter((e) => e.data?.broken).map((e) => [e.source, e.target])).toEqual([
-			[ROOT, 'u-near'],
+		const broken = arrows(within(lineage, Infinity)).filter((arrow) => arrow.endsWith(': apart'));
+		// The ring leads only to itself, and one line is enough for it not to float.
+		expect(broken).toEqual([
+			'far > orders: apart',
+			'orders > near: apart',
+			'ring-a > orders: apart',
 		]);
-		const x = (id: string) => nodes.find((n) => n.id === id)?.position.x ?? NaN;
-		expect(x('u-near')).toBeLessThan(x('u-next'));
+		expect(arrows(within(lineage, 1))).toEqual([]);
 	});
 
-	it('gives a ring of hidden-path tables that lead only to one another a broken edge, so none floats', () => {
+	it('leads a table that read its own earlier version back into the job that wrote it', () => {
 		const up = answer(
 			'upstream',
-			[
-				{ uuid: 'u-p', name: 'acme$raw$p', standing: true, depth: null, via_hidden: true },
-				{ uuid: 'u-q', name: 'acme$raw$q', standing: true, depth: null, via_hidden: true },
-			],
-			[
-				{ output: 'u-p', input: 'u-q', commit: COMMIT },
-				{ output: 'u-q', input: 'u-p', commit: COMMIT },
-			],
+			[table('lines', 1)],
+			[link(ROOT, ROOT, by('fold', 5)), link('lines', ROOT, by('fold', 5))],
 		);
 
-		const { edges } = lineageGraph(up, null, href, runHref);
+		const lineage = lineageOf(up, null)!;
 
-		expect(edges.filter((e) => e.data?.broken)).toHaveLength(1);
+		expect(arrows(within(lineage, 1))).toEqual([
+			'[fold into orders] > orders: v5',
+			'lines > [fold into orders]',
+			'orders > [fold into orders] (back)',
+		]);
+		expect(summaryOf(lineage)).toMatchObject({ sources: 1, readItself: true, written: 0 });
 	});
 
-	it('links no table that no longer stands, and marks a clone’s link that no commit declares', () => {
+	it('joins a clone to each table whose files it reads with no job between, and names the one it was made of', () => {
+		// The catalog links a clone of a clone to both, in no order that tells them apart.
 		const up = answer(
 			'upstream',
-			[{ uuid: 'u-gone', name: 'acme$bronze$gone', standing: false, depth: 1, via_hidden: false }],
-			[{ output: ROOT, input: 'u-gone', commit: null }],
+			[table('first', 1), table('second', 1, false)],
+			[link('first', ROOT, null), link('second', ROOT, null), link('first', 'second', null)],
 		);
 
-		const { nodes, edges } = lineageGraph(up, null, href, runHref);
+		const lineage = lineageOf(up, null)!;
 
-		expect(nodes.find((n) => n.id === 'u-gone')?.data).toMatchObject({ standing: false });
-		expect(nodes.find((n) => n.id === 'u-gone')?.data.href).toBeUndefined();
-		expect(edges[0]?.data).toMatchObject({ clone: true, broken: false, run: null });
+		expect(arrows(within(lineage, 1))).toEqual(['first > orders: clone', 'second > orders: clone']);
+		expect(summaryOf(lineage)).toMatchObject({
+			sources: 0,
+			cloneOf: { uuid: 'second', standing: false },
+			last: null,
+		});
 	});
 
-	it('draws nothing when neither door answered', () => {
-		expect(lineageGraph(null, null, href, runHref)).toEqual({ nodes: [], edges: [] });
+	it('is nothing when neither side could be read', () => {
+		expect(lineageOf(null, null)).toBeNull();
 	});
 });

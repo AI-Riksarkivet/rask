@@ -17,6 +17,7 @@ const ProvenanceInputSchema = mirrors<components['schemas']['ProvenanceInput']>(
 export const VersionProvenanceSchema = mirrors<components['schemas']['VersionProvenance']>()(
 	v.object({
 		table: v.string(),
+		uuid: v.string(),
 		version: v.number(),
 		branch: v.optional(v.nullable(v.string())),
 		operation: v.string(),
@@ -37,6 +38,15 @@ const NO_RECORDED_COMMIT = 'https://lance.org/problems/tableversionnotfounderror
 export function noRecordedCommit(failure: { status: number; type?: string }): boolean {
 	return failure.status === 404 && failure.type === NO_RECORDED_COMMIT;
 }
+
+/** The spec's code for a branch that the table does not have. */
+const NO_SUCH_BRANCH = 22;
+
+export const branchIsGone = ({ code }: { code?: number }): boolean => code === NO_SUCH_BRANCH;
+
+/** `v7`, or `v7 on exp` for a version of a branch, which counts its versions on its own. */
+export const versionName = (version: number, branch?: string | null): string =>
+	`v${version}${branch ? ` on ${branch}` : ''}`;
 
 /** The commit a table's address names, `null` where it names none; `branch` is absent for main. */
 export function commitIn(

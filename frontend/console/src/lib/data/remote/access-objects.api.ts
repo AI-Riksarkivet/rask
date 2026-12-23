@@ -166,8 +166,8 @@ export const grantAccess = command(
 			AccessGrantSchema,
 		);
 		if (mayHaveLanded(result)) {
-			void fetchAccess({ kind, id }).refresh();
-			void fetchAccessGraph({ kind, id }).refresh();
+			fetchAccess.refreshIfRead({ kind, id });
+			fetchAccessGraph.refreshIfRead({ kind, id });
 		}
 		return result;
 	},
@@ -191,8 +191,8 @@ export const revokeAccess = command(
 			AccessGrantSchema,
 		);
 		if (mayHaveLanded(result)) {
-			void fetchAccess({ kind, id }).refresh();
-			void fetchAccessGraph({ kind, id }).refresh();
+			fetchAccess.refreshIfRead({ kind, id });
+			fetchAccessGraph.refreshIfRead({ kind, id });
 		}
 		return result;
 	},

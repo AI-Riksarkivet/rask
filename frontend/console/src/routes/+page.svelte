@@ -81,7 +81,7 @@
 						{/each}
 					</ul>
 				{/if}
-				<div class="mt-2"><Button size="sm" onclick={() => reach?.retry()}>Retry</Button></div>
+				<div class="mt-2"><Button size="sm" onclick={() => reach?.retry()}>Try again</Button></div>
 			</Alert.Description>
 		</Alert.Root>
 	{:else if me !== null && projects.length > 0}

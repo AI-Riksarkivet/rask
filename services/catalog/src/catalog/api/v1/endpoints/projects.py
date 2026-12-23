@@ -617,9 +617,10 @@ async def delete_project(
     Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
     `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
 
-    Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
-    `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
-    `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
+    Refused with 409 while the project is protected, unless `force=true` (`protected` in the answer is its id), and while
+    it still has warehouses, which `holds` names. A deleted warehouse whose bucket still holds its data counts too.
+    Delete each with `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the
+    project.
 
     If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
     the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can

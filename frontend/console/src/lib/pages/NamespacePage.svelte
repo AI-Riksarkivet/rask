@@ -2,7 +2,7 @@
 	// A namespace's page. `scope` is its project, or null in the estate's own warehouse.
 	import Link from '#lib/Link.svelte';
 	import ObjectAccess from '#lib/access/ObjectAccess.svelte';
-	import { Subject } from '#lib/access/identity/index.ts';
+
 	import { Plus } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
@@ -34,8 +34,9 @@
 	} from '#lib/data/remote/namespace.api.ts';
 	import type { TrashEntry } from '#lib/data/remote/catalog.api.ts';
 	import { newestDrop } from '#lib/data/trash.ts';
-	import { formatZoned } from '@ui-kit/core/utils';
 	import CatalogName from '#lib/data/CatalogName.svelte';
+	import Trash from '#lib/data/Trash.svelte';
+	import Dropped from '#lib/data/Dropped.svelte';
 	import { KIND_ICONS } from '#lib/kind-icons.ts';
 	import { fetchWarehouse, fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
 	import ConnectSnippets from '#lib/data/ConnectSnippets.svelte';
@@ -46,6 +47,7 @@
 	import ExistingAncestors from './ExistingAncestors.svelte';
 	import { markMissing } from './missing-object.svelte.ts';
 	import NothingHere from '#lib/NothingHere.svelte';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 
 	let { scope, ns }: { scope: Scope; ns: string } = $props();
 
@@ -69,11 +71,8 @@
 	const tablesRead = $derived(reads.tables);
 	const tablesAnswer = $derived(tablesRead.current);
 	const tables = $derived(tablesAnswer?.ok ? tablesAnswer.data.tables.map((t) => t.name) : null);
-	const lastStatus = $derived(
-		tablesAnswer === undefined ? 0 : tablesAnswer.ok ? 200 : tablesAnswer.status,
-	);
-	const unauthorized = $derived(tables === null && lastStatus === 401);
-	const offline = $derived(tables === null && tablesAnswer !== undefined && lastStatus !== 401);
+	const failure = $derived(tablesAnswer?.ok === false ? tablesAnswer : null);
+	const unauthorized = $derived(failure?.status === 401);
 
 	const members = $derived((tables ?? []).filter((t) => parentNamespace(t) === ns).sort());
 	/** How many tables lie beneath a namespace of this one, however deep. */
@@ -114,12 +113,8 @@
 	const live = $derived(presence.kind === 'live');
 
 	const childrenRead = $derived(reads.children ?? (live ? fetchWarehouseNamespaces(ns) : null));
-	/** `null` when the listing failed. */
-	const children = $derived.by((): string[] | null => {
-		const res = childrenRead?.current;
-		if (res === undefined) return [];
-		return res.ok ? [...res.data.namespaces].sort() : null;
-	});
+	const childrenAnswer = $derived(childrenRead?.current);
+	const children = $derived(childrenAnswer?.ok ? [...childrenAnswer.data.namespaces].sort() : []);
 
 	// Read only for a namespace the reader can see: the catalog refuses the rest.
 	const policyRead = $derived(live ? fetchNamespacePolicy({ namespace: ns }) : null);
@@ -161,22 +156,20 @@
 				> to see this namespace.
 			</Alert.Title>
 		</Alert.Root>
-	{:else if offline}
-		<Alert.Root variant="destructive" size="sm" class="text-sm">
-			<Alert.Title>The catalog could not be reached (HTTP {lastStatus}).</Alert.Title>
-		</Alert.Root>
+	{:else if failure}
+		<ReadFailed what="The namespace" {failure} onretry={() => void tablesRead.refresh()} />
 	{:else if presence.kind === 'dropped'}
-		<Alert.Root variant="warning" class="my-6" data-testid="namespace-dropped">
-			<Alert.Title>This namespace was dropped</Alert.Title>
-			<Alert.Description>
-				Dropped by <Subject value={presence.entry.dropped_by} />
-				{`on ${formatZoned(presence.entry.dropped_at)}. ${presence.entry.expired ? 'It was recoverable until' : 'It stays recoverable until'} ${formatZoned(presence.entry.expires_at)}; its tables went with it.`}
-			</Alert.Description>
-		</Alert.Root>
-		<ExistingAncestors {scope} kind="namespace" id={ns} />
+		<div class="flex flex-col gap-4">
+			{#key presence.entry.uuid}
+				<Dropped entry={presence.entry} onrestored={() => describeRead.catch(() => undefined)} />
+			{/key}
+			<ExistingAncestors {scope} kind="namespace" id={ns} />
+		</div>
 	{:else if presence.kind === 'deactivated'}
-		<DeactivatedWarehouse warehouse={warehouseOf(ns)} />
-		<ExistingAncestors {scope} kind="namespace" id={ns} />
+		<div class="flex flex-col gap-4">
+			<DeactivatedWarehouse warehouse={warehouseOf(ns)} />
+			<ExistingAncestors {scope} kind="namespace" id={ns} />
+		</div>
 	{:else if presence.kind === 'not-visible'}
 		<Empty.Root size="sm" align="start" data-testid="namespace-not-visible">
 			<Empty.Title
@@ -185,11 +178,11 @@
 			<Empty.Content><ExistingAncestors {scope} kind="namespace" id={ns} /></Empty.Content>
 		</Empty.Root>
 	{:else if presence.kind === 'unavailable'}
-		<Alert.Root variant="destructive" size="sm" class="text-sm">
-			<Alert.Title
-				>Could not read namespace {ns} (HTTP {presence.status}): {presence.detail}</Alert.Title
-			>
-		</Alert.Root>
+		<ReadFailed
+			what="The namespace"
+			failure={presence}
+			onretry={() => void reads.describe.refresh()}
+		/>
 	{:else if tables === null || presence.kind === 'checking'}
 		<Spinner label="Reading the namespace…" showLabel />
 	{:else}
@@ -197,12 +190,14 @@
 		<!-- Hidden on the other tabs, so that a policy being typed is kept. -->
 		<div hidden={tab !== 'overview'}>
 			<WriteGateNote gates={gates.all} />
-			{#if children === null}
+			{#if childrenAnswer?.ok === false}
 				<section class="mb-7">
 					<h2 class="mb-2 text-base">Namespaces</h2>
-					<Alert.Root variant="destructive" size="sm" class="text-sm">
-						<Alert.Title>The namespaces under this one could not be listed.</Alert.Title>
-					</Alert.Root>
+					<ReadFailed
+						what="The namespaces in this one"
+						failure={childrenAnswer}
+						onretry={() => void childrenRead?.refresh()}
+					/>
 				</section>
 			{:else if children.length > 0}
 				<section class="mb-7">
@@ -247,9 +242,13 @@
 				{/if}
 			</section>
 
-			{#key ns}
-				<ObjectLabels kind="namespace" id={ns} />
-			{/key}
+			<Trash warehouse={warehouseOf(ns)} namespace={ns} {scope} />
+
+			<div class="mb-7">
+				{#key ns}
+					<ObjectLabels kind="namespace" id={ns} />
+				{/key}
+			</div>
 			{#if policyRead}
 				{#key ns}
 					<NamespacePolicy {ns} read={policyRead} changeable={gates.may('can_delete')} />

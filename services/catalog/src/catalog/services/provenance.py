@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.lineage_emit import NOT_WRITES
 from catalog.core.provenance_commits import Commit
 from catalog.core.rows import ProvenanceRow, ProvenanceTableRow
 from catalog.services import commit_rows
@@ -38,6 +39,7 @@ __all__ = [
     "Direction",
     "FoundLink",
     "ProjectCommit",
+    "RecordedCommit",
     "SeenTable",
     "Walk",
     "WalkedTable",
@@ -46,6 +48,7 @@ __all__ = [
     "declare",
     "derived_to_the_last",
     "first_declared",
+    "last_write",
     "link_clone",
     "link_clone_from_thread",
     "links_among",
@@ -414,6 +417,29 @@ async def commit_at(session: AsyncSession, table: UUID, *, ref: str | None, inca
     return rows.first()
 
 
+async def last_write(session: AsyncSession, table: UUID, *, ref: str | None, incarnation: str) -> ProvenanceRow | None:
+    """The newest recorded commit on a ref that changed the table's rows or columns, or `None`.
+
+    Args:
+        session: The session to read in.
+        table: The table's uuid.
+        ref: The branch, or `None` for main.
+        incarnation: Which branch of that name is meant, as for `commit_at`.
+    """
+    rows = await session.exec(
+        select(ProvenanceRow)
+        .where(
+            col(ProvenanceRow.table_uuid) == table,
+            col(ProvenanceRow.ref) == (ref or ""),
+            col(ProvenanceRow.incarnation) == (incarnation if ref else ""),
+            col(ProvenanceRow.operation).not_in(sorted(NOT_WRITES)),
+        )
+        .order_by(col(ProvenanceRow.version).desc())
+        .limit(1)
+    )
+    return rows.first()
+
+
 #: Answered from the index on `(table_uuid, recorded_at)` alone, which carries these three columns.
 _RECORDED_SINCE: Final = text("SELECT ref, incarnation, version FROM rask.provenance WHERE table_uuid = :table AND recorded_at >= :since")
 
@@ -437,20 +463,30 @@ class CommitWho(BaseModel):
     job: str | None = None
 
 
+class RecordedCommit(CommitWho):
+    """Who made a recorded commit, and the catalog's own name for its operation."""
+
+    recorded_operation: str
+
+
 #: The lateral `LIMIT` is there for the reason given at `_RECORDED_AMONG`.
 _COMMITS_AMONG: Final = text(
-    "SELECT asked.version, hit.author, hit.run_id, hit.job_namespace, hit.job FROM unnest(CAST(:versions AS bigint[])) AS asked(version)"
-    " CROSS JOIN LATERAL (SELECT p.author, p.run_id, p.job_namespace, p.job FROM rask.provenance AS p WHERE p.table_uuid = :table"
+    "SELECT asked.version, hit.operation, hit.author, hit.run_id, hit.job_namespace, hit.job"
+    " FROM unnest(CAST(:versions AS bigint[])) AS asked(version)"
+    " CROSS JOIN LATERAL (SELECT p.operation, p.author, p.run_id, p.job_namespace, p.job FROM rask.provenance AS p WHERE p.table_uuid = :table"
     " AND p.ref = :ref AND p.incarnation = :incarnation AND p.version = asked.version LIMIT 1) AS hit"
 )
 
 
-async def commits_among(session: AsyncSession, table: UUID, *, versions: Sequence[int]) -> dict[int, CommitWho]:
-    """Who made each of `versions` on `table`'s main. A version the catalog did not record is left out."""
+async def commits_among(session: AsyncSession, table: UUID, *, versions: Sequence[int]) -> dict[int, RecordedCommit]:
+    """Who made each of `versions` on `table`'s main, and by which operation. A version the catalog did not record is left out."""
     if not versions:
         return {}
     rows = await _execute(session, _COMMITS_AMONG, {"table": table, "ref": "", "incarnation": "", "versions": list(versions)})
-    return {int(row.version): CommitWho(author=row.author, run_id=row.run_id, job_namespace=row.job_namespace, job=row.job) for row in rows}
+    return {
+        int(row.version): RecordedCommit(recorded_operation=row.operation, author=row.author, run_id=row.run_id, job_namespace=row.job_namespace, job=row.job)
+        for row in rows
+    }
 
 
 class CommitKey(BaseModel):

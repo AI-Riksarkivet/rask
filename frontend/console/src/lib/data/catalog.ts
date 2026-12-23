@@ -15,10 +15,10 @@ import {
 } from '#lib/api/client.ts';
 import type { EffectivePolicy, Policy } from '#lib/policies.ts';
 import { command } from '#lib/reads.svelte.ts';
-import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';
-import { namespaceTables } from '#lib/remote/warehouses.api.ts';
+import { catalogPath } from '#lib/catalog-trail.ts';
 import { CATALOG_API } from '#lib/upstreams.ts';
 import type { PreviewChoice } from './preview-choice.ts';
+import type { VersionProvenance } from './provenance.ts';
 
 const stringMap = v.optional(v.nullable(v.record(v.string(), v.string())));
 /** The fields the table page reads. The schema's fields are passed on unparsed. */
@@ -64,6 +64,8 @@ export type TableDetail = {
 	indexes: TableIndexes | PartError | null;
 	/** `null` where the table is only declared, so that nothing was read. */
 	policy: TablePolicy | PartError | null;
+	/** `null` where the catalog recorded no write. */
+	lastWrite: VersionProvenance | PartError | null;
 	format?: { name: string; storage_version: string };
 	/** The table is declared and holds no version yet: no part was read. */
 	declared?: boolean;
@@ -100,18 +102,22 @@ export const queryTableRows = (
 
 export type GcBounds = { retention_days?: number | null; retain_versions?: number | null };
 export type GcPreview = components['schemas']['GcPreview'];
-export type GcRunResult = components['schemas']['GcRunResult'];
 
-/** One version in the commit log. Beside these fields a row carries whichever detail fields its Lance operation
- * has, with a list given as its length. */
+/** One version of a table. Beside these fields a row carries whichever details Lance records for its operation, with a list
+ *  given as its length. */
 const HistoryRowSchema = v.looseObject({
 	version: v.number(),
-	// Parse it with `committedAt` in `history.ts` only: `new Date()` reads a time without an offset as local.
-	timestamp: v.optional(v.nullable(v.string())),
-	// Lance's name for it (`Append`, `Overwrite`), or `null` when the transaction file could not be read.
+	timestamp: v.string(),
+	// Lance's name for it (`Append`, `Overwrite`); absent when the transaction could not be read.
 	operation: v.optional(v.nullable(v.string())),
+	// The catalog's own name (`insert`, `compact_table`); absent, like the author and the run, where it recorded nothing.
+	recorded_operation: v.optional(v.nullable(v.string())),
+	rows: v.optional(v.nullable(v.number())),
+	rows_changed: v.optional(v.nullable(v.number())),
+	files: v.optional(v.nullable(v.number())),
+	files_changed: v.optional(v.nullable(v.number())),
+	predicate: v.optional(v.nullable(v.string())),
 	schema_set: v.optional(v.nullable(v.boolean())),
-	// Who committed it, and the run and job the writer named; absent where the catalog recorded none.
 	author: v.optional(v.nullable(v.string())),
 	job: v.optional(v.nullable(v.string())),
 	job_namespace: v.optional(v.nullable(v.string())),
@@ -146,23 +152,18 @@ interface RowsWrite {
 }
 
 /** Creates a table from its first rows, or fills one that was only declared. Needs `can_create_table` on the
- * parent namespace. */
+ * parent namespace. It refreshes nothing, so its caller must (`tablesChanged`). */
 export const createTableWithRows = command(
-	({ table }: RowsWrite) => `Create table ${table} with rows`,
+	({ table }: RowsWrite) => `Create table ${catalogPath(table)} with rows`,
 	'unchecked',
-	async ({ table, arrow, key }: RowsWrite) => {
-		const result = await requestBytes(`v1/table/${enc(table)}/create`, arrow as BodyInit, key);
-		// The warehouse tree reads the namespace's table listing.
-		const namespace = parentNamespaceOrNull(table);
-		if (result.ok && namespace !== null) namespaceTables.refreshIfRead(namespace);
-		return result;
-	},
+	async ({ table, arrow, key }: RowsWrite) =>
+		requestBytes(`v1/table/${enc(table)}/create`, arrow as BodyInit, key),
 );
 
 /** Appends rows. Needs `can_write_data`. A table that was only declared answers 404: its first rows go through
  * {@link createTableWithRows}. */
 export const insertRows = command(
-	({ table }: RowsWrite) => `Insert rows into table ${table}`,
+	({ table }: RowsWrite) => `Insert rows into table ${catalogPath(table)}`,
 	'unchecked',
 	async ({ table, arrow, key }: RowsWrite) =>
 		requestBytes(`v1/table/${enc(table)}/insert?mode=append`, arrow as BodyInit, key),

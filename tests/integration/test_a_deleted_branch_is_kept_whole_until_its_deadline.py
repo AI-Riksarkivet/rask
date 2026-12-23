@@ -38,6 +38,7 @@ _TABLE = "lance_catalog$db$t"
 _BRANCH = "team/work"
 _DELETE = f"/v1/table/{_TABLE}/branches/delete"
 _RESTORE = f"/management/v1/table/{_TABLE}/branches/restore"
+_LIST_DELETED = f"/management/v1/table/{_TABLE}/branches/deleted/list"
 _ERASURE = f"/management/v1/table/{_TABLE}/erasure"
 
 
@@ -145,15 +146,15 @@ def test_a_branch_a_deleted_one_was_cut_from_is_not_deleted_while_that_one_is_ke
 
 
 @pytest.mark.parametrize(
-    ("grace_days", "hiding", "purge"),
+    ("grace_days", "hiding", "purge", "told"),
     [
-        pytest.param("0", "true", None, id="the warehouse keeps nothing"),
-        pytest.param("1", "false", None, id="hiding branches is switched off"),
-        pytest.param("1", "true", "true", id="the caller asks for it gone now"),
+        pytest.param("0", "true", None, 0, id="the warehouse keeps nothing"),
+        pytest.param("1", "false", None, 0, id="hiding branches is switched off"),
+        pytest.param("1", "true", "true", 1, id="the caller asks for it gone now"),
     ],
 )
-def test_a_branch_delete_that_keeps_nothing_destroys_the_branch_at_once(
-    grace_days: str, hiding: str, purge: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_branch_delete_that_keeps_nothing_destroys_the_branch_at_once(  # noqa: PLR0913 — the case and what it leaves
+    grace_days: str, hiding: str, purge: str | None, told: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("LANCE_BRANCH_TRASH_ENABLED", hiding)
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch, grace_days=grace_days) as catalog:
@@ -162,6 +163,7 @@ def test_a_branch_delete_that_keeps_nothing_destroys_the_branch_at_once(
         deleted = catalog.post(_DELETE, params={} if purge is None else {"purge": purge}, json={"name": _BRANCH})
 
         assert (deleted.status_code, kept.exists(), catalog.post(_RESTORE, json={"name": _BRANCH}).status_code) == (200, False, 404)
+        assert catalog.post(_LIST_DELETED, json={}).json() == {"branches": [], "grace_days": told}
 
 
 def test_a_deleted_branch_past_its_deadline_is_deleted_for_good(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
@@ -560,10 +562,10 @@ def test_a_tables_deleted_branches_are_listed_until_their_deadline(
         assert catalog.post(_DELETE, json={"name": _BRANCH}).status_code == 200
         monkeypatch.setitem(app.dependency_overrides, get_clock, lambda: lambda: asked_at)
 
-        answered = catalog.post(f"/management/v1/table/{_TABLE}/branches/deleted/list", json={})
+        answered = catalog.post(_LIST_DELETED, json={})
 
         kept = {"name": _BRANCH, "parent_branch": None, "parent_version": 1, "deleted_at": "2026-11-24T12:00:00Z", "expires_at": "2026-11-25T12:00:00Z"}
-        assert (answered.status_code, answered.json()) == (200, {"branches": [kept for _ in listed]})
+        assert (answered.status_code, answered.json()) == (200, {"branches": [kept for _ in listed], "grace_days": 1})
 
 
 @pytest.mark.parametrize("door", ["tags/create", "tags/update", "tags/delete"])

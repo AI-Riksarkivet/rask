@@ -1,6 +1,7 @@
 import { command, query } from '#lib/reads.svelte.ts';
 import * as v from 'valibot';
 import type { ApiResult } from '#lib/api/client.ts';
+import { catalogPath } from '#lib/catalog-trail.ts';
 import { catalogJSON, catalogListing, parsed } from '#lib/doors.ts';
 import {
 	DefineLabelSchema,
@@ -55,12 +56,10 @@ export const defineLabel = command(
 			}),
 			LabelDefinitionSchema,
 		);
-		if (result.ok) {
-			void fetchLabelDefinitions(project).refresh();
-			if (label.renamed_from) {
-				fetchLabelledObjects.refreshIfRead(project);
-				fetchObjectLabels.refreshEveryRead();
-			}
+		fetchLabelDefinitions.refreshIfRead(project);
+		if (label.renamed_from) {
+			fetchLabelledObjects.refreshIfRead(project);
+			fetchObjectLabels.refreshEveryRead();
 		}
 		return result;
 	},
@@ -77,7 +76,7 @@ export const deleteLabel = command(
 			}),
 			LabelDefinitionSchema,
 		);
-		if (result.ok) void fetchLabelDefinitions(project).refresh();
+		fetchLabelDefinitions.refreshIfRead(project);
 		return result;
 	},
 );
@@ -100,14 +99,14 @@ function refreshAfterLabelWrite(
 	id: string,
 	project: string | undefined,
 ): void {
-	void fetchObjectLabels({ kind, id }).refresh();
-	if (project !== undefined) void fetchLabelledObjects(project).refresh();
+	fetchObjectLabels.refreshIfRead({ kind, id });
+	if (project !== undefined) fetchLabelledObjects.refreshIfRead(project);
 }
 
 /** Attaches a label, or changes its value; a marker takes none. Give the object's `project`, or the lists that
  *  show its labels are not read again. */
 export const setObjectLabel = command(
-	({ kind, id, name }) => `Label ${kind} ${id} with ${name}`,
+	({ kind, id, name }) => `Label ${kind} ${catalogPath(id)} with ${name}`,
 	v.object({
 		...ObjectRef,
 		project: v.optional(v.string()),
@@ -122,14 +121,14 @@ export const setObjectLabel = command(
 			}),
 			ObjectLabelsSchema,
 		);
-		if (result.ok) refreshAfterLabelWrite(kind, id, project);
+		refreshAfterLabelWrite(kind, id, project);
 		return result;
 	},
 );
 
 /** Succeeds where the object does not carry the label too. */
 export const removeObjectLabel = command(
-	({ kind, id, name }) => `Remove label ${name} from ${kind} ${id}`,
+	({ kind, id, name }) => `Remove label ${name} from ${kind} ${catalogPath(id)}`,
 	v.object({ ...ObjectRef, project: v.optional(v.string()), name: v.string() }),
 	async ({ kind, id, project, name }): Promise<ApiResult<ObjectLabels>> => {
 		const result = parsed(
@@ -139,7 +138,7 @@ export const removeObjectLabel = command(
 			}),
 			ObjectLabelsSchema,
 		);
-		if (result.ok) refreshAfterLabelWrite(kind, id, project);
+		refreshAfterLabelWrite(kind, id, project);
 		return result;
 	},
 );

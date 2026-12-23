@@ -1,6 +1,7 @@
 import {
 	Bot,
 	CircleUserRound,
+	Cog,
 	Database,
 	Folder,
 	FolderKanban,
@@ -20,4 +21,5 @@ export const KIND_ICONS = {
 	warehouse: Warehouse,
 	namespace: Folder,
 	table: Database,
+	job: Cog,
 } as const satisfies Record<string, Component>;

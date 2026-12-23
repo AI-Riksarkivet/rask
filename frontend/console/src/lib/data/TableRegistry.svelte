@@ -30,11 +30,12 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatBytes, formatZoned } from '@ui-kit/core/utils';
 	import type { ApiResult } from '#lib/api/client.ts';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import type { ProjectSummary } from '#lib/catalog.ts';
 	import { fetchTables, type FoundTable, type FoundTables } from './remote/catalog.api';
 	import TableDeclareForm from './TableDeclareForm.svelte';
 	import { projectOf } from './project-of.ts';
-	import { joinTables, listNamespaces } from './warehouse-lists.ts';
+	import { joinNamespaces, joinTables, readNamespaces } from './warehouse-lists.ts';
 	import { SettledText } from '#lib/settled-text.svelte.ts';
 	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import { ProjectIndexRead } from './project-index.svelte.ts';
@@ -94,25 +95,33 @@
 	const byName = (found: FoundTables): FoundTable[] =>
 		found.tables.toSorted((a, b) => (a.name < b.name ? -1 : 1));
 
-	// The workbench mounts this again each time its tab is shown, so it starts with the last rows read.
-	const lastRead = untrack(() => joinTables(lists.map((list) => fetchTables(list).current)));
-	let tables = $state.raw<FoundTable[] | null>(lastRead?.ok ? byName(lastRead.data) : null);
-	let more = $state(lastRead?.ok === true && lastRead.data.more);
-	let lastStatus = $state(lastRead?.ok ? 200 : 0);
-	let settled = $state(lastRead !== undefined); // `lastStatus` is 0 both before the first answer and after a network error
-	/** The `listsKey` that `tables` answers. */
-	let answeredKey = $state(untrack(() => listsKey));
+	// The rows are what the shared reads hold, never a copy of an answer, because a write made elsewhere changes them too:
+	// an Undo is pressed in a message that outlives the page it came from. The workbench mounts this again each time its
+	// tab is shown, and the reads then still hold the last rows.
+	const reads = $derived(lists.map((list) => fetchTables(list)));
+	const answer = $derived(joinTables(reads.map((read) => read.current)));
+	// Not reactive: only the derived below writes it.
+	let last: { of: string; found: FoundTables } | null = null;
+	/** The last answer, and the `listsKey` it answers. It stays while another search or label is read. */
+	const shown = $derived.by(() => {
+		if (answer?.ok) last = { of: listsKey, found: answer.data };
+		else if (answer !== undefined) last = null;
+		return last;
+	});
+	const tables = $derived(shown === null ? null : byName(shown.found));
+	const more = $derived(shown?.found.more === true);
+	const failure = $derived(answer?.ok === false ? answer : null);
+	const unauthorized = $derived(failure?.status === 401);
 
 	const projects = new ProjectIndexRead();
 
-	const unauthorized = $derived(tables === null && lastStatus === 401);
-	const offline = $derived(tables === null && settled && lastStatus !== 401);
-
 	/** Whether the rows on screen still answer an earlier search or label. */
-	const answering = $derived(listsKey !== answeredKey);
+	const answering = $derived(shown !== null && shown.of !== listsKey);
 	const emptyMessage = $derived.by(() => {
+		const labelled = labelFilter ? ` and carries the label ${labelFilter}` : '';
 		if (search.settled)
-			return `No table you can see has “${search.settled}” in its name${labelFilter ? ` and carries the label ${labelFilter}` : ''}.`;
+			return `No table you can see has “${search.settled}” in its name${labelled}.`;
+		if (globalFilter.trim()) return `No table here matches “${globalFilter.trim()}”${labelled}.`;
 		return labelFilter
 			? `No table you can see carries the label ${labelFilter}.`
 			: `No tables visible to you. The list holds only the tables you have access to: ask a project admin for access${declarable.length > 0 ? ', or declare one' : ''}.`;
@@ -121,8 +130,9 @@
 	// A table is added to a namespace, so the namespaces are asked: those directly under the project's warehouses, and
 	// those that hold a table listed here. A deactivated warehouse takes no table.
 	const CREATE = 'can_create_table';
-	/** Null until the warehouses are read. */
-	let listed = $state.raw<readonly string[] | null>(null);
+	const namespaceReads = $derived(readNamespaces(warehouseIds));
+	/** Undefined until the warehouses are read. */
+	const listed = $derived(joinNamespaces(namespaceReads)?.namespaces);
 	const deactivated = $derived(
 		scope === null
 			? projects.index?.deactivated
@@ -130,7 +140,7 @@
 	);
 	/** Empty until every read has answered, so that they are one question. */
 	const namespaces = $derived.by(() => {
-		if (tables === null || listed === null || deactivated === undefined) return [];
+		if (tables === null || listed === undefined || deactivated === undefined) return [];
 		const found = new Set([...listed, ...tables.flatMap((t) => namespacesAbove(t.name))]);
 		return [...found].filter((ns) => !deactivated.has(warehouseOf(ns))).sort();
 	});
@@ -142,7 +152,7 @@
 
 	let declaring = $state(false);
 
-	const labels = new LabelIndexRead();
+	const labels = new LabelIndexRead(() => projects.visible.state);
 
 	const figures = new SvelteMap<string, ApiResult<TableFigures> | 'reading'>();
 	/** The tables whose figures were asked for since the list was last read. */
@@ -159,49 +169,23 @@
 		});
 	}
 
+	/** Reads the tables again, and the figures on screen, because a commit may have changed any table. */
 	async function loadTables(): Promise<void> {
-		const key = listsKey;
-		const res = joinTables(await Promise.all(lists.map((list) => fetchTables(list))));
-		// Another search or label was picked meanwhile, and its own reading is under way.
-		if (res === undefined || key !== listsKey) return;
-		settled = true;
-		if (res.ok) {
-			tables = byName(res.data);
-			more = res.data.more;
-			lastStatus = 200;
-			// A commit may have changed any table, so the figures on screen are read again.
-			if (key === answeredKey) asked = new Set();
-		} else {
-			// The rows of another search would read as this one's.
-			if (key !== answeredKey) tables = null;
-			lastStatus = res.status;
-		}
-		answeredKey = key;
-	}
-
-	async function loadNamespaces(): Promise<void> {
-		const asked = warehouseIds;
-		const answer = await listNamespaces(asked);
-		if (asked.join() === warehouseIds.join()) listed = answer.namespaces;
-	}
-
-	async function loadLabels(): Promise<void> {
-		await (scope === null ? projects.load() : projects.visible.load());
-		void labels.load(projects.visible.state);
+		const first = tables === null;
+		await Promise.all(lists.map((list) => fetchTables(list)));
+		// The first rows ask for their figures as they appear.
+		if (first) return;
+		asked = new Set();
+		askFigures(wanted);
 	}
 
 	// The commit feed, because only an estate admin may read the control feed.
-	liveRead(
-		commitTick,
-		() => loadTables(),
-		() => listsKey,
-	);
-	liveRead(commitTick, () => loadLabels());
-	liveRead(
-		commitTick,
-		() => loadNamespaces(),
-		() => warehouseIds.join(),
-	);
+	liveRead(commitTick, () => {
+		void loadTables();
+		// The labels are read again with the projects.
+		void (scope === null ? projects.load() : projects.visible.load());
+		readNamespaces(warehouseIds);
+	});
 
 	type Row = {
 		id: string;
@@ -500,13 +484,8 @@
 				>
 			{/if}
 		</div>
-		{#if offline}
-			<Alert.Root variant="destructive" size="sm" class="text-sm">
-				<Alert.Title
-					>The catalog could not be reached{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}. Trying
-					again.</Alert.Title
-				>
-			</Alert.Root>
+		{#if failure}
+			<ReadFailed what="The tables" {failure} onretry={() => void loadTables()} />
 		{:else}
 			{#if labels.state.kind === 'ready'}
 				<LabelIndexNotice failures={labels.state.failures} filtering={labelFilter !== ''} />

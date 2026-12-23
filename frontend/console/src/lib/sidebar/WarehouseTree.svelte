@@ -2,8 +2,7 @@
 	// A project's warehouses with their namespaces and tables, as a tree of links, or the estate's own warehouse that the
 	// page lies in. A level is read when it is opened. The levels above the current page open by themselves, and so does a
 	// lone warehouse.
-	import { Database, Folder, FolderOpen, Warehouse } from '@lucide/svelte';
-	import * as Alert from '@ui-kit/core/alert';
+	import { Database, Folder, FolderOpen, RotateCw, Warehouse } from '@lucide/svelte';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { FileTree, type FileTreeNode } from '@ui-kit/core/file-tree';
 	import { useSidebar } from '@ui-kit/core/sidebar';
@@ -11,6 +10,7 @@
 	import { childId, leafSegment, warehouseOf } from '#lib/api/identifiers.ts';
 	import { fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
 	import { fetchProject, namespaceTables } from '#lib/remote/warehouses.api.ts';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { objectHref, type Scope } from '#lib/scope.ts';
 	import {
 		ancestorNodes,
@@ -101,7 +101,20 @@
 		return next;
 	});
 
-	function tableNode(id: string): FileTreeNode<TreeKind> {
+	/** The start of the id of the row that reads a level again; the level's own id follows. */
+	const AGAIN = 'again:';
+	type Row = FileTreeNode<TreeKind | 'again'>;
+
+	/** Whether another try can answer: a level that is not the reader's to see stays so. */
+	const passing = ({ status }: { status: number }): boolean => status !== 403 && status !== 404;
+
+	function readAgain(node: string): void {
+		const level = levels.get(node);
+		void level?.namespaces.refresh().catch(() => undefined);
+		void level?.tables?.refresh().catch(() => undefined);
+	}
+
+	function tableNode(id: string): Row {
 		return {
 			id: nodeOf('table', id),
 			name: leafSegment(id),
@@ -110,9 +123,9 @@
 		};
 	}
 
-	function folderNode(kind: 'warehouse' | 'namespace', id: string): FileTreeNode<TreeKind> {
+	function folderNode(kind: 'warehouse' | 'namespace', id: string): Row {
 		const node = nodeOf(kind, id);
-		const base: FileTreeNode<TreeKind> = {
+		const base: Row = {
 			id: node,
 			name: leafSegment(id),
 			href: objectHref(scope, kind, id),
@@ -130,10 +143,21 @@
 				? []
 				: [`Its tables could not be listed: ${failedRead(leaves)}.`]),
 		];
-		const children = [
+		const again = (!kids.ok && passing(kids)) || (leaves?.ok === false && passing(leaves));
+		const listed: Row[] = [
 			...(kids.ok ? kids.data.namespaces.map((ns) => folderNode('namespace', ns)) : []),
 			...(leaves?.ok ? leaves.data.tables.map((t) => tableNode(childId(id, t))) : []),
 		];
+		const children: Row[] = again
+			? [
+					...listed,
+					{
+						id: `${AGAIN}${node}`,
+						name: `Not ${listed.length > 0 ? 'all ' : ''}listed. Try again`,
+						data: 'again',
+					},
+				]
+			: listed;
 		const message =
 			notes.length > 0 ? notes.join(' ') : children.length === 0 ? 'Empty.' : undefined;
 		return { ...base, children, ...(message === undefined ? {} : { message }) };
@@ -142,8 +166,9 @@
 	const tree = $derived(warehouses.map((id) => folderNode('warehouse', id)));
 
 	const sidebar = useSidebar();
-	function picked(): void {
-		if (sidebar.isMobile) sidebar.setOpenMobile(false);
+	function picked(id: string): void {
+		if (id.startsWith(AGAIN)) readAgain(id.slice(AGAIN.length));
+		else if (sidebar.isMobile) sidebar.setOpenMobile(false);
 	}
 
 	/** The row last brought into view. */
@@ -165,9 +190,11 @@
 	}
 </script>
 
-{#snippet kindIcon(node: FileTreeNode<TreeKind>, state: { folder: boolean; expanded: boolean })}
+{#snippet kindIcon(node: Row, state: { folder: boolean; expanded: boolean })}
 	{#if node.data === 'warehouse'}
 		<Warehouse />
+	{:else if node.data === 'again'}
+		<RotateCw />
 	{:else if node.data === 'table'}
 		<Database />
 	{:else if state.expanded}
@@ -181,11 +208,9 @@
 	{#if scope !== null && answer === undefined}
 		<Spinner class="px-2 py-1" size="sm" label="Loading warehouses…" showLabel />
 	{:else if answer?.ok === false}
-		<Alert.Root variant="destructive" size="sm" class="text-sm">
-			<Alert.Title>The warehouses could not be listed: {failedRead(answer)}.</Alert.Title>
-		</Alert.Root>
+		<ReadFailed what="The warehouses" failure={answer} onretry={() => void read?.refresh()} />
 	{:else if tree.length === 0}
-		<NothingHere class="px-2 py-1">No warehouse yet.</NothingHere>
+		<NothingHere class="px-2 py-1">No warehouse that you can see in this project.</NothingHere>
 	{:else}
 		<FileTree
 			{tree}
@@ -197,7 +222,7 @@
 			onSelectedChange={picked}
 			icon={kindIcon}
 			indent={12}
-			class="font-sans"
+			class="font-sans [&_[data-slot=file-tree-message]]:whitespace-normal"
 		/>
 	{/if}
 </div>

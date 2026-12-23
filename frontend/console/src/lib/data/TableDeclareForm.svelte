@@ -12,7 +12,12 @@
 	import * as Field from '@ui-kit/core/field';
 	import { Select } from '@ui-kit/core/select';
 	import { catalogPath } from '#lib/catalog-trail.ts';
+	import { childId } from '#lib/api/identifiers.ts';
+	import type { ApiFailure } from '#lib/api/client.ts';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
+	import { plural } from '#lib/plural.ts';
+	import { unlessBusy } from '#lib/unless-busy.ts';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { createTableWithRows } from './catalog';
 	import { parseJsonRows, rowsToArrow } from './json-rows';
 	import { declareTable, tablesChanged } from './remote/catalog.api';
@@ -58,24 +63,17 @@
 		]),
 	);
 
-	function fail(verb: string, ns: string, status: number, detail: string): void {
-		if (status === 401) message = { ok: false, text: `Sign in to ${verb} a table.` };
-		else if (status === 403)
-			message = {
-				ok: false,
-				text: `Denied: ${verb === 'create' ? 'creating' : 'declaring'} in ${ns} needs create access (can_create_table).`,
-			};
-		else if (status === 0 && verb === 'create')
-			message = {
-				ok: false,
-				text: `Not confirmed: the catalog did not answer, so the table may have been created. Creating again sends the same request, which the catalog applies once. (${detail})`,
-			};
-		else if (status === 0)
-			message = {
-				ok: false,
-				text: `The catalog could not be reached, so the ${verb} was not made.`,
-			};
-		else message = { ok: false, text: detail };
+	function fail(ns: string, failure: ApiFailure, repeatable: boolean): void {
+		message = {
+			ok: false,
+			text: writeFailed(failure, {
+				act: `add a table to ${catalogPath(ns)}`,
+				maybe: 'the table may have been added',
+				rule: 'that needs the right to create tables in it',
+				taken: `${catalogPath(ns)} already has a table of that name.`,
+				repeatable,
+			}),
+		};
 	}
 
 	function clear(): void {
@@ -95,14 +93,12 @@
 			if (res.ok) {
 				message = {
 					ok: true,
-					text: `declared ${ns}$${name}${res.data.location ? ` @ ${res.data.location}` : ''} — no data yet. ${DECLARE_ONLY_NOTE}`,
+					text: `Declared ${catalogPath(childId(ns, name))}. The name is taken and the table holds no data yet: its first rows make its first version, on its page or here.`,
 				};
 				clear();
 				onclose();
 				await onchanged?.();
-			} else fail('declare', ns, res.status, res.detail);
-		} catch (err) {
-			message = { ok: false, text: `declare response drifted from the contract: ${String(err)}` };
+			} else fail(ns, res, false);
 		} finally {
 			busy = false;
 		}
@@ -130,19 +126,21 @@
 				key: createKey.take(JSON.stringify([ns, name, declRows])),
 			});
 			createKey.settle(res);
+			tablesChanged(`${ns}$${name}`);
 			if (res.ok) {
 				message = {
 					ok: true,
-					text: `Created ${ns}$${name} with ${rows.length} row${rows.length === 1 ? '' : 's'}.`,
+					text: `Created ${catalogPath(childId(ns, name))} with ${plural(rows.length, 'row')}.`,
 				};
 				clear();
 				onclose();
-				// `declareTable` refreshes the table lists itself; `createTableWithRows` does not.
-				tablesChanged(`${ns}$${name}`);
 				await onchanged?.();
-			} else fail('create', ns, res.status, res.detail);
+			} else fail(ns, res, true);
 		} catch (e) {
-			message = { ok: false, text: `Encode failed: ${e instanceof Error ? e.message : String(e)}` };
+			message = {
+				ok: false,
+				text: `These rows could not be sent: ${e instanceof Error ? e.message : String(e)}`,
+			};
 		} finally {
 			busy = false;
 		}
@@ -152,13 +150,19 @@
 		if (hasRows) void runCreateWithRows();
 		else void runDeclare();
 	}
-
-	function onOpenChange(next: boolean): void {
-		if (!next) onclose();
-	}
 </script>
 
-<Dialog.Root {open} {onOpenChange}>
+<Dialog.Root
+	bind:open={
+		() => open,
+		unlessBusy(
+			() => busy,
+			(next) => {
+				if (!next) onclose();
+			},
+		)
+	}
+>
 	<Dialog.Content class="max-w-2xl">
 		<Dialog.Title>Declare table</Dialog.Title>
 		<Dialog.Description>
@@ -222,7 +226,7 @@
 			<div class="flex flex-wrap items-center justify-end gap-2">
 				{#if hint}<span class="text-muted-foreground mr-auto text-sm" id="declare-hint">{hint}</span
 					>{/if}
-				<Button variant="ghost" type="button" onclick={onclose}>Cancel</Button>
+				<Button variant="ghost" type="button" disabled={busy} onclick={onclose}>Cancel</Button>
 				<Button
 					type="submit"
 					disabled={busy || hint !== null}

@@ -59,6 +59,7 @@ def test_history_reports_what_changed_per_version(real_ns_client: TestClient) ->
     assert dropped.status_code == 200, dropped.text
     newest = real_ns_client.get("/management/v1/table/lance_catalog$h1$t/history").json()["versions"][0]
     assert (newest["version"], newest["rows"], newest.get("rows_changed")) == (3, 2, None), "the version before it is gone"
+    assert (newest.get("files"), newest.get("files_changed")) == (2, None), "the version before it is gone"
 
 
 def test_history_of_a_missing_table_is_not_a_500(real_ns_client: TestClient) -> None:
@@ -75,7 +76,7 @@ def test_a_history_page_holds_one_to_two_hundred_versions(real_ns_client: TestCl
     assert (answered.status_code, answered.json().get("code")) == (status, code), answered.text
 
 
-def test_history_reports_restore_index_and_column_changes(real_ns_client: TestClient) -> None:
+def test_history_reports_restore_index_column_and_file_changes(real_ns_client: TestClient) -> None:
     """Lance's record of a restore has a `version` too, the one restored. It must not replace the row's own version."""
     _seed(real_ns_client)
 
@@ -86,8 +87,9 @@ def test_history_reports_restore_index_and_column_changes(real_ns_client: TestCl
     assert added.status_code == 200, added.text
     dropped = real_ns_client.post("/v1/table/lance_catalog$h1$t/drop_columns", json={"columns": ["double_id"]})
     assert dropped.status_code == 200, dropped.text
-    # The catalog builds no index. The table's owner does it with pylance.
+    # The catalog builds no index and compacts nothing. The table's owner does both with pylance.
     location = real_ns_client.post("/v1/table/lance_catalog$h1$t/describe", json={}).json()["table_uri"]
+    lance.dataset(location).optimize.compact_files()
     lance.dataset(location).create_scalar_index("id", index_type="BTREE")
     restored = real_ns_client.post("/v1/table/lance_catalog$h1$t/restore", json={"version": 1})
     assert restored.status_code == 200, restored.text
@@ -103,6 +105,20 @@ def test_history_reports_restore_index_and_column_changes(real_ns_client: TestCl
     assert by_op["Project"]["schema_set"] is True, by_op["Project"]
 
     assert by_op["CreateIndex"]["new_indices"] == 1, by_op["CreateIndex"]
+
+    # An added column is a further file beside each of the two that hold rows. A compaction commits two versions, the first
+    # of which only reserves the numbers of the fragments the second writes.
+    assert [(row["version"], row.get("files"), row.get("files_changed")) for row in reversed(rows)] == [
+        (1, 1, 1),
+        (2, 1, 0),
+        (3, 2, 1),
+        (4, 4, 2),
+        (5, 2, -2),
+        (6, 2, 0),
+        (7, 1, -1),
+        (8, 1, 0),
+        (9, 1, 0),
+    ]
 
     restore_row = by_op["Restore"]
     assert restore_row["restored_from"] == 1, restore_row

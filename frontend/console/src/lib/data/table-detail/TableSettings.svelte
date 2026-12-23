@@ -27,7 +27,7 @@
 	import DangerZone from './DangerZone.svelte';
 	import IndexesSection from './IndexesSection.svelte';
 	import InsertRowsSection from './InsertRowsSection.svelte';
-	import MaintenanceSection from './MaintenanceSection.svelte';
+	import OldVersions from './OldVersions.svelte';
 	import RowOpsSection from './RowOpsSection.svelte';
 	import SchemaEditor from './SchemaEditor.svelte';
 	import type { SchemaField } from './type-name';
@@ -75,12 +75,12 @@
 		},
 		indexes: { title: 'Indexes', description: 'The indexes on the table, and dropping one.' },
 		maintenance: {
-			title: 'Maintenance policy',
-			description: 'How often the table is maintained and how long old versions are kept.',
+			title: 'Old versions',
+			description: 'For how long they are kept, and removing some now to free space.',
 		},
 		danger: {
 			title: 'Rename, protect or drop',
-			description: 'Rename the table, protect it from a drop, deregister it, or drop it.',
+			description: 'What changes the table as a whole, or takes it away.',
 		},
 	};
 
@@ -181,7 +181,7 @@
 				{:else if section === 'indexes'}
 					<IndexesSection {table} {indexes} {onchanged} />
 				{:else if section === 'maintenance'}
-					<MaintenanceSection {table} {policy} {effectivePolicy} {policyUnavailable} {onchanged} />
+					<OldVersions {table} {policy} {effectivePolicy} {policyUnavailable} {onchanged} />
 				{:else if section === 'danger'}
 					<DangerZone {table} {scope} />
 				{/if}

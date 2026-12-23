@@ -1,21 +1,23 @@
 <script lang="ts">
-	// A table's last maintenance pass, what is due on it, and the policy that governs it, read only; `MaintenanceSection`
-	// changes the table's own policy.
+	// What maintenance does to a table: which old versions it keeps, what its last run did, and the work it leaves to a job
+	// of the reader's own. Read only; `OldVersions` sets the table's policy.
 	import * as Alert from '@ui-kit/core/alert';
-	import { Badge } from '@ui-kit/core/badge';
 	import { cardVariants } from '@ui-kit/core/card';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import { formatZoned } from '@ui-kit/core/utils';
-	import { plural } from '#lib/plural.ts';
-	import { governedBy, type EffectivePolicy } from '#lib/policies.ts';
+	import { formatBytes } from '@ui-kit/core/utils';
+	import { capitalised } from '#lib/capitalised.ts';
+	import { failedInWords } from '#lib/failed-in-words.ts';
+	import Moment from '#lib/Moment.svelte';
+	import { figure, plural } from '#lib/plural.ts';
+	import { ALWAYS_KEPT, governedBy, keptInWords, type EffectivePolicy } from '#lib/policies.ts';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import { asSentence } from '#lib/sentence.ts';
 	import {
 		DUE_PAGE_LIMIT,
 		DUE_PAGES,
 		fetchLastPass,
 		fetchTableDue,
-		type LastPass,
 	} from '../remote/table-health.api';
-	import { capitalised } from '#lib/capitalised.ts';
 
 	let {
 		table,
@@ -31,140 +33,119 @@
 	// The reads and their answers are separate deriveds, because a derived does not track the state of a read that it
 	// created itself.
 	const passRead = $derived(fetchLastPass(table));
-	const dueRead = $derived(fetchTableDue(table));
 	const pass = $derived(passRead.current);
-	const due = $derived(dueRead.current);
+	// The due list leaves out what its reader may not maintain, so nothing on it says nothing to anyone else.
+	const gates = gatesFor(() => ({ kind: 'table', id: table }), ['can_maintain']);
+	const dueRead = $derived(gates.may('can_maintain') ? fetchTableDue(table) : null);
+	const due = $derived(dueRead?.current);
+	const removal = $derived(pass?.ok ? (pass.data?.last_removal ?? null) : null);
+	/** What the last run itself removed. One that failed or stopped on a branch can have removed something of main. */
+	const removedNow = $derived(pass?.ok && removal?.at === pass.data?.attempted_at ? removal : null);
 
-	const OUTCOME = {
-		ok: { variant: 'success', label: 'Succeeded' },
-		failed: { variant: 'destructive', label: 'Failed' },
-		declined: { variant: 'secondary', label: 'Not fully maintained' },
-	} as const satisfies Record<LastPass['outcome'], { variant: string; label: string }>;
-
-	const TILE = cardVariants({ class: 'flex flex-col gap-1.5 p-4' });
-	const STEP: Record<string, string> = {
-		open: 'opening the table',
-		refs: 'reading its branches and tags',
-		maintain: 'compacting or optimizing',
-		auto_cleanup: 'cleaning up old versions',
-		'committed files': 'checking the committed files',
-		pass: 'the pass itself',
-	};
+	const TILE = cardVariants({ class: 'flex flex-col gap-1.5 p-4 text-sm' });
+	const NOTE = 'text-muted-foreground';
 </script>
 
-<section aria-labelledby="health-heading" class="flex flex-col gap-2" data-testid="table-health">
-	<h2 id="health-heading" class="text-base">Maintenance</h2>
-	<div class="grid gap-3 md:grid-cols-3">
-		<div class={TILE} data-testid="health-last-pass">
-			<h3 class="text-foreground text-sm">Last pass</h3>
-			{#if pass === undefined}
-				<Spinner label="Reading the last maintenance pass…" showLabel />
-			{:else if !pass.ok}
-				<p class="text-muted-foreground text-sm">
-					The last pass could not be read (HTTP {pass.status}).
-				</p>
-			{:else if pass.data === null}
-				<p class="text-muted-foreground text-sm">No maintenance pass has run on this table yet.</p>
+{#snippet removed({ versions, bytes }: { versions: number; bytes: number })}
+	{versions > 0 ? plural(versions, 'old version') : 'files that no version used'}{bytes > 0
+		? `, which freed ${formatBytes(bytes)}`
+		: ''}
+{/snippet}
+
+<section aria-labelledby="health-heading" class="flex flex-col gap-3" data-testid="table-health">
+	<div class="flex flex-col gap-1">
+		<h2 id="health-heading" class="text-base">Maintenance</h2>
+		<p class="{NOTE} max-w-[78ch] text-sm">
+			The lakehouse removes old versions, and files that nothing uses, by itself. It never rewrites
+			your data: merging small files and updating an index are left to a job of your own.
+		</p>
+	</div>
+	<div class="grid grid-cols-3 gap-3">
+		<div class={TILE} data-testid="health-policy">
+			<h3>Old versions</h3>
+			{#if policyUnavailable}
+				<Alert.Root variant="warning" size="sm">
+					<Alert.Title>For how long they are kept could not be read right now.</Alert.Title>
+				</Alert.Root>
+			{:else if effectivePolicy === null}
+				<p class={NOTE}>This table has none yet.</p>
 			{:else}
-				<p class="flex flex-wrap items-center gap-2 text-sm">
-					<Badge variant={OUTCOME[pass.data.outcome].variant}
-						>{OUTCOME[pass.data.outcome].label}</Badge
-					>
-					<span class="tabular-nums">{formatZoned(pass.data.attempted_at)}</span>
-				</p>
-				<p class="text-sm">{capitalised(pass.data.summary)}.</p>
-				{#if pass.data.outcome === 'failed'}
-					<p class="text-muted-foreground text-sm">
-						Failed while {STEP[pass.data.failed_at ?? 'pass'] ?? 'running'}{pass.data
-							.error_class
-							? ` (${pass.data.error_class})`
-							: ''}{pass.data.consecutive_failures > 1
-							? `, ${plural(pass.data.consecutive_failures, 'pass', 'passes')} in a row`
+				<p>{keptInWords(effectivePolicy)}</p>
+				<p class={NOTE}>{ALWAYS_KEPT} {governedBy(effectivePolicy)}</p>
+			{/if}
+		</div>
+
+		<div class={TILE} data-testid="health-last-pass">
+			<h3>Last run</h3>
+			{#if pass === undefined}
+				<Spinner label="Reading the last run…" showLabel />
+			{:else if !pass.ok}
+				<p class={NOTE}>It could not be read: {failedInWords(pass)}.</p>
+			{:else if pass.data === null}
+				<p>Maintenance has not run on this table yet.</p>
+			{:else}
+				{@const { attempted_at: at, outcome, summary, consecutive_failures: failures } = pass.data}
+				<p>
+					<Moment {at} />.
+					{#if outcome === 'failed'}
+						{failures > 1
+							? `It failed, as did the ${plural(failures - 1, 'run')} before it.`
+							: 'It failed.'}
+					{/if}
+					{#if removedNow !== null}
+						It removed {@render removed(removedNow)}{outcome === 'declined'
+							? ', and left the rest alone'
 							: ''}.
+					{:else if outcome === 'declined'}
+						It left the table alone.
+					{:else if outcome === 'ok'}
+						There was nothing to remove.
+					{/if}
+				</p>
+				{#if outcome !== 'ok'}
+					<p class={NOTE}>{asSentence(capitalised(summary))}</p>
+				{/if}
+				{#if removal !== null && removedNow === null}
+					<p class={NOTE}>
+						It last removed something on <Moment at={removal.at} />: {@render removed(removal)}.
 					</p>
 				{/if}
 			{/if}
 		</div>
 
 		<div class={TILE} data-testid="health-due">
-			<h3 class="text-foreground text-sm">What is due</h3>
-			{#if due === undefined}
-				<Spinner label="Reading what is due…" showLabel />
+			<h3>For your own job</h3>
+			{#if gates.of('can_maintain').state === 'refused'}
+				<p class={NOTE}>What waits is shown to those who may maintain the table.</p>
+			{:else if gates.of('can_maintain').state === 'unanswered'}
+				<p class={NOTE}>What waits could not be read.</p>
+			{:else if due === undefined}
+				<Spinner label="Reading what waits…" showLabel />
 			{:else if !due.ok}
-				<p class="text-muted-foreground text-sm">
-					What is due could not be read (HTTP {due.status}).
-				</p>
+				<p class={NOTE}>What waits could not be read: {failedInWords(due)}.</p>
 			{:else if due.data.record === null}
-				<p class="text-sm">
+				<p>
 					{due.data.complete
-						? 'Nothing is due on this table.'
-						: `Not among the first ${DUE_PAGES * DUE_PAGE_LIMIT} entries of the due list; the rest was not read.`}
-				</p>
-				<p class="text-muted-foreground text-sm">
-					The due list shows only the tables you may maintain.
+						? 'Nothing waits.'
+						: `The table is not among the first ${figure(DUE_PAGES * DUE_PAGE_LIMIT)} that something waits on, and the rest was not read.`}
 				</p>
 			{:else}
-				{@const record = due.data.record}
-				<ul class="flex flex-col gap-1 text-sm">
-					{#if record.compaction}
-						<li>
-							Compaction: {plural(record.compaction.candidate_fragments, 'fragment')} of {record
-								.compaction.fragments} to merge, in {plural(record.compaction.tasks, 'task')}.
-						</li>
-					{/if}
-					{#each record.indices as index (index.name)}
-						<li>
-							Index <span class="font-mono">{index.name}</span>: {plural(
-								index.unindexed_rows,
-								'row',
-							)} not yet indexed, {plural(index.segments, 'segment')}.
-						</li>
-					{/each}
-				</ul>
-				<p class="text-muted-foreground text-sm">
-					Measured at v{record.version}, {formatZoned(record.evaluated_at)}.
-				</p>
-			{/if}
-		</div>
-
-		<div class={TILE} data-testid="health-policy">
-			<h3 class="text-foreground text-sm">Policy in force</h3>
-			{#if policyUnavailable}
-				<Alert.Root variant="warning" size="sm">
-					<Alert.Title>The table’s maintenance policy could not be read right now.</Alert.Title>
-				</Alert.Root>
-			{:else if effectivePolicy === null}
-				<p class="text-muted-foreground text-sm">
-					Which policy applies was not read for this table.
-				</p>
-			{:else}
-				{@const policy = effectivePolicy}
-				<p class="text-sm">{governedBy(policy)}</p>
-				<dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-sm">
-					<dt class="text-muted-foreground">Maintained</dt>
-					<dd>
-						{policy.compact_interval_hours
-							? `At most every ${plural(policy.compact_interval_hours, 'hour')}`
-							: 'On every pass'}
-					</dd>
-					<dt class="text-muted-foreground">Old versions kept</dt>
-					<dd>
-						{policy.cleanup_enabled
-							? [
-									policy.retention_days ? plural(policy.retention_days, 'day') : null,
-									policy.retain_versions ? `the newest ${policy.retain_versions}` : null,
-								]
-									.filter(Boolean)
-									.join(' and ')
-							: 'All: none is cleaned up'}
-					</dd>
-					<dt class="text-muted-foreground">Compaction</dt>
-					<dd>{policy.compact_enabled ? 'Listed when due' : 'Off'}</dd>
-					<dt class="text-muted-foreground">Rows per fragment</dt>
-					<dd>{policy.target_rows_per_fragment ?? 'Lance’s default'}</dd>
-					<dt class="text-muted-foreground">Index updates</dt>
-					<dd>{policy.optimize_indices_enabled ? 'Listed when due' : 'Off'}</dd>
-				</dl>
+				{@const { compaction, indices, version } = due.data.record}
+				{#if compaction}
+					<p>
+						{figure(compaction.candidate_fragments)} of its {plural(compaction.fragments, 'file')} are
+						small enough to merge. Lance does it with <code>compact_files()</code>.
+					</p>
+				{/if}
+				{#each indices as index (index.name)}
+					<p>
+						The index <strong>{index.name}</strong> does not cover {plural(
+							index.unindexed_rows,
+							'newer row',
+						)}. Lance does it with <code>optimize_indices()</code>.
+					</p>
+				{/each}
+				<p class={NOTE}>As counted at v{version}.</p>
 			{/if}
 		</div>
 	</div>

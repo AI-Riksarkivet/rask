@@ -16,8 +16,9 @@
 		fetchWarehouses,
 	} from '#lib/data/remote/warehouses.api.ts';
 	import { estateWarehouseIds } from '#lib/data/project-of.ts';
+	import { daysInWords } from '#lib/data/trash.ts';
 	import DeclaredInGit, { declaredInGit } from '#lib/data/DeclaredInGit.svelte';
-	import WarehouseTrash from '#lib/data/WarehouseTrash.svelte';
+	import Trash from '#lib/data/Trash.svelte';
 	import { childId, leafSegment } from '#lib/api/identifiers.ts';
 	import ObjectAccess from '#lib/access/ObjectAccess.svelte';
 	import { namespaceHref, projectHref, type Scope } from '#lib/scope.ts';
@@ -26,6 +27,7 @@
 	import ExistingAncestors from './ExistingAncestors.svelte';
 	import { markMissing } from './missing-object.svelte.ts';
 	import NothingHere from '#lib/NothingHere.svelte';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import Fact from '#lib/Fact.svelte';
 	import { capitalised } from '#lib/capitalised.ts';
 	import PageHead from '#lib/PageHead.svelte';
@@ -48,9 +50,8 @@
 	);
 
 	const wh = $derived(settled && whRes?.ok ? whRes.data : null);
-	const lastStatus = $derived(!settled || whRes === undefined ? 0 : whRes.ok ? 200 : whRes.status);
-	/** `null` when the listing failed. */
-	const bound = $derived(settled && nsRes?.ok ? [...nsRes.data.namespaces].sort() : null);
+	const failure = $derived(settled && whRes?.ok === false ? whRes : null);
+
 	const tables = $derived(settled && tRes?.ok ? tRes.data.tables.map((t) => t.name) : null);
 	// The estate's own warehouse is one that is served but not registered. A missing record alone does not tell it.
 	const registered = $derived(whRes?.ok === false ? fetchWarehouses() : null);
@@ -60,25 +61,21 @@
 			(estateWarehouseIds(served, registered?.current)?.includes(id) ?? false),
 	);
 
-	const unauthorized = $derived(wh === null && settled && lastStatus === 401);
-	const denied = $derived(wh === null && settled && lastStatus === 403);
-	const missing = $derived(
-		wh === null && settled && lastStatus === 404 && registered?.current !== undefined && !estate,
+	const unauthorized = $derived(failure?.status === 401);
+	const denied = $derived(failure?.status === 403);
+	const missing = $derived(failure?.status === 404 && registered?.current !== undefined && !estate);
+	const failedRead = $derived(
+		failure !== null && ![401, 403, 404].includes(failure.status) ? failure : null,
 	);
-	const offline = $derived(wh === null && settled && ![200, 401, 403, 404].includes(lastStatus));
 
-	/** Calling a read sends it again. */
 	function load(): void {
-		fetchWarehouse(id);
-		fetchWarehouseNamespaces(id);
-		fetchTables({ warehouse: id });
-		fetchServedWarehouses();
+		for (const read of Object.values(reads)) void read.refresh();
 	}
 
 	// Each namespace with the number of tables in it and in the namespaces beneath it, `null` when the tables could not be read.
 	const namespaces = $derived.by(() => {
-		if (bound === null) return [];
-		return bound.map((ns) => {
+		const listed = nsRes?.ok ? [...nsRes.data.namespaces].sort() : [];
+		return listed.map((ns) => {
 			const prefix = childId(ns, '');
 			return { ns, count: tables?.filter((t) => t.startsWith(prefix)).length ?? null };
 		});
@@ -103,17 +100,15 @@
 {#snippet namespaceList()}
 	<section class="mb-7">
 		<h2 class="mb-2 text-base">Namespaces</h2>
-		<p class="text-muted-foreground my-1 max-w-[78ch] text-sm">
-			Directly under this warehouse, as the catalog lists them: what a delete of the warehouse would
-			have to drop. Each counts the tables you can see in it and in the namespaces beneath it.
-		</p>
-		{#if bound === null}
-			<Alert.Root variant="destructive" size="sm" class="text-sm">
-				<Alert.Title>This warehouse’s namespaces could not be listed right now.</Alert.Title>
-			</Alert.Root>
+		{#if nsRes?.ok === false}
+			<ReadFailed what="The namespaces" failure={nsRes} onretry={() => void reads.ns.refresh()} />
 		{:else if namespaces.length === 0}
 			<NothingHere>No namespaces in this warehouse that you can see.</NothingHere>
 		{:else}
+			<p class="text-muted-foreground mb-1 max-w-[78ch] text-sm">
+				Those directly in this warehouse. Each counts the tables that you can see in it and in the
+				namespaces beneath it.
+			</p>
 			<Table.Root class="text-sm" aria-label="Namespaces in this warehouse">
 				<Table.Header>
 					<Table.Row>
@@ -164,10 +159,8 @@
 			>
 			<Empty.Content><ExistingAncestors {scope} kind="warehouse" {id} /></Empty.Content>
 		</Empty.Root>
-	{:else if offline}
-		<Alert.Root variant="destructive" size="sm" class="text-sm">
-			<Alert.Title>The catalog could not be reached (HTTP {lastStatus}).</Alert.Title>
-		</Alert.Root>
+	{:else if failedRead}
+		<ReadFailed what="The warehouse" failure={failedRead} onretry={load} />
 	{:else if estate}
 		<section class="mb-7">
 			<h2 class="mb-2 text-base">The estate’s own warehouse</h2>
@@ -190,6 +183,11 @@
 				>
 				<Fact name="Bucket">{wh.bucket}</Fact>
 				<Fact name="Address" code>{wh.root_uri}</Fact>
+				<Fact name="What is dropped here"
+					>{wh.effective_delete_profile.mode === 'soft'
+						? `Can be restored for ${daysInWords(wh.effective_delete_profile.grace_days ?? 0)}`
+						: 'Is deleted at once, and cannot be restored'}</Fact
+				>
 			</dl>
 		</section>
 
@@ -199,7 +197,7 @@
 			{@render namespaceList()}
 		{/if}
 
-		<WarehouseTrash warehouse={id} {deactivated} onrestored={load} />
+		<Trash warehouse={id} {scope} {deactivated} />
 
 		<section class="mb-7">
 			<h2 class="mb-2 text-base">Access</h2>

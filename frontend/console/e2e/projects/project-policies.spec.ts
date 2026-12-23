@@ -75,7 +75,6 @@ test('a project shows its own policy, that it covers later warehouses too, and t
 	await expect(
 		page.getByText('covers every table in all its warehouses, those added later included'),
 	).toBeVisible();
-	await expect(page.getByText('is not covered until')).toHaveCount(0);
 
 	const table = page.getByRole('row').filter({ hasText: 'acme-wh › gold › pages' });
 	await expect(table.getByRole('cell').first()).toHaveText('Table');

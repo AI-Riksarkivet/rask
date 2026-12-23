@@ -1,6 +1,6 @@
 /** Everything one person or account holds, from the tuple store, which only an estate admin may read. */
 import * as v from 'valibot';
-import type { ApiResult } from '#lib/api/client.ts';
+import type { ApiFailure, ApiResult } from '#lib/api/client.ts';
 import { query } from '#lib/reads.svelte.ts';
 import {
 	fetchAccessModel,
@@ -44,7 +44,7 @@ function rolesIn(
 	return found;
 }
 
-export const fetchHeld = query(v.string(), async (principal): Promise<ApiResult<Held>> => {
+async function readHeld(principal: string): Promise<ApiResult<Held>> {
 	const model = await fetchAccessModel();
 	if (!model.ok) return model;
 	const { dsl } = model.data;
@@ -88,4 +88,19 @@ export const fetchHeld = query(v.string(), async (principal): Promise<ApiResult<
 		next = rolesIn(deeper, roles);
 	}
 	return { ok: true, data: { grants, roles, partial } };
-});
+}
+
+export const fetchHeld = query(
+	v.string(),
+	async (
+		principal,
+	): Promise<{
+		held: ApiResult<Held>;
+		/** The requests for the roles' names that failed, for the data layer, which looks for one that got no answer. */
+		failed: readonly ApiFailure[];
+	}> => {
+		const held = await readHeld(principal);
+		const roles = held.ok ? [...held.data.roles.values()] : [];
+		return { held, failed: roles.flatMap((role) => role.failed) };
+	},
+);

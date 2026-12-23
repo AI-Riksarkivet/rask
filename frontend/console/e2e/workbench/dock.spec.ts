@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import { tablesDoor } from '../mock-tables';
+import { warehouse } from '../warehouse';
 
 // The workbench, with sign-in off. The reads are answered with `page.route`, because without a bearer the state in the mock
 // catalog is shared with `catalog/shell-responsive.spec.ts`.
@@ -264,22 +265,8 @@ test('the tables panel lists the first tables with their projects, says there ma
 	await page.route('**/api/catalog/management/v1/warehouses', (route) =>
 		json(route, {
 			warehouses: [
-				{
-					id: 'acme-wh',
-					project: 'acme',
-					bucket: 'a',
-					root_uri: 's3://a',
-					status: 'active',
-					created_at: '2026-07-01T00:00:00Z',
-				},
-				{
-					id: 'globex-wh',
-					project: 'globex',
-					bucket: 'g',
-					root_uri: 's3://g',
-					status: 'active',
-					created_at: '2026-07-01T00:00:00Z',
-				},
+				warehouse('acme-wh', { bucket: 'a' }),
+				warehouse('globex-wh', { project: 'globex', bucket: 'g' }),
 			],
 		}),
 	);

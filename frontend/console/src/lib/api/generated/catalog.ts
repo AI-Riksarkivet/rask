@@ -1777,9 +1777,10 @@ export interface paths {
          *     Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
          *     `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
          *
-         *     Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
-         *     `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
-         *     `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
+         *     Refused with 409 while the project is protected, unless `force=true` (`protected` in the answer is its id), and while
+         *     it still has warehouses, which `holds` names. A deleted warehouse whose bucket still holds its data counts too.
+         *     Delete each with `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the
+         *     project.
          *
          *     If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
          *     the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
@@ -2309,6 +2310,9 @@ export interface paths {
         /**
          * List Deleted Table Branches
          * @description List the deleted branches of the table that can still be restored, each with the time it is deleted for good.
+         *
+         *     `grace_days` is for how many days a branch deleted now can be restored, 0 when it is deleted for good. While an
+         *     erasure of the table is open, a deleted branch is gone at once whatever `grace_days` says.
          *
          *     Requires `can_get_metadata`.
          */
@@ -2844,11 +2848,14 @@ export interface paths {
          * Get Version Provenance
          * @description Describe the commit that made one version of a table, and the tables it read.
          *
+         *     Without `version`, the answer is the table's last write: the newest recorded commit that changed its rows or columns,
+         *     passing over index changes, compactions and metadata changes.
+         *
          *     Requires `can_get_metadata` on the table. Tables the caller may not see are left out, and `complete` is then false. A
          *     branch that was deleted and created again under its name answers only for the versions it has had since.
          *
-         *     Refused with 404 when the table has no such branch or no commit of that version is recorded, and with 503 when the
-         *     table's branches cannot be read.
+         *     Refused with 404 when the table has no such branch or no such commit is recorded, and with 503 when the table's
+         *     branches cannot be read.
          */
         get: operations["GetVersionProvenance"];
         put?: never;
@@ -3411,11 +3418,11 @@ export interface paths {
          *     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
          *     first attempt finished: look at the warehouse, then use a new key.
          *
-         *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
-         *     or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-         *     `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
-         *     when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
-         *     changing or deleting it.
+         *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it or something
+         *     in it is protected, which `protected` in the error names, or when it still holds something, which `holds` lists:
+         *     namespaces, tables, objects in the trash, or, without `purge_bucket`, data of dropped tables that is still to be
+         *     deleted. A purge of a bucket that exists is refused with 409 when a clone outside the warehouse reads one of its
+         *     tables. 409 with code 14 means that another request is creating, changing or deleting it.
          *
          *     A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
          *     delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
@@ -3781,8 +3788,9 @@ export interface paths {
          *     `can_skip_recovery_window` on the namespace. A `Cascade` that fails part way leaves what it had not reached; send it
          *     again to finish.
          *
-         *     A namespace that is protected, or whose `Cascade` would reach something protected, is refused with 409 unless
-         *     `force=true`, which for what is inside it needs `can_override_descendant_protection` on the namespace.
+         *     A namespace that is protected, or whose `Cascade` would reach something protected, is refused with 409, the object
+         *     named as `protected`, unless `force=true`, which for what is inside it needs `can_override_descendant_protection` on
+         *     the namespace.
          *
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
@@ -8624,6 +8632,10 @@ export interface components {
         HistoryRow: {
             /** Author */
             author?: string | null;
+            /** Files */
+            files?: number | null;
+            /** Files Changed */
+            files_changed?: number | null;
             /** Job */
             job?: string | null;
             /** Job Namespace */
@@ -8632,6 +8644,8 @@ export interface components {
             operation?: string | null;
             /** Predicate */
             predicate?: string | null;
+            /** Recorded Operation */
+            recorded_operation?: string | null;
             /** Rows */
             rows?: number | null;
             /** Rows Changed */
@@ -8918,6 +8932,7 @@ export interface components {
             /** Error Class */
             error_class?: string | null;
             failed_at?: components["schemas"]["FailedStep"] | null;
+            last_removal?: components["schemas"]["MaintenanceRemoval"] | null;
             /**
              * Outcome
              * @enum {string}
@@ -9025,6 +9040,8 @@ export interface components {
         ListDeletedTableBranchesResponse: {
             /** Branches */
             branches: components["schemas"]["DeletedTableBranch"][];
+            /** Grace Days */
+            grace_days: number;
         };
         /**
          * ListNamespacesResponse
@@ -9232,6 +9249,21 @@ export interface components {
             tables: components["schemas"]["DueTable"][];
         };
         MaintenanceJob: components["schemas"]["CompactJob"] | components["schemas"]["OptimizeIndicesJob"];
+        /**
+         * MaintenanceRemoval
+         * @description What one maintenance pass removed from a table and its branches.
+         */
+        MaintenanceRemoval: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Bytes */
+            bytes: number;
+            /** Versions */
+            versions: number;
+        };
         /**
          * ManagedAccessRequest
          * @description Turn managed access on or off for one container.
@@ -11432,6 +11464,7 @@ export interface components {
              */
             created_at: string;
             delete_profile?: components["schemas"]["DeleteProfile"] | null;
+            effective_delete_profile: components["schemas"]["DeleteProfile"];
             /** Endpoint */
             endpoint?: string | null;
             /** Id */
@@ -18206,9 +18239,9 @@ export interface operations {
     };
     GetVersionProvenance: {
         parameters: {
-            query: {
-                /** @description The version whose commit to answer. */
-                version: number;
+            query?: {
+                /** @description The version whose commit to answer. Omit for the last commit that changed rows or columns. */
+                version?: number | null;
                 /** @description The branch the version is on. Omit for main. */
                 branch?: string | null;
                 /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */

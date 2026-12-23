@@ -1,9 +1,13 @@
 import { command, query } from '#lib/reads.svelte.ts';
 import * as v from 'valibot';
 import type { ApiResult } from '#lib/api/client.ts';
+import type { components } from '#lib/api/generated/catalog.ts';
+import { mirrors } from '#lib/api/mirrors.ts';
 import { DropNamespaceResponseSchema, type DropNamespace } from '../catalog';
-import { tableListsChanged, TrashEntrySchema, type TrashEntry } from './catalog.api';
+import { tableListsChanged, trashChanged, TrashEntrySchema, type TrashEntry } from './catalog.api';
+import { fetchLabelledObjects } from './labels.api.ts';
 import { fetchWarehouseNamespaces } from './warehouses.api';
+import { catalogPath } from '#lib/catalog-trail.ts';
 import { parentNamespaceOrNull, warehouseOf } from '#lib/api/identifiers.ts';
 import {
 	PolicyDeleteSchema,
@@ -37,7 +41,7 @@ export const fetchNamespacePolicy = query(
 
 /** Sets the policy of every table under the namespace that has none of its own. */
 export const setNamespacePolicy = command(
-	({ namespace }) => `Set the maintenance policy of namespace ${namespace}`,
+	({ namespace }) => `Set the maintenance policy of namespace ${catalogPath(namespace)}`,
 	v.object({ namespace: v.string(), policy: PolicySetSchema }),
 	async ({ namespace, policy }): Promise<ApiResult<Policy>> => {
 		const result = parsed(
@@ -47,14 +51,14 @@ export const setNamespacePolicy = command(
 			}),
 			PolicyResponseSchema,
 		);
-		if (result.ok) void fetchNamespacePolicy({ namespace }).refresh();
+		fetchNamespacePolicy.refreshIfRead({ namespace });
 		return result;
 	},
 );
 
 /** Succeeds where no policy is set too. */
 export const deleteNamespacePolicy = command(
-	({ namespace }) => `Remove the maintenance policy of namespace ${namespace}`,
+	({ namespace }) => `Remove the maintenance policy of namespace ${catalogPath(namespace)}`,
 	v.object({ namespace: v.string() }),
 	async ({ namespace }): Promise<ApiResult<PolicyDelete>> => {
 		const result = parsed(
@@ -63,43 +67,57 @@ export const deleteNamespacePolicy = command(
 			}),
 			PolicyDeleteSchema,
 		);
-		if (result.ok) void fetchNamespacePolicy({ namespace }).refresh();
+		fetchNamespacePolicy.refreshIfRead({ namespace });
 		return result;
 	},
 );
 
-/** Reads again every listing that names the namespace or its tables. */
+/** Reads again every listing that names the namespace or its tables, the trash included. */
 function namespacesChanged(namespace: string): void {
+	trashChanged(namespace);
 	tableListsChanged(namespace);
-	void fetchWarehouseNamespaces(warehouseOf(namespace)).refresh();
+	fetchLabelledObjects.refreshEveryRead();
+	fetchWarehouseNamespaces.refreshIfRead(warehouseOf(namespace));
 	const parent = parentNamespaceOrNull(namespace);
 	if (parent !== null && parent !== warehouseOf(namespace))
 		fetchWarehouseNamespaces.refreshIfRead(parent);
 	namespaceTables.refreshIfRead(namespace);
 }
 
-/** Drops a namespace; `cascade` also drops the tables inside, and without it the catalog refuses one that is not
- *  empty. */
+/** Drops a namespace with everything in it. */
 export const dropNamespace = command(
-	({ namespace, cascade }) =>
-		cascade ? `Drop namespace ${namespace} and its tables` : `Drop namespace ${namespace}`,
-	v.object({ namespace: v.string(), cascade: v.boolean() }),
-	async ({ namespace, cascade }): Promise<ApiResult<DropNamespace>> => {
+	({ namespace }) => `Drop namespace ${catalogPath(namespace)}`,
+	v.object({ namespace: v.string() }),
+	async ({ namespace }): Promise<ApiResult<DropNamespace>> => {
 		const result = parsed(
 			await catalogJSON(`/v1/namespace/${enc(namespace)}/drop`, {
 				method: 'POST',
-				body: JSON.stringify({ behavior: cascade ? 'Cascade' : 'Restrict' }),
+				body: JSON.stringify({ behavior: 'Cascade' }),
 			}),
 			DropNamespaceResponseSchema,
 		);
-		if (result.ok) namespacesChanged(namespace);
+		namespacesChanged(namespace);
 		return result;
 	},
 );
 
-/** Tells whether the namespace exists for this caller. */
-export const describeNamespace = query(v.string(), async (namespace): Promise<ApiResult<unknown>> =>
-	catalogJSON(`/v1/namespace/${enc(namespace)}/describe`, { method: 'POST', body: '{}' }),
+/** The property that holds a namespace's uuid. */
+const UUID = 'rask.uuid';
+
+/** Tells whether the namespace exists for this caller, and which one has the name now. */
+export const describeNamespace = query(
+	v.string(),
+	async (namespace): Promise<ApiResult<{ uuid: string | null }>> => {
+		const result = parsed(
+			await catalogJSON(`/v1/namespace/${enc(namespace)}/describe`, { method: 'POST', body: '{}' }),
+			mirrors<components['schemas']['DescribeNamespaceResponse']>()(
+				v.object({ properties: v.optional(v.nullable(v.record(v.string(), v.string()))) }),
+			),
+		);
+		return result.ok
+			? { ok: true, data: { uuid: result.data.properties?.[UUID] ?? null } }
+			: result;
+	},
 );
 
 /** The dropped namespaces that held this name and are still in the trash. With none, the answer is an empty list where
@@ -113,16 +131,18 @@ export const fetchNamespaceTasks = query(
 		),
 );
 
-/** Recovers a dropped namespace and what was dropped with it. `uuid`, because several dropped ones may have had the name. */
+/** Restores a dropped namespace and what was dropped with it. `uuid`, because several dropped ones may have had the name. */
 export const undropNamespace = command(
-	({ namespace }) => `Undrop namespace ${namespace}`,
+	({ namespace }) => `Restore namespace ${catalogPath(namespace)}`,
 	v.object({ namespace: v.string(), uuid: v.string() }),
 	async ({ namespace, uuid }): Promise<ApiResult<unknown>> => {
 		const result = await catalogJSON(
 			`/management/v1/namespace/${enc(namespace)}/undrop?uuid=${enc(uuid)}`,
 			{ method: 'POST' },
 		);
-		if (result.ok) namespacesChanged(namespace);
+		namespacesChanged(namespace);
+		// The page that offers the restore holds this namespace's 404 in the cache.
+		describeNamespace.refreshIfRead(namespace);
 		return result;
 	},
 );

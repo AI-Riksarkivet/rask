@@ -16,6 +16,7 @@
 	import { plural } from '#lib/plural.ts';
 	import { roleIdOf } from '#lib/remote/people.api.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
+	import { unlessBusy } from '#lib/unless-busy.ts';
 	import { notDone } from './levels.ts';
 	import { principalKey } from './principal.ts';
 	import { aRung, rungNoun, type Offer } from './rungs.ts';
@@ -84,35 +85,47 @@
 		if (busy || chosen === undefined || key === '') return;
 		busy = true;
 		problem = null;
+		// The form can name someone else, and the page show another object, before the first of two grants is answered.
+		const asked = { kind, id, user: key };
+		const [rungs, named] = [chosen.rungs, opening];
 		const given: string[] = [];
 		try {
-			for (const rung of chosen.rungs) {
+			for (const rung of rungs) {
 				// One after the other, because the second level is of no use without the first.
 				// oxlint-disable-next-line no-await-in-loop
-				const answer = await grantAccess({ kind, id, user: key, relation: rung });
+				const answer = await grantAccess({ ...asked, relation: rung });
 				if (!answer.ok) {
 					problem = notDone(
 						rungNoun(rung),
 						'given',
 						answer,
-						refusedWords(key, page.data.me?.sub ?? '', facts),
+						refusedWords(asked.user, page.data.me?.sub ?? '', facts),
 					);
 					if (given.length > 0)
-						problem = `${opening} is now ${given.map(aRung).join(' and ')}. ${problem}`;
+						problem = `${named} is now ${given.map(aRung).join(' and ')}. ${problem}`;
 					if (given.length > 0 || mayHaveLanded(answer)) ongiven(null);
 					return;
 				}
 				given.push(rung);
 			}
 			open = false;
-			ongiven(`${opening} is now ${given.map(aRung).join(' and ')} of this ${kind}.`);
+			ongiven(`${named} is now ${given.map(aRung).join(' and ')} of this ${asked.kind}.`);
 		} finally {
 			busy = false;
 		}
 	}
 </script>
 
-<Dialog.Root bind:open onOpenChange={reset}>
+<Dialog.Root
+	bind:open={
+		() => open,
+		unlessBusy(
+			() => busy,
+			(next) => (open = next),
+		)
+	}
+	onOpenChange={reset}
+>
 	<Dialog.Trigger class={buttonVariants({ size: 'sm' })}>
 		<UserPlus aria-hidden="true" /> Give access
 	</Dialog.Trigger>

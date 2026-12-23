@@ -2,18 +2,12 @@ import { expect, test, type Page } from '@playwright/test';
 import { ME_ADMIN, ME_MEMBER, signIn, TOKEN } from '../session';
 import { seed as seedFor } from '../mock-client';
 import { tableStats } from '../table-stats';
+import { warehouse } from '../warehouse';
 
 // Finding one's way in a project: Home, the project switcher, the tree of warehouses beside the page, the search on the
 // Overview, and the move to the right address when an object is opened under another project.
 
-const WAREHOUSE = {
-	id: 'acme-wh',
-	project: 'acme',
-	bucket: 'acme-bucket',
-	root_uri: 's3://acme-bucket',
-	status: 'active',
-	created_at: '2026-07-01T00:00:00Z',
-};
+const WAREHOUSE = warehouse('acme-wh', { bucket: 'acme-bucket' });
 
 const PROJECT = {
 	project: 'acme',
@@ -127,7 +121,7 @@ test('a listing that fails is said, with a retry, and never read as no project',
 		'The projects listing did not answer: the catalog is unavailable (HTTP 503).',
 	);
 	await expect(failed).toContainText('The warehouses listing did not answer');
-	await expect(failed.getByRole('button', { name: 'Retry' })).toBeVisible();
+	await expect(failed.getByRole('button', { name: 'Try again' })).toBeVisible();
 	await expect(page.getByText('No project yet')).toHaveCount(0);
 	await page.getByTestId('project-switcher').click();
 	await expect(page.getByTestId('switcher-failed').first()).toContainText('HTTP 503');
@@ -311,20 +305,26 @@ test('the tree is resized and hidden without loading the page beside it again, a
 	await expect(page.getByRole('tree')).toHaveCount(0);
 	await expect(toggle).toBeFocused();
 	await expect(draft).toHaveValue('half-written');
-	// Showing the tree reads the project again. When that read fails, the page keeps what it holds.
+	// Showing the tree reads the project again. When that read fails, the tree and the page keep what they hold.
 	await seed(page, {
 		'GET /management/v1/projects/acme': { status: 503, body: { detail: 'down' } },
 	});
 	await page.clock.fastForward('00:10');
 	await toggle.press('Enter');
-	await expect(column).toContainText('The warehouses could not be listed: HTTP 503.');
+	await expect(page.getByTestId('out-of-date')).toBeVisible();
+	await expect(page.getByRole('tree')).toBeVisible();
 	await expect(draft).toHaveValue('half-written');
 	await toggle.press('Enter');
 
-	await seed(page, { 'GET /management/v1/projects/acme': PROJECT });
 	await page.reload();
 	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 	await toggle.press('Enter');
+	const unread = column.getByTestId('read-failed');
+	await expect(unread).toContainText(
+		'The warehouses could not be read: the catalog is unavailable (HTTP 503).',
+	);
+	await seed(page, { 'GET /management/v1/projects/acme': PROJECT });
+	await unread.getByRole('button', { name: 'Try again' }).click();
 	await expect(page.getByRole('tree')).toBeVisible();
 	expect(await width()).toBe(start + 84);
 	await divider.dblclick();
@@ -367,7 +367,7 @@ test('Warehouses, Namespaces and Tables are pages of their own, each under its o
 	}
 });
 
-test('a tree level whose listing fails says so on its own line, and the rest of the tree still answers', async ({
+test('a tree level whose listing fails says so on its own line with a way to try again, and the rest of the tree still answers', async ({
 	page,
 }) => {
 	await seed(page, {
@@ -385,13 +385,21 @@ test('a tree level whose listing fails says so on its own line, and the rest of 
 	// The project's one warehouse is open from the start.
 	await row('bronze').press('ArrowRight');
 	const bronzeGroup = page.locator(`[id="${await row('bronze').getAttribute('aria-owns')}"]`);
-	await expect(bronzeGroup).toContainText('Its tables could not be listed: HTTP 503.');
+	await expect(bronzeGroup).toContainText(
+		'Its tables could not be listed: the catalog is unavailable (HTTP 503).',
+	);
 	await expect(row('bronze')).toHaveAttribute('aria-expanded', 'true');
 	await row('silver').press('ArrowRight');
 	await expect(row('orders')).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/acme-wh%24silver%24orders',
 	);
+	await seed(page, {
+		'GET /v1/namespace/acme-wh%24bronze/table/list': { tables: ['events'] },
+	});
+	await row('Not listed. Try again').click();
+	await expect(row('events')).toBeVisible();
+	await expect(row('Not listed. Try again')).toHaveCount(0);
 });
 
 test('a page of an object under another project moves to the project that holds it', async ({

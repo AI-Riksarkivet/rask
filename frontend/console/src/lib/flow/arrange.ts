@@ -1,5 +1,5 @@
-/** Places a directed graph in columns, left to right. Each edge label gets room of its own, and an edge over several
- *  columns goes around the nodes between. */
+/** Places a directed graph in columns, left to right, or in rows from the top down. Each edge label gets room of its own,
+ *  and an edge over several columns goes around the nodes between. */
 import {
 	Graph,
 	layout,
@@ -27,22 +27,30 @@ export type Arranged = {
 const BETWEEN_ROWS = 14;
 const BESIDE_LABEL = 26;
 
-/** Nodes of one column that no edge orders keep the order they are given in. */
+/** Nodes of one column that no edge orders keep the order they are given in. An edge marked `back` runs against the others,
+ *  so the ring it closes does not decide where its nodes stand. */
 export function arrange(
 	nodes: readonly ({ id: string } & Size)[],
-	edges: readonly { id: string; source: string; target: string; label: Size }[],
+	edges: readonly { id: string; source: string; target: string; label: Size; back?: boolean }[],
+	{ besideLabel = BESIDE_LABEL, down = false }: { besideLabel?: number; down?: boolean } = {},
 ): Arranged {
+	// From the top down is left to right with the two axes exchanged, on the way in and on the way out.
+	const sized = ({ width, height }: Size): Size =>
+		down ? { width: height, height: width } : { width, height };
+	const turned = ({ x, y }: Point): Point => (down ? { x: y, y: x } : { x, y });
 	const graph = new Graph<GraphLabel, NodeLabel, EdgeLabel>({ multigraph: true });
 	graph.setGraph({
 		rankdir: 'LR',
 		nodesep: BETWEEN_ROWS,
 		edgesep: BETWEEN_ROWS / 2,
 		// A label stands in a column of its own, halfway.
-		ranksep: 2 * BESIDE_LABEL,
+		ranksep: 2 * besideLabel,
 	});
-	for (const { id, width, height } of nodes) graph.setNode(id, { width, height });
-	for (const { id, source, target, label } of edges)
-		graph.setEdge(source, target, { ...label, labelpos: 'c' }, id);
+	for (const { id, ...size } of nodes) graph.setNode(id, sized(size));
+	const forward = ({ source, target, back }: (typeof edges)[number]): [string, string] =>
+		back ? [target, source] : [source, target];
+	for (const edge of edges)
+		graph.setEdge(...forward(edge), { ...sized(edge.label), labelpos: 'c' }, edge.id);
 	layout(graph);
 
 	// dagre may turn a column upside down where no edge decides, and the mirrored graph crosses no more edges.
@@ -63,13 +71,14 @@ export function arrange(
 	return {
 		nodes: new Map(
 			nodes.map(({ id }) => {
-				const { x, y } = box(id);
-				return [id, { x, y }];
+				return [id, turned(box(id))];
 			}),
 		),
 		routes: new Map(
-			edges.map(({ id, source, target }) => {
-				const { points = [], x = 0, y = 0 } = graph.edge(source, target, id);
+			edges.map((edge) => {
+				const { id, source, target } = edge;
+				const { points = [], x = 0, y = 0 } = graph.edge(...forward(edge), id);
+				const between = edge.back ? points.slice(1, -1).toReversed() : points.slice(1, -1);
 				const label = upright({ x, y });
 				const from = box(source);
 				const to = box(target);
@@ -87,10 +96,10 @@ export function arrange(
 						// dagre's own first and last point can lie on a node's top.
 						points: [
 							meets(from, back ? 'left' : 'right'),
-							...points.slice(1, -1).map(upright),
+							...between.map(upright),
 							meets(to, back ? 'right' : 'left'),
-						],
-						label,
+						].map(turned),
+						label: turned(label),
 					},
 				];
 			}),
@@ -98,14 +107,17 @@ export function arrange(
 	};
 }
 
-/** An SVG path through some points that is level at each of them. */
-export function levelCurve([start, ...rest]: readonly Point[]): string {
+/** An SVG path through some points that is level at each of them, or upright for a graph placed from the top down. */
+export function levelCurve([start, ...rest]: readonly Point[], down = false): string {
 	if (start === undefined) return '';
 	let at = start;
 	let path = `M ${at.x},${at.y}`;
 	for (const next of rest) {
-		const half = (at.x + next.x) / 2;
-		path += ` C ${half},${at.y} ${half},${next.y} ${next.x},${next.y}`;
+		const x = (at.x + next.x) / 2;
+		const y = (at.y + next.y) / 2;
+		path += down
+			? ` C ${at.x},${y} ${next.x},${y} ${next.x},${next.y}`
+			: ` C ${x},${at.y} ${x},${next.y} ${next.x},${next.y}`;
 		at = next;
 	}
 	return path;

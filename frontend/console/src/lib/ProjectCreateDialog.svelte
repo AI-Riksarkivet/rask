@@ -1,8 +1,10 @@
 <script lang="ts">
-	import type { ApiFailure } from '#lib/api/client.ts';
 	// Creates a project in up to three writes: the project (the catalog makes the caller its admin), its first
-	// warehouse, and a grant to another admin. The writes are not atomic, so a partial outcome names what
-	// is still missing.
+	// warehouse, and a grant to another admin. Each can fail after the one before it was made, so the dialog keeps
+	// what is made, names what is missing, and goes on from there.
+	import { unconfirmed } from '#lib/api/client.ts';
+	import { unlessBusy } from '#lib/unless-busy.ts';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { Button } from '@ui-kit/core/button';
 	import { Dialog } from '@ui-kit/core/dialog';
 	import { Input } from '@ui-kit/core/input';
@@ -34,10 +36,12 @@
 	const admin = $derived(adminEdit ?? defaultAdmin);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
+	/** The project this dialog has made while its warehouse is still missing. */
+	let made = $state<string | null>(null);
 	const createHint = $derived(
 		missingFieldsHint('Creating a project', [
-			['a project name', name],
-			['a first warehouse id', whId],
+			['a name', name],
+			['a name for its first warehouse', whId],
 		]),
 	);
 
@@ -47,83 +51,97 @@
 		whBucket = '';
 		adminEdit = null;
 		error = null;
+		made = null;
 	}
 
 	function close(): void {
 		open = false;
-		adminEdit = null;
-	}
-
-	function onOpenChange(next: boolean): void {
-		if (!next) adminEdit = null;
-	}
-
-	function failText(what: string, { status, detail, timedOut }: ApiFailure): string {
-		if (status === 401) return `Sign in — ${what} is a per-user action.`;
-		if (status === 403) return `Denied: ${what} needs project-admin or estate-admin access.`;
-		if (status === 409) return `Conflict: ${what} — the id already exists.`;
-		if (status === 0) {
-			// A write that timed out may still have been applied; a refused connection was not.
-			return timedOut
-				? `Timed out waiting on the catalog — ${what} may or may not have been applied; check the projects list before retrying.`
-				: `Catalog unreachable — ${what} was not applied.`;
+		if (made === null) adminEdit = null;
+		else {
+			// The project stands: the page behind lists it, and its first warehouse is made on its own page.
+			reset();
+			oncreated?.();
 		}
-		return detail;
 	}
 
 	async function create(): Promise<void> {
 		const project = name.trim();
 		const wh = whId.trim();
+		const bucket = whBucket.trim() || null;
+		const adminUser = admin.trim();
 		if (busy || !project || !wh) return;
 		busy = true;
 		error = null;
 		try {
 			// First, because the catalog refuses a warehouse whose project it does not know (404).
-			const made = await createProject({ id: project, name: project });
-			if (!made.ok) {
-				error = failText(`registering project ${project}`, made);
-				toast.error(error);
-				return;
-			}
-			const first = await createWarehouse({ id: wh, project, bucket: whBucket.trim() || null });
-			if (!first.ok) {
-				error = failText(`provisioning warehouse ${wh}`, first);
-				toast.error(error);
-				return;
-			}
-			const partials: string[] = [];
-			const adminUser = admin.trim();
-			if (adminUser) {
-				const res = await writeTuple({
-					user: adminUser,
-					relation: 'admin',
-					object: `project:${project}`,
-				});
+			if (made !== project) {
+				const res = await createProject({ id: project, name: project });
 				if (!res.ok) {
-					partials.push(`admin grant for ${adminUser} failed: ${failText('the admin grant', res)}`);
+					const why = writeFailed(res, {
+						act: 'create a project',
+						maybe: `the project ${project} may have been made`,
+						rule: 'only an admin of the estate may',
+						repeatable: true,
+					});
+					error = unconfirmed(res) ? why : `The project ${project} was not made. ${why}`;
+					return;
 				}
+				made = project;
 			}
-			if (partials.length > 0) {
-				toast.error(`Project ${project} created with ${wh}, but ${partials.join('; ')}`);
+			const first = await createWarehouse({ id: wh, project, bucket });
+			if (!first.ok) {
+				const why = writeFailed(first, {
+					act: 'create a warehouse in it',
+					maybe: `its warehouse ${wh} may have been made too`,
+					rule: 'only an admin of the project may',
+					repeatable: true,
+				});
+				error = `The project ${project} is made${unconfirmed(first) ? '' : `, but not its warehouse ${wh}`}. ${why}`;
+				return;
+			}
+			const granted = adminUser
+				? await writeTuple({ user: adminUser, relation: 'admin', object: `project:${project}` })
+				: null;
+			made = null;
+			reset();
+			open = false;
+			oncreated?.();
+			if (granted === null || granted.ok) {
+				toast.success(`Created the project ${project}`, {
+					description: `Its first warehouse is ${wh}.`,
+				});
 			} else {
-				toast.success(
-					`Project ${project} created — warehouse ${wh}${adminUser ? `, admin ${adminUser}` : ''}.`,
+				const why = writeFailed(granted, {
+					act: 'make somebody else its admin',
+					maybe: 'its other admin may have been added',
+					rule: 'only an admin of the project may',
+				});
+				toast.warning(
+					`Created the project ${project}${unconfirmed(granted) ? '' : ', without its other admin'}`,
+					{ description: `${why} You can add an admin on its Members page.` },
 				);
 			}
-			close();
-			reset();
-			oncreated?.();
 		} finally {
 			busy = false;
 		}
 	}
 </script>
 
-<Dialog.Root bind:open {onOpenChange}>
+<Dialog.Root
+	bind:open={
+		() => open,
+		unlessBusy(
+			() => busy,
+			(next) => {
+				if (!next) close();
+			},
+		)
+	}
+>
 	<Dialog.Content>
 		<Dialog.Title>New project</Dialog.Title>
 		<Dialog.Description>
-			Registers the project, makes you its admin, and provisions its first warehouse under it.
+			You become its admin, and it gets its first warehouse, where its namespaces and tables go.
 		</Dialog.Description>
 		<form
 			class="flex flex-col gap-3"
@@ -134,24 +152,24 @@
 		>
 			<Field.Root label="Project name">
 				{#snippet children(control)}
-					<Input {...control} bind:value={name} placeholder="acme" />
+					<Input {...control} bind:value={name} placeholder="acme" disabled={made !== null} />
 				{/snippet}
 			</Field.Root>
 			<Field.Group>
-				<Field.Root label="Warehouse id" description="The project's first warehouse.">
+				<Field.Root label="Name of its first warehouse">
 					{#snippet children(control)}
 						<Input {...control} bind:value={whId} placeholder="acme-wh" />
 					{/snippet}
 				</Field.Root>
-				<Field.Root label="Warehouse bucket" description="Defaults to the id.">
+				<Field.Root label="Bucket" description="The warehouse’s name when left empty.">
 					{#snippet children(control)}
 						<Input {...control} bind:value={whBucket} />
 					{/snippet}
 				</Field.Root>
 			</Field.Group>
 			<Field.Root
-				label="Initial admin"
-				description="A principal key. Leave it empty to be the only admin."
+				label="Its admin"
+				description="A person’s key. Leave it empty to be the only admin."
 			>
 				{#snippet children(control)}
 					<Input
@@ -173,7 +191,7 @@
 					disabled={busy || createHint !== null}
 					aria-describedby={createHint ? 'project-create-hint' : undefined}
 				>
-					{busy ? '…' : 'Create project'}
+					{busy ? 'Creating…' : made === null ? 'Create project' : 'Create its warehouse'}
 				</Button>
 			</div>
 			{#if createHint}<p class="text-muted-foreground text-right text-xs" id="project-create-hint">

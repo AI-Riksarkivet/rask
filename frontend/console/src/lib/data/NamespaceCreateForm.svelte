@@ -12,8 +12,11 @@
 	import { Dialog } from '@ui-kit/core/dialog';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Field from '@ui-kit/core/field';
-	import { DELIMITER } from '#lib/api/identifiers.ts';
+	import { childId, DELIMITER } from '#lib/api/identifiers.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
+	import { unlessBusy } from '#lib/unless-busy.ts';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { createWarehouseNamespace } from './remote/warehouses.api';
 
 	let {
@@ -60,24 +63,34 @@
 		try {
 			const res = await createWarehouseNamespace({ warehouse, name });
 			if (res.ok) {
-				onresult({ tone: 'ok', text: `namespace ${warehouse}${DELIMITER}${name} created` });
+				onresult({ tone: 'ok', text: `Created ${catalogPath(childId(warehouse, name))}.` });
 				draft = { warehouse, name: '' };
 				onclose();
 				await onchanged();
-			} else if (res.status === 401) failure = 'Sign in to create a namespace.';
-			else if (res.status === 403)
-				failure = `Denied: creating a namespace in ${warehouse} needs write access there (can_create_namespace). ${res.detail}`;
-			else if (res.status === 0)
-				failure =
-					'Not confirmed: the catalog did not answer, so the namespace may have been created.';
-			else failure = res.detail;
+			} else
+				failure = writeFailed(res, {
+					act: `create a namespace in ${warehouse}`,
+					maybe: 'the namespace may have been created',
+					rule: 'that needs the right to create namespaces in it',
+					taken: `${warehouse} already has a namespace of that name.`,
+				});
 		} finally {
 			busy = false;
 		}
 	}
 </script>
 
-<Dialog.Root {open} onOpenChange={(next) => !next && onclose()}>
+<Dialog.Root
+	bind:open={
+		() => open,
+		unlessBusy(
+			() => busy,
+			(next) => {
+				if (!next) onclose();
+			},
+		)
+	}
+>
 	<Dialog.Content>
 		<Dialog.Title>New namespace</Dialog.Title>
 		<Dialog.Description
@@ -120,7 +133,7 @@
 					>
 						{hint}
 					</p>{/if}
-				<Button variant="ghost" type="button" onclick={onclose}>Cancel</Button>
+				<Button variant="ghost" type="button" disabled={busy} onclick={onclose}>Cancel</Button>
 				<Button
 					type="submit"
 					disabled={busy || hint !== null}

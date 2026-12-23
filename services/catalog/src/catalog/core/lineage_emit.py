@@ -80,6 +80,8 @@ RENAME_TABLE = "rename_table"
 #: Operations that change a table's place in the catalog and commit no version. Their event is filed before the change, so
 #: one a failure left behind can still be sent.
 LIFECYCLE_MARKERS = frozenset({DROP_TABLE, DEREGISTER_TABLE, DECLARE_TABLE, REGISTER_TABLE, RENAME_TABLE})
+#: Operations that commit a version and change neither the table's rows nor its columns.
+NOT_WRITES: Final = frozenset({CREATE_INDEX, DROP_INDEX, COMPACT_TABLE, UPDATE_FIELD_METADATA, UPDATE_SCHEMA_METADATA})
 
 _PRODUCER = "urn:rask:catalog"
 

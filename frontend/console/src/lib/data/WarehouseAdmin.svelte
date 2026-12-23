@@ -18,6 +18,9 @@
 		sortableHeader,
 	} from '@ui-kit/core/data-table';
 	import * as Alert from '@ui-kit/core/alert';
+	import type { ApiFailure } from '#lib/api/client.ts';
+	import ReadFailed from '#lib/ReadFailed.svelte';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { Badge } from '@ui-kit/core/badge';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -52,43 +55,36 @@
 	const mayChange = $derived(gates.may('can_create_warehouse'));
 	const mayDelete = $derived(gates.may('can_administer'));
 
-	let warehouses = $state<Warehouse[] | null>(null);
-	let lastStatus = $state(0);
-	let settled = $state(false);
+	const read = $derived(fetchWarehouses());
+	const answer = $derived(read.current);
+	const warehouses = $derived(answer?.ok ? answer.data : null);
+	const failure = $derived(answer?.ok === false ? answer : null);
+	const unauthorized = $derived(failure?.status === 401);
 	let busy = $state(false);
 	let banner = $state<{ tone: 'ok' | 'fail'; text: string } | null>(null);
 
-	const unauthorized = $derived(warehouses === null && lastStatus === 401);
-	const offline = $derived(warehouses === null && settled && lastStatus !== 401);
-
+	/** Settles once the list has been read again. */
 	async function load(): Promise<void> {
-		const res = await fetchWarehouses();
-		settled = true;
-		if (res.ok) {
-			warehouses = res.data;
-			lastStatus = 200;
-		} else {
-			lastStatus = res.status;
-		}
+		await fetchWarehouses();
 	}
 
 	// A change to a warehouse makes no commit, so the commit feed does not report it. Only an estate admin may read the
 	// control feed; anyone else sees another person's change when the page is opened again.
 	liveRead(controlTick, () => load());
 
-	function fail(status: number, detail: string): void {
-		if (status === 401) banner = { tone: 'fail', text: 'Sign in to change a warehouse.' };
-		else if (status === 403 || status === 404)
-			// The catalog answers a refused change 404, so that it does not tell whether the warehouse exists.
-			banner = {
-				tone: 'fail',
-				text: `Denied: changing a warehouse needs the project admin role. ${detail}`.trim(),
-			};
-		else banner = { tone: 'fail', text: detail };
+	function fail(failure: ApiFailure, act: string, maybe: string): void {
+		banner = {
+			tone: 'fail',
+			text: writeFailed(
+				// The catalog answers a refused change 404, so that it does not tell whether the warehouse exists.
+				failure.status === 404 ? { ...failure, status: 403 } : failure,
+				{ act, maybe, rule: 'only an admin of the project may' },
+			),
+		};
 	}
 
 	async function provisioned(w: Warehouse): Promise<void> {
-		banner = { tone: 'ok', text: `warehouse ${w.id} provisioned (${w.root_uri})` };
+		banner = { tone: 'ok', text: `Created the warehouse ${w.id}, on ${w.root_uri}.` };
 		await load();
 	}
 
@@ -98,8 +94,9 @@
 		banner = null;
 		try {
 			const res = await setWarehouseActive({ id, active });
+			const verb = active ? 'activate' : 'deactivate';
 			if (res.ok) await load();
-			else fail(res.status, res.detail);
+			else fail(res, `${verb} this warehouse`, `it may have been ${verb}d`);
 		} finally {
 			busy = false;
 		}
@@ -261,13 +258,8 @@
 				> to see the warehouses.
 			</Alert.Title>
 		</Alert.Root>
-	{:else if offline}
-		<Alert.Root variant="destructive" size="sm" class="text-sm">
-			<Alert.Title
-				>The catalog could not be reached{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}. Trying
-				again.</Alert.Title
-			>
-		</Alert.Root>
+	{:else if failure}
+		<ReadFailed what="The warehouses" {failure} onretry={() => void read.refresh()} />
 	{:else}
 		<div class="mb-2.5 flex items-center gap-2">
 			<DataTableTextFilter bind:value={globalFilter} placeholder="Search warehouses…" />
@@ -275,7 +267,9 @@
 		<DataTable
 			table={whTable}
 			loading={warehouses === null}
-			emptyMessage={`No warehouses visible to you in this project. The list holds only the warehouses you have access to: ask a project admin for access${mayChange ? ', or provision one below' : ''}.`}
+			emptyMessage={globalFilter.trim()
+				? `No warehouse here matches “${globalFilter.trim()}”.`
+				: `No warehouses visible to you in this project. The list holds only the warehouses you have access to: ask a project admin for access${mayChange ? ', or provision one below' : ''}.`}
 			onrowclick={openDrawer}
 		/>
 
@@ -286,7 +280,8 @@
 				bind:busy
 				onstart={() => (banner = null)}
 				onprovisioned={provisioned}
-				onfailed={fail}
+				onfailed={(failure) =>
+					fail(failure, 'create a warehouse in this project', 'it may have been created')}
 			/>
 		{/if}
 	{/if}

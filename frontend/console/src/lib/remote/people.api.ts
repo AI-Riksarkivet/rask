@@ -156,7 +156,7 @@ async function changeMember(
 		}),
 		MemberListSchema,
 	);
-	if (result.ok) void fetchProjectMembers(project).refresh();
+	fetchProjectMembers.refreshIfRead(project);
 	return result.ok ? { ok: true, data: result.data.members } : result;
 }
 
@@ -202,7 +202,7 @@ export const createRole = command(
 			}),
 			RoleSchema,
 		);
-		if (result.ok) void fetchProjectRoles(project).refresh();
+		fetchProjectRoles.refreshIfRead(project);
 		return result;
 	},
 );
@@ -221,7 +221,7 @@ export const deleteRole = command(
 			}),
 			RoleDeletedSchema,
 		);
-		if (result.ok) void fetchProjectRoles(project).refresh();
+		fetchProjectRoles.refreshIfRead(project);
 		return result;
 	},
 );
@@ -241,7 +241,7 @@ export const describeRole = command(
 			}),
 			RoleSchema,
 		);
-		if (result.ok) void fetchProjectRoles(project).refresh();
+		fetchProjectRoles.refreshIfRead(project);
 		return result;
 	},
 );
@@ -260,7 +260,7 @@ async function changeRolePeople(
 		}),
 		RoleSchema,
 	);
-	if (result.ok) void fetchProjectRole({ project, role }).refresh();
+	fetchProjectRole.refreshIfRead({ project, role });
 	return result;
 }
 

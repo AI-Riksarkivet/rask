@@ -5,6 +5,7 @@ import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { cellUnder } from '../table-cell';
 import { tableStats } from '../table-stats';
+import { warehouse } from '../warehouse';
 
 // A project's Tables page: the list with its labels, filters, sizes and sorting, and the form that declares a table or
 // creates it with rows.
@@ -42,16 +43,7 @@ const seedLabelled = async (
 			],
 		},
 		'GET /management/v1/warehouses': {
-			warehouses: [
-				{
-					id: 'acme',
-					project: 'acme',
-					bucket: 'acme',
-					root_uri: 's3://acme',
-					status: 'active',
-					created_at: '2026-07-01T00:00:00Z',
-				},
-			],
+			warehouses: [warehouse('acme')],
 		},
 	});
 	await page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
@@ -83,6 +75,10 @@ test('a person declares a table in a namespace they choose, and the list shows i
 	// Set before the click, because the page reads the list again as part of the write.
 	await seed(page, {
 		'GET /management/v1/tables': { tables: ['acme$db1$existing', 'acme$empty$fresh'] },
+		'POST /v1/table/acme%24empty%24used/declare': {
+			status: 409,
+			body: { code: 5, detail: 'table already exists: acme$empty$used' },
+		},
 		'POST /v1/table/acme%24empty%24fresh/declare': { location: 's3://acme/0b1f9c2e' },
 	});
 	await page.getByRole('button', { name: 'Declare table' }).click();
@@ -90,16 +86,19 @@ test('a person declares a table in a namespace they choose, and the list shows i
 	await expect(dialog).toContainText('An empty namespace inside another one is not listed');
 	await dialog.getByLabel('Namespace').click();
 	await page.getByRole('option', { name: 'acme › empty' }).click();
+	await dialog.getByLabel('Table name').fill('used');
+	await dialog.getByRole('button', { name: 'Declare', exact: true }).click();
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'acme › empty already has a table of that name.',
+	);
 	await dialog.getByLabel('Table name').fill('fresh');
 	await dialog.getByRole('button', { name: 'Declare', exact: true }).click();
 	await expect
 		.poll(() => callTo(page, '/v1/table/acme%24empty%24fresh/declare'))
 		.toEqual({ method: 'POST', path: '/v1/table/acme%24empty%24fresh/declare', body: {} });
-	const declared = page.getByRole('status').filter({ hasText: 'declared acme$empty$fresh' });
-	await expect(declared).toContainText('declared acme$empty$fresh @ s3://acme/0b1f9c2e');
-	// A declared table has a name and no data yet.
-	await expect(declared).toContainText('no data yet');
-	await expect(declared).toContainText('appending rows to it is refused');
+	await expect(page.getByRole('status').filter({ hasText: 'Declared' })).toHaveText(
+		'Declared acme › empty › fresh. The name is taken and the table holds no data yet: its first rows make its first version, on its page or here.',
+	);
 	await expect(page.getByRole('link', { name: 'fresh', exact: true })).toBeVisible();
 });
 
@@ -109,9 +108,10 @@ test('a person declares a table in a namespace they choose, and the list shows i
 test('a person creates a table with its first rows', async ({ page }) => {
 	await page.goto('/projects/acme/tables');
 	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
+	const create = 'POST /v1/table/acme%24db1%24fresh/create';
 	await seed(page, {
 		'GET /management/v1/tables': { tables: ['acme$db1$existing', 'acme$db1$fresh'] },
-		'POST /v1/table/acme%24db1%24fresh/create': { version: 1 },
+		[create]: { status: 503, body: { detail: 'Service Unavailable' } },
 	});
 	await page.getByRole('button', { name: 'Declare table' }).click();
 	// The only namespace is chosen already.
@@ -134,11 +134,20 @@ test('a person creates a table with its first rows', async ({ page }) => {
 		.poll(() => callTo(page, '/v1/table/acme%24db1%24fresh/create'))
 		.toEqual({ method: 'POST', path: '/v1/table/acme%24db1%24fresh/create', body: null });
 	expect(await callTo(page, '/v1/table/acme%24db1%24fresh/declare')).toBeUndefined();
-	await expect(
-		page.getByRole('status').filter({ hasText: 'Created acme$db1$fresh' }),
-	).toContainText('Created acme$db1$fresh with 1 row.');
-	// This write is no `command`, so the component itself must read the list again.
-	await expect(page.getByRole('link', { name: 'fresh', exact: true })).toBeVisible();
+
+	// The catalog may have made it all the same, so the list behind the dialog is read again.
+	await expect(page.getByRole('dialog').getByRole('alert')).toContainText(
+		'Not confirmed: the catalog failed (HTTP 503), so the table may have been added.',
+	);
+	const fresh = page.getByRole('link', { name: 'fresh', exact: true, includeHidden: true });
+	await expect(fresh).toHaveCount(1);
+
+	await seed(page, { [create]: { version: 1 } });
+	await page.getByRole('button', { name: 'Create with rows', exact: true }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Created' })).toHaveText(
+		'Created acme › db1 › fresh with 1 row.',
+	);
+	await expect(fresh).toBeVisible();
 });
 
 test('a namespace named like a route group links to its own page, not the list', async ({

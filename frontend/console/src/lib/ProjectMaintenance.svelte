@@ -12,13 +12,16 @@
 	import * as Empty from '@ui-kit/core/empty';
 	import * as Table from '@ui-kit/core/table';
 	import { Spinner } from '@ui-kit/core/spinner';
+	import type { ApiFailure } from '#lib/api/client.ts';
 	import { capitalised } from '#lib/capitalised.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import PolicyBadges from '#lib/data/PolicyBadges.svelte';
 	import PolicyFields from '#lib/data/PolicyFields.svelte';
 	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import {
+		ALWAYS_KEPT,
 		policyDraftOf,
 		policyRequestFrom,
 		type Policy,
@@ -67,12 +70,6 @@
 	let writeError = $state<string | null>(null);
 	let opened = $state.raw<PolicyDraft>(policyDraftOf(null));
 	let draft = $state<PolicyDraft>(policyDraftOf(null));
-	const shownError = $derived(
-		writeError ??
-			(read.error === undefined
-				? null
-				: `policy response drifted from the contract: ${String(read.error)}`),
-	);
 
 	function startEdit(): void {
 		opened = policyDraftOf(ownPolicy);
@@ -81,11 +78,12 @@
 		editing = true;
 	}
 
-	function fail(status: number, detailText: string): void {
-		if (status === 401) writeError = 'Sign in to edit the maintenance policy.';
-		else if (status === 403)
-			writeError = 'You may not change this policy: only an admin of the project may.';
-		else writeError = detailText;
+	function fail(failure: ApiFailure): void {
+		writeError = writeFailed(failure, {
+			act: 'change this policy',
+			maybe: 'the policy may have changed',
+			rule: 'only an admin of the project may',
+		});
 	}
 
 	/** Wait for the listing's re-read, which the write itself started. */
@@ -102,9 +100,7 @@
 			if (res.ok) {
 				editing = false;
 				await settled();
-			} else fail(res.status, res.detail);
-		} catch (err) {
-			writeError = `policy response drifted from the contract: ${String(err)}`;
+			} else fail(res);
 		} finally {
 			busy = false;
 		}
@@ -120,9 +116,7 @@
 		try {
 			const res = await deleteProjectPolicy(project);
 			if (res.ok) await settled();
-			else fail(res.status, res.detail);
-		} catch (err) {
-			writeError = `policy response drifted from the contract: ${String(err)}`;
+			else fail(res);
 		} finally {
 			busy = false;
 		}
@@ -136,8 +130,7 @@
 		unless the table or a namespace above it has a policy. <strong
 			>One policy governs a table</strong
 		>: its own, or else the nearest namespace’s, or else this one. That policy decides every
-		setting: what it leaves empty is never filled in from a policy further up. A version that a tag
-		names is never cleaned up, whatever any policy says.
+		setting: what it leaves empty is never filled in from a policy further up. {ALWAYS_KEPT}
 	</p>
 
 	{#if part === 'loading'}
@@ -190,9 +183,9 @@
 				identity that applies it.
 			</p>
 		{/if}
-		{#if shownError}
+		{#if writeError}
 			<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm"
-				><Alert.Title>{shownError}</Alert.Title></Alert.Root
+				><Alert.Title>{writeError}</Alert.Title></Alert.Root
 			>
 		{/if}
 

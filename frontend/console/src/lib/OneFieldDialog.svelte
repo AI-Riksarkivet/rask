@@ -6,6 +6,7 @@
 	import { Dialog } from '@ui-kit/core/dialog';
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
+	import { unlessBusy } from './unless-busy.ts';
 
 	let {
 		title,
@@ -53,9 +54,12 @@
 <Dialog.Root
 	bind:open={
 		() => true,
-		(open) => {
-			if (!open) onclose();
-		}
+		unlessBusy(
+			() => busy,
+			(open) => {
+				if (!open) onclose();
+			},
+		)
 	}
 >
 	<Dialog.Content>
@@ -79,7 +83,7 @@
 				>
 			{/if}
 			<div class="flex justify-end gap-2">
-				<Button type="button" variant="ghost" onclick={onclose}>Cancel</Button>
+				<Button type="button" variant="ghost" disabled={busy} onclick={onclose}>Cancel</Button>
 				<Button type="submit" disabled={!ready}>{action}</Button>
 			</div>
 		</form>

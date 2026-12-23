@@ -30,7 +30,7 @@ from lakehouse.process.supervision import is_fault
 from lakehouse.records import base_registry, data_directories, maintenance_policies, warehouse_records
 from lakehouse.records.history_holds import TableHistory
 from lakehouse.records.maintenance_due import delete_due
-from lakehouse.records.maintenance_outcomes import RAISED_STEP, READINGS_UNREAD, DeclinedBy, PassFailure, record_outcome
+from lakehouse.records.maintenance_outcomes import RAISED_STEP, READINGS_UNREAD, DeclinedBy, PassFailure, PassRemoval, record_outcome
 from lakehouse.records.table_rows import TableRow
 from lakehouse.storage import objectfs
 from lakehouse.storage.options import StorageOptions, on_s3
@@ -715,11 +715,20 @@ def _declined_by(results: list[DatasetResult]) -> DeclinedBy | None:
     return next((reason for result in results if (reason := result.refused_by or result.skipped) is not None), None)
 
 
-def _record_outcome(database: Database, table_uuid: str, *, failure: PassFailure | None, declined_by: DeclinedBy | None = None) -> None:
+def _removed_by(results: list[DatasetResult]) -> PassRemoval | None:
+    """What a pass removed from the table and its branches, a failed one's part included; `None` when it removed nothing."""
+    versions = sum(result.old_versions_removed for result in results)
+    freed = sum(result.bytes_removed + result.base_bytes_removed for result in results)
+    return PassRemoval(versions=versions, bytes=freed) if versions or freed else None
+
+
+def _record_outcome(
+    database: Database, table_uuid: str, *, failure: PassFailure | None, declined_by: DeclinedBy | None = None, removed: PassRemoval | None = None
+) -> None:
     """Record the pass's outcome as the table's last; never raises, and one not written leaves the previous one standing."""
     recorded = None if failure is not None else declined_by
     try:
-        database.write_blocking(partial(record_outcome, table_uuid=table_uuid, failure=failure, declined_by=recorded))
+        database.write_blocking(partial(record_outcome, table_uuid=table_uuid, failure=failure, declined_by=recorded, removed=removed))
     except LanceNamespaceError as exc:
         log.warning("maintenance_outcome_not_recorded", extra={"uuid": table_uuid, "error": f"{type(exc).__name__}: {exc}"[:300]})
 
@@ -780,7 +789,7 @@ def _pass_of(task: TableTask, held: TableRow, settings: MaintenanceSettings, *, 
         return PassOutcome(next_due=now + timedelta(seconds=settings.retry_seconds))
     results = [maintain_dataset(uri, readings=readings, settings=settings) for uri in datasets]
     due = next_due(results, readings=readings, settings=settings)
-    _record_outcome(database, task.uuid, failure=_failure_of(results), declined_by=_declined_by(results))
+    _record_outcome(database, task.uuid, failure=_failure_of(results), declined_by=_declined_by(results), removed=_removed_by(results))
     log.info("maintenance_table_pass", extra={"uuid": task.uuid, "table": held.name, "next_due": due.isoformat(), **memory_readings()})
     return PassOutcome(results=results, next_due=due)
 

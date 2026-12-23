@@ -2,7 +2,10 @@ import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
+
+import { pasteSubject } from '../principal-field';
 import { tableStats } from '../table-stats';
+import { warehouse } from '../warehouse';
 
 // Giving access to a table and taking it back, on its Access page.
 
@@ -33,6 +36,10 @@ const DETAIL_ROUTES = {
 
 const BOB = 'user:dex~bob';
 const WRITER = { source: BOB, target: 'table:db1$t', relation: 'writer' };
+const WAREHOUSE_GRANTS = 'POST /management/v1/warehouse/db1/access/graph';
+const BOB_IN_WAREHOUSE = accessGraph('warehouse:db1', [
+	{ source: BOB, target: 'warehouse:db1', relation: 'reader' },
+]);
 
 /** Bob reads the table through a grant on its warehouse. */
 const BOB_READS = { can_get_metadata: [BOB], can_read_data: [BOB] };
@@ -80,21 +87,12 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await mockMe(page);
 	await seed(page, {
 		...DETAIL_ROUTES,
-		'GET /management/v1/warehouses/db1': {
-			id: 'db1',
-			project: 'acme',
-			bucket: 'db1',
-			root_uri: 's3://db1',
-			created_at: '2026-07-01T00:00:00Z',
-			status: 'active',
-		},
+		'GET /management/v1/warehouses/db1': warehouse('db1'),
 		[`POST ${TABLE_ACCESS}/list`]: acl(BOB_READS),
 		[`POST ${TABLE_ACCESS}/graph`]: accessGraph('table:db1$t', [
 			{ source: 'user:alice', target: 'table:db1$t', relation: 'owner' },
 		]),
-		'POST /management/v1/warehouse/db1/access/graph': accessGraph('warehouse:db1', [
-			{ source: BOB, target: 'warehouse:db1', relation: 'reader' },
-		]),
+		[WAREHOUSE_GRANTS]: BOB_IN_WAREHOUSE,
 		'POST /management/v1/warehouse/db1/managed-access/describe': {
 			object: 'warehouse:db1',
 			managed_access: false,
@@ -134,8 +132,51 @@ test('access is given from a button, and the list then says what the person can 
 	]);
 });
 
+test('a grant that nothing confirms keeps its question open, over what was read before', async ({
+	page,
+}) => {
+	await page.clock.install();
+	await page.goto('/projects/acme/tables/db1%24t?tab=access');
+	// Not by its role, which the open dialog hides.
+	const bob = page.locator('tr[data-key="dex~bob"]');
+	await expect(bob).toContainText('Reader of warehouse db1');
+	// The list is made of several requests, and one of them gets no answer.
+	const down = { status: 503, body: { detail: 'Service Unavailable' } };
+	await seed(page, { [`POST ${TABLE_ACCESS}/grant`]: down, [WAREHOUSE_GRANTS]: down });
+	// What was read within the last second is not read again.
+	await page.clock.fastForward('00:10');
+	await giveAccess(page, { who: 'dex~bob', level: 'Writer' });
+	const dialog = page.getByRole('dialog');
+	const outOfDate = page.getByTestId('out-of-date');
+	await expect(outOfDate).toBeVisible();
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Whether writer was given is not confirmed, because the catalog failed (HTTP 503).',
+	);
+	await expect(bob).toContainText('Reader of warehouse db1');
+
+	await seed(page, {
+		[`POST ${TABLE_ACCESS}/grant`]: written('writer', true),
+		[WAREHOUSE_GRANTS]: BOB_IN_WAREHOUSE,
+	});
+	// The list is read again by itself. More than once, because a read can be under way as the clock moves.
+	await expect(async () => {
+		await page.clock.fastForward('00:30');
+		await expect(outOfDate).toHaveCount(0, { timeout: 1000 });
+	}).toPass();
+	await dialog.getByRole('button', { name: 'Give access' }).click();
+	await expect(page.getByTestId('access-outcome')).toHaveText(
+		'dex~bob is now a writer of this table.',
+	);
+});
+
 test('a person lets another tag a table’s versions without reading its data', async ({ page }) => {
 	await seed(page, { [`POST ${TABLE_ACCESS}/grant`]: written('tagger', true) });
+	let answer = (): void => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	await page.route(`**/api/catalog${TABLE_ACCESS}/grant`, async (route) => {
+		await held;
+		await route.fallback();
+	});
 	await page.goto('/projects/acme/tables/db1%24t?tab=access');
 	await page.getByRole('button', { name: 'Give access', exact: true }).click();
 	const dialog = page.getByRole('dialog');
@@ -144,6 +185,9 @@ test('a person lets another tag a table’s versions without reading its data', 
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
 	await expect(dialog).toHaveCount(0);
 	await giveAccess(page, { who: 'dex~bob', level: 'Tagger', rare: true });
+	// The form can name someone else while the first of the two grants is out.
+	await pasteSubject(page, dialog, 'Person or role', 'dex~carol');
+	answer();
 	await expect(page.getByTestId('access-outcome')).toHaveText(
 		'dex~bob is now a describer and a tagger of this table.',
 	);

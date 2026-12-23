@@ -78,11 +78,19 @@ class HistoryRow(BaseModel):
     timestamp: str
     #: Lance's name for the operation, such as `Append` or `Delete`; absent when the transaction could not be read.
     operation: str | None = None
+    #: The catalog's own name for the operation, such as `insert` or `compact_table`; absent when the catalog did not record the commit.
+    recorded_operation: str | None = None
     #: How many rows the version holds; absent when Lance recorded no count.
     rows: int | None = None
     #: How many more rows it holds than the version before it, negative for fewer. A version that replaces rows changes the
     #: count by 0. Absent when the version before it is gone or has no count.
     rows_changed: int | None = None
+    #: How many data files the version reads its rows from, without the files that hold large blobs apart; absent when Lance
+    #: recorded no count.
+    files: int | None = None
+    #: How many more data files it has than the version before it, negative for fewer, as after a compaction. Absent when the
+    #: version before it is gone or has no count.
+    files_changed: int | None = None
     #: A delete's or an update's predicate, shown only to a caller who may read the table's rows.
     predicate: str | None = None
     #: Whether the version set the table's columns.

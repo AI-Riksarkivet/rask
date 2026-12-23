@@ -505,8 +505,9 @@ async def drop_namespace(
     `can_skip_recovery_window` on the namespace. A `Cascade` that fails part way leaves what it had not reached; send it
     again to finish.
 
-    A namespace that is protected, or whose `Cascade` would reach something protected, is refused with 409 unless
-    `force=true`, which for what is inside it needs `can_override_descendant_protection` on the namespace.
+    A namespace that is protected, or whose `Cascade` would reach something protected, is refused with 409, the object
+    named as `protected`, unless `force=true`, which for what is inside it needs `can_override_descendant_protection` on
+    the namespace.
 
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the

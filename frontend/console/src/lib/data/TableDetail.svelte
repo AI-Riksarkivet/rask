@@ -6,7 +6,7 @@
 	// A section with an editor, a draft or a typed confirmation must sit under `{#key table}`, or it carries over when
 	// the reader goes to another table.
 	import ObjectAccess from '#lib/access/ObjectAccess.svelte';
-	import { RefreshCw, ShieldAlert } from '@lucide/svelte';
+	import { ShieldAlert } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
@@ -22,8 +22,9 @@
 	import ConnectSnippets from './ConnectSnippets.svelte';
 	import { addressTab } from './address-tab.svelte.ts';
 	import DetailTabs from './DetailTabs.svelte';
-	import TableHistory from './TableHistory.svelte';
+	import LastWritten from './LastWritten.svelte';
 	import TableLineage from './TableLineage.svelte';
+	import TableVersions from './TableVersions.svelte';
 	import ObjectLabels from './ObjectLabels.svelte';
 	import TableContract from './TableContract.svelte';
 	import TablePreview from './TablePreview.svelte';
@@ -34,12 +35,14 @@
 	import { markMissing } from '#lib/pages/missing-object.svelte.ts';
 	import type { Scope } from '#lib/scope.ts';
 	import DeclaredTable from './table-detail/DeclaredTable.svelte';
-	import RecoverCard from './table-detail/RecoverCard.svelte';
+	import InTheTrash from './table-detail/InTheTrash.svelte';
 	import SchemaSection from './table-detail/SchemaSection.svelte';
 	import TableHealth from './table-detail/TableHealth.svelte';
 	import TableSettings from './table-detail/TableSettings.svelte';
 	import type { SchemaField } from './table-detail/type-name';
 	import Fact from '#lib/Fact.svelte';
+	import { figure } from '#lib/plural.ts';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 
 	let { table, scope }: { table: string; scope: Scope } = $props();
 
@@ -51,45 +54,27 @@
 
 	const detailRead = $derived(fetchTableDetail({ table }));
 	const answer = $derived(detailRead.current);
-	// A read that fails after a good one keeps the good one on screen. Not reactive: only the derived below writes it.
-	let lastGood: { for: string; value: TableDetail } | null = null;
-	const detail = $derived.by((): TableDetail | null => {
-		if (answer?.ok) {
-			lastGood = { for: table, value: answer.data };
-			return answer.data;
-		}
-		return lastGood?.for === table ? lastGood.value : null;
-	});
-	const lastStatus = $derived(answer === undefined ? 0 : answer.ok ? 200 : answer.status);
+	const detail = $derived(answer?.ok ? answer.data : null);
 
 	// The properties editor takes its values once, when it mounts, and its save writes every row. On a return to a table
 	// the read first shows the answer kept from the last visit, so the editor waits for this visit's own answer: a save
 	// from the old one would undo what others have written since.
 	const detailVisit = $derived(detailRead.visit());
-	let readThisVisit: object | null = null;
-	const propertiesReady = $derived.by((): boolean => {
-		if (detailVisit.current?.ok) readThisVisit = detailVisit;
-		return readThisVisit === detailVisit;
-	});
+	const propertiesReady = $derived(detailVisit.current?.ok === true);
 
-	const unauthorized = $derived(detail === null && lastStatus === 401);
-	const notInCatalog = $derived(detail === null && lastStatus === 404);
-	const denied = $derived(detail === null && lastStatus === 403);
-	const offline = $derived(detail === null && ![0, 200, 401, 403, 404].includes(lastStatus));
+	const failure = $derived(answer?.ok === false ? answer : null);
+	const unauthorized = $derived(failure?.status === 401);
+	const notInCatalog = $derived(failure?.status === 404);
+	const denied = $derived(failure?.status === 403);
 	const warehouseRead = $derived(fetchWarehouse(warehouseOf(table)));
 	/** Its record; the catalog refuses a table in a deactivated warehouse as it refuses a hidden one. */
 	const warehouse = $derived(warehouseRead.current);
 	// The breadcrumb of a missing table must link only the ancestors that exist.
 	$effect(() => markMissing(scope, 'table', table, notInCatalog || denied));
 
-	/** Reads the table again, or joins a read that is out or has just been answered. */
+	/** Reads the table again. A call of the read alone would join one that began before the write it follows. */
 	async function load(): Promise<void> {
-		await fetchTableDetail({ table });
-	}
-
-	/** Reads the table again in every case. */
-	async function reread(): Promise<void> {
-		await fetchTableDetail({ table }).refresh();
+		await detailRead.refresh();
 	}
 
 	// Each part of the aggregate can fail alone. Its value is `null` then, or it would look like none, which invites
@@ -183,6 +168,9 @@
 				{tableDescription}
 			</p>
 		{/if}
+		{#if detail !== null && !detail.declared}
+			<LastWritten written={detail.lastWrite} />
+		{/if}
 	</header>
 
 	{#if unauthorized}
@@ -200,22 +188,23 @@
 			<DeactivatedWarehouse warehouse={warehouse.data.id} />
 		{:else if notInCatalog}
 			{#key table}
-				<RecoverCard {table} onrecovered={load} absent={notVisible} />
+				<InTheTrash
+					{table}
+					onrestored={() => detailRead.catch(() => undefined)}
+					absent={notVisible}
+				/>
 			{/key}
 		{:else}
 			{@render notVisible()}
 		{/if}
 		<ExistingAncestors {scope} kind="table" id={table} />
-	{:else if offline}
-		<Alert.Root variant="destructive">
-			<RefreshCw aria-hidden="true" />
-			<Alert.Title>The catalog could not be reached (HTTP {lastStatus}).</Alert.Title>
-		</Alert.Root>
+	{:else if failure && !notInCatalog && !denied}
+		<ReadFailed what="The table" {failure} onretry={() => void load()} />
 	{:else if detail === null}
 		<Spinner label="Reading the table…" showLabel />
 	{:else if detail.declared}
 		{#key table}
-			<DeclaredTable {table} onwritten={reread} />
+			<DeclaredTable {table} onwritten={load} />
 		{/key}
 	{:else}
 		<div class="flex flex-col gap-4">
@@ -226,17 +215,18 @@
 				{/key}
 			{:else if tab === 'versions'}
 				{#key table}
-					<TableHistory
+					<TableVersions
 						{table}
 						{tags}
 						{branches}
 						currentVersion={detail.describe.version ?? null}
-						onchange={load}
+						{effectivePolicy}
+						onreload={load}
 					/>
 				{/key}
 			{:else if tab === 'lineage'}
 				{#key table}
-					<TableLineage {table} />
+					<TableLineage {table} lastWrite={detail.lastWrite} />
 				{/key}
 			{:else if tab === 'connect'}
 				<ConnectSnippets id={table} kind="table" />
@@ -248,34 +238,36 @@
 					{/key}
 				</section>
 			{:else}
-				<section aria-labelledby="stats-heading" class="flex flex-col gap-2">
-					<h2 id="stats-heading" class="text-base">Stats</h2>
-					{#if partErrored(detail.stats)}
-						<p class="text-muted-foreground text-sm">The stats could not be read right now.</p>
-					{:else}
-						<dl class="flex flex-wrap gap-x-8 gap-y-2 text-sm" data-testid="table-stats">
-							<Fact name="Rows">{stats?.num_rows ?? '—'}</Fact>
-							<Fact name="Size">{formatBytes(stats?.total_bytes)}</Fact>
-							<Fact name="Indexes">{stats?.num_indices ?? 0}</Fact>
-							{#if detail.format}
-								<Fact name="Format"
-									>{detail.format.name}, storage version {detail.format.storage_version}</Fact
-								>
-							{/if}
-							{#if detail.describe.location}
-								<Fact name="Location" code>{detail.describe.location}</Fact>
-							{/if}
-						</dl>
-					{/if}
-				</section>
+				<div class="flex flex-col gap-7">
+					<section aria-labelledby="stats-heading" class="flex flex-col gap-2">
+						<h2 id="stats-heading" class="text-base">Stats</h2>
+						{#if partErrored(detail.stats)}
+							<p class="text-muted-foreground text-sm">The stats could not be read right now.</p>
+						{:else}
+							<dl class="flex flex-wrap gap-x-8 gap-y-2 text-sm" data-testid="table-stats">
+								<Fact name="Rows">{stats?.num_rows == null ? '—' : figure(stats.num_rows)}</Fact>
+								<Fact name="Size">{formatBytes(stats?.total_bytes)}</Fact>
+								<Fact name="Indexes">{stats?.num_indices ?? 0}</Fact>
+								{#if detail.format}
+									<Fact name="Format"
+										>{detail.format.name}, storage version {detail.format.storage_version}</Fact
+									>
+								{/if}
+								{#if detail.describe.location}
+									<Fact name="Location" code>{detail.describe.location}</Fact>
+								{/if}
+							</dl>
+						{/if}
+					</section>
 
-				{#key table}
-					<TableHealth {table} {effectivePolicy} {policyUnavailable} />
-					<ObjectLabels kind="table" id={table} />
-					<TableContract {table} />
-					<SchemaSection fields={schemaFields} />
-					<BlobPreviewSection {table} fields={schemaFields} />
-				{/key}
+					{#key table}
+						<SchemaSection fields={schemaFields} />
+						<TableHealth {table} {effectivePolicy} {policyUnavailable} />
+						<ObjectLabels kind="table" id={table} />
+						<TableContract {table} />
+						<BlobPreviewSection {table} fields={schemaFields} />
+					{/key}
+				</div>
 			{/if}
 		</div>
 	{/if}

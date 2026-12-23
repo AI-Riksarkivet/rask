@@ -3,6 +3,7 @@ import { signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { cellUnder } from '../table-cell';
 import { accessGraph, expectPerson, giveAccess, peopleOn, takeBack } from '../access-page';
+import { warehouse } from '../warehouse';
 
 // The way from a warehouse to its namespaces and tables and back up, and the warehouse's trash.
 
@@ -26,14 +27,7 @@ const PROJECTS = [
 	},
 ];
 
-const WAREHOUSE = {
-	id: 'acme-wh',
-	project: 'acme',
-	bucket: 'acme-bucket',
-	root_uri: 's3://acme-bucket',
-	created_at: '2026-07-01T00:00:00Z',
-	status: 'active',
-};
+const WAREHOUSE = warehouse('acme-wh', { bucket: 'acme-bucket' });
 
 // `silver` holds one table of its own and one in the namespace beneath it.
 const TABLES = [
@@ -146,8 +140,8 @@ test.describe('the warehouse trash', () => {
 		uuid: '5e883388-5ab8-46ff-b835-7d29bf4a72f6',
 		location: 's3://acme-bucket/staging',
 		dropped_by: 'user:alice',
-		dropped_at: '2026-11-20T08:00:00Z',
-		expires_at: '2026-11-27T08:00:00Z',
+		dropped_at: '2025-11-20T08:00:00Z',
+		expires_at: '2035-11-27T08:00:00Z',
 		expired: false,
 	};
 	const DROPPED_TABLE = {
@@ -156,13 +150,13 @@ test.describe('the warehouse trash', () => {
 		uuid: '0b1f9c2e-0000-4000-8000-000000000002',
 		location: 's3://acme-bucket/silver/old.lance',
 		dropped_by: 'user:alice',
-		dropped_at: '2026-11-21T09:30:00Z',
-		expires_at: '2026-11-28T09:30:00Z',
+		dropped_at: '2025-11-21T09:30:00Z',
+		expires_at: '2035-11-28T09:30:00Z',
 		expired: false,
 	};
 	const TRASH = 'GET /management/v1/warehouses/acme-wh/trash';
 
-	/** The undrops sent, with their query. */
+	/** The restores sent, with their query. */
 	const undrops = async (page: Page): Promise<string[]> => {
 		const res = await page.request.get(`${MOCK_CATALOG}/__mock/calls`, {
 			headers: { authorization: `Bearer ${token}` },
@@ -184,23 +178,25 @@ test.describe('the warehouse trash', () => {
 		});
 		await page.goto('/projects/acme/warehouses/acme-wh');
 		const trash = page.locator('section', { has: page.getByRole('heading', { name: 'Trash' }) });
-		const namespaceRow = trash.getByRole('row').filter({ hasText: 'acme-wh › staging' });
+		const namespaceRow = trash.getByRole('row').filter({ hasText: 'staging' });
 		await expect(namespaceRow).toContainText('Namespace');
-		await expect(namespaceRow).toContainText('2026-11-20 08:00:00 UTC');
-		await expect(namespaceRow).toContainText('2026-11-27 08:00:00 UTC');
-		const tableRow = trash.getByRole('row').filter({ hasText: 'acme-wh › silver › old' });
+		await expect(namespaceRow).toContainText('20 Nov 2025, 08:00');
+		await expect(namespaceRow).toContainText(/27 Nov 2035, 08:00 \(in [\d,]+ days\)/);
+		const tableRow = trash.getByRole('row').filter({ hasText: 'silver › old' });
 		await expect(tableRow).toContainText('Table');
-		await expect(tableRow).toContainText('2026-11-28 09:30:00 UTC');
+		await expect(tableRow).toContainText('28 Nov 2035, 09:30');
 		await expect(
 			page.getByRole('cell').getByRole('link', { name: 'staging', exact: true }),
 		).toHaveCount(0);
 
-		// Read after the undrop.
+		// Read after the restore.
 		await seed(page, {
 			[TRASH]: { objects: [DROPPED_TABLE] },
 			'GET /v1/namespace/acme-wh/list': { namespaces: ['silver', 'gold', 'raw', 'staging'] },
 		});
-		await trash.getByRole('button', { name: 'Undrop acme-wh › staging' }).click();
+		await trash
+			.getByRole('button', { name: 'Restore acme-wh › staging, dropped 20 Nov 2025, 08:00' })
+			.click();
 
 		await expect(namespaceRow).toHaveCount(0);
 		await expect(tableRow).toBeVisible();
@@ -210,9 +206,10 @@ test.describe('the warehouse trash', () => {
 		expect(await undrops(page)).toEqual([
 			`/management/v1/namespace/acme-wh%24staging/undrop?uuid=${DROPPED_NAMESPACE.uuid}`,
 		]);
+		await expect(page.getByText('Restored acme-wh › staging', { exact: true })).toBeVisible();
 	});
 
-	test('a refused undrop keeps the entry and shows the catalog’s detail beside that entry alone', async ({
+	test('a refused restore keeps the entry and says why beneath that entry alone', async ({
 		page,
 	}) => {
 		const detail = 'a table holds the name acme-wh$silver$old: restore it under another name';
@@ -220,7 +217,7 @@ test.describe('the warehouse trash', () => {
 		const earlier = {
 			...DROPPED_TABLE,
 			uuid: '0b1f9c2e-0000-4000-8000-000000000001',
-			dropped_at: '2026-11-19T09:30:00Z',
+			dropped_at: '2025-11-19T09:30:00Z',
 		};
 		await seed(page, {
 			[TRASH]: { objects: [earlier, DROPPED_TABLE] },
@@ -237,14 +234,16 @@ test.describe('the warehouse trash', () => {
 		});
 		await page.goto('/projects/acme/warehouses/acme-wh');
 		const trash = page.locator('section', { has: page.getByRole('heading', { name: 'Trash' }) });
-		const rows = trash.getByRole('row').filter({ hasText: 'acme-wh › silver › old' });
+		const rows = trash.getByRole('row').filter({ hasText: 'silver › old' });
 		await expect(rows).toHaveCount(2);
 		await rows
 			.first()
-			.getByRole('button', { name: /^Undrop acme-wh › silver › old/ })
+			.getByRole('button', { name: 'Restore acme-wh › silver › old, dropped 19 Nov 2025, 09:30' })
 			.click();
 
-		await expect(rows.first().getByRole('alert')).toHaveText(detail);
+		await expect(trash.getByRole('row').nth(2).getByRole('alert')).toHaveText(
+			`The catalog refused it: ${detail}.`,
+		);
 		await expect(trash.getByRole('alert')).toHaveCount(1);
 		await expect(rows).toHaveCount(2);
 		expect(await undrops(page)).toEqual([
@@ -265,9 +264,7 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 	await expect(
 		page.getByRole('cell').getByRole('link', { name: 'gold', exact: true }),
 	).toBeVisible();
-	// Only the column's heading says that nested tables are counted.
 	await expect(await cellUnder(page, 'silver', 'Tables, nested included')).toHaveText('2');
-	await expect(page.getByText('nested namespaces included')).toHaveCount(0);
 	await expect(await cellUnder(page, 'raw', 'Tables, nested included')).toHaveText('0');
 	await expect(
 		page.getByRole('cell').getByRole('link', { name: 'bronze', exact: true }),

@@ -8,15 +8,16 @@
 
 	export type HierarchyWarehouse = { id: string; bucket: string };
 
-	/** Answers the namespaces directly under a warehouse, as ids (`<warehouse>$<name>`). */
+	/** A read as the data layer holds it: `current` is its last answer, which a later one replaces. */
+	type HierarchyRead<T> = { readonly current: HierarchyResult<T> | undefined };
+
+	/** Reads the namespaces directly under a warehouse, as ids (`<warehouse>$<name>`). */
 	export type FetchHierarchyNamespaces = (
 		warehouseId: string,
-	) => Promise<HierarchyResult<{ namespaces: string[] }>>;
+	) => HierarchyRead<{ namespaces: string[] }>;
 
-	/** Answers the tables of a namespace, as bare names. */
-	export type FetchHierarchyTables = (
-		namespaceId: string,
-	) => Promise<HierarchyResult<{ tables: string[] }>>;
+	/** Reads the tables of a namespace, as bare names. */
+	export type FetchHierarchyTables = (namespaceId: string) => HierarchyRead<{ tables: string[] }>;
 
 	/** Build a link from `id`: a table's `label` is only its bare name. */
 	export type HierarchyRung = { level: HierarchyLevel; id: string; label: string };
@@ -36,7 +37,6 @@
 </script>
 
 <script lang="ts">
-	import { untrack } from 'svelte';
 	// A project's warehouses, namespaces and tables as a tree, left to right. A listing that could not be read is drawn as
 	// a node of its own.
 	import type { Edge, Node, NodeTypes } from '@xyflow/svelte';
@@ -85,42 +85,38 @@
 		tables: Map<string, { tables: string[]; more: number } | null>;
 	};
 
-	// The tree is read again only when the project or its warehouses' ids change. `load` is untracked, because a caller
-	// may pass a new array or function with the same content on every render.
 	const key = $derived(`${project}\u0000${warehouses.map((w) => w.id).join('\u0001')}`);
 
-	const walk = $derived.by(() => {
-		void key;
-		return untrack(() => load());
-	});
-
-	async function load(): Promise<Tree> {
-		const cap = maxTables;
-		const namespaces = new Map<string, string[] | null>();
-		await Promise.all(
-			warehouses.map(async (w) => {
-				const res = await fetchNamespaces(w.id);
-				namespaces.set(w.id, res.ok ? res.data.namespaces : null);
-			}),
-		);
-		const allNs = [...new Set([...namespaces.values()].flatMap((n) => n ?? []))];
-		const tables = new Map<string, { tables: string[]; more: number } | null>();
-		await Promise.all(
-			allNs.map(async (ns) => {
-				const res = await fetchTables(ns);
-				tables.set(
-					ns,
-					res.ok
-						? {
-								tables: res.data.tables.slice(0, cap),
-								more: Math.max(0, res.data.tables.length - cap),
-							}
-						: null,
-				);
-			}),
-		);
-		return { namespaces, tables };
+	/** What each read answered, by its parent's id and null where it failed; null in all while one is out. */
+	function answers<T, Shown>(
+		reads: readonly { id: string; read: HierarchyRead<T> }[],
+		shown: (data: T) => Shown,
+	): Map<string, Shown | null> | null {
+		const found = new Map<string, Shown | null>();
+		for (const { id, read } of reads) {
+			if (read.current === undefined) return null;
+			found.set(id, read.current.ok ? shown(read.current.data) : null);
+		}
+		return found;
 	}
+
+	const namespaceReads = $derived(warehouses.map(({ id }) => ({ id, read: fetchNamespaces(id) })));
+	const namespaces = $derived(answers(namespaceReads, (data) => data.namespaces));
+	const tableReads = $derived(
+		[...new Set([...(namespaces?.values() ?? [])].flatMap((ids) => ids ?? []))].map((id) => ({
+			id,
+			read: fetchTables(id),
+		})),
+	);
+	const tables = $derived(
+		answers(tableReads, (data) => ({
+			tables: data.tables.slice(0, maxTables),
+			more: Math.max(0, data.tables.length - maxTables),
+		})),
+	);
+	const tree = $derived<Tree | null>(
+		namespaces === null || tables === null ? null : { namespaces, tables },
+	);
 
 	/** Each leaf gets a row of its own, and each parent is centred beside its children. A parent stands before its
 	 *  children in `nodes`, which is the order that the Tab key and a screen reader follow. */
@@ -214,27 +210,27 @@
 
 {#if warehouses.length === 0}
 	<NothingHere>No warehouses yet — the hierarchy starts when the first one is created.</NothingHere>
+{:else if tree === null}
+	<Spinner label="Loading the hierarchy…" showLabel />
 {:else}
-	{#await walk}
-		<Spinner label="Loading the hierarchy…" showLabel />
-	{:then tree}
-		{@const graph = build(tree)}
-		<div
-			data-slot="project-hierarchy"
-			class="w-full min-w-0 overflow-hidden rounded-lg border"
-			style:height="{boxHeight(graph.height)}px"
-			bind:clientWidth={boxWidth}
-		>
-			<GraphCanvas
-				nodes={graph.nodes}
-				edges={graph.edges}
-				{nodeTypes}
-				fitTrigger={key}
-				fitFloor={READABLE}
-				minZoom={0.05}
-				nodesDraggable={false}
-				nodesConnectable={false}
-			/>
-		</div>
-	{/await}
+	{@const graph = build(tree)}
+	<div
+		data-slot="project-hierarchy"
+		class="w-full min-w-0 overflow-hidden rounded-lg border"
+		style:height="{boxHeight(graph.height)}px"
+		bind:clientWidth={boxWidth}
+	>
+		<GraphCanvas
+			nodes={graph.nodes}
+			edges={graph.edges}
+			{nodeTypes}
+			fitTrigger={key}
+			fitFloor={READABLE}
+			minZoom={0.05}
+			nodesDraggable={false}
+			nodesConnectable={false}
+			zoomOnScroll={false}
+			preventScrolling={false}
+		/>
+	</div>
 {/if}

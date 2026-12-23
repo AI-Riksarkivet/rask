@@ -4,7 +4,8 @@
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
-	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
+	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { dropTableIndex } from '../remote/catalog.api';
 	import NothingHere from '#lib/NothingHere.svelte';
 
@@ -48,13 +49,12 @@
 				// Closed only here: a refusal is shown in the dialog.
 				confirmOpen = false;
 				await onchanged();
-			} else if (res.status === 401) {
-				ixError = 'Sign in to drop an index.';
-			} else if (res.status === 403) {
-				ixError = 'Denied: dropping an index needs writer access (can_write_data).';
-			} else {
-				ixError = res.detail;
-			}
+			} else
+				ixError = writeFailed(res, {
+					act: 'drop an index of this table',
+					maybe: 'the index may have been dropped',
+					rule: 'that needs write access to it',
+				});
 		} finally {
 			ixBusy = false;
 		}

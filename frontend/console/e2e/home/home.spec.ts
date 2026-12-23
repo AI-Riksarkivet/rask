@@ -2,17 +2,11 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastRatios } from '../contrast';
 import { ME_MEMBER, signIn, TOKEN } from '../session';
 import { seed as seedFor } from '../mock-client';
+import { warehouse } from '../warehouse';
 
 // Home, and Home with a project's list of tables for text size, contrast and use with the keyboard alone.
 
-const WAREHOUSE = {
-	id: 'acme-wh',
-	project: 'acme',
-	bucket: 'acme-bucket',
-	root_uri: 's3://acme-bucket',
-	status: 'active',
-	created_at: '2026-07-01T00:00:00Z',
-};
+const WAREHOUSE = warehouse('acme-wh', { bucket: 'acme-bucket' });
 
 const DAY = 86_400_000;
 
@@ -153,7 +147,6 @@ test('Home carries the wordmark alone, what needs attention, and the recently ch
 	await page.goto('/');
 	const main = page.locator('#main-content');
 	await expect(main.getByText(/LA\s*GOM/).first()).toBeVisible();
-	await expect(main).not.toContainText('The governed lakehouse');
 
 	const attention = page.getByTestId('needs-attention');
 	await expect(attention.getByTestId('attention-due')).toContainText(

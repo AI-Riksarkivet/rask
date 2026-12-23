@@ -7,8 +7,10 @@
 	import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { createTableWithRows } from '../catalog';
 	import { parseJsonRows, rowsToArrow } from '../json-rows';
+	import { tablesChanged } from '../remote/catalog.api';
 	import { WriteKey } from '../write-key.svelte';
 
 	let { table, onwritten }: { table: string; onwritten: () => Promise<void> } = $props();
@@ -38,22 +40,30 @@
 		try {
 			arrow = rowsToArrow(parsed.rows);
 		} catch (e) {
-			problem = `Encode failed: ${e instanceof Error ? e.message : String(e)}`;
+			problem = `These rows could not be sent: ${e instanceof Error ? e.message : String(e)}`;
 			return;
 		}
 		busy = true;
+		// The page may show another table by the time this is answered.
+		const written = table;
 		try {
-			const res = await createTableWithRows({ table, arrow, key: writeKey.take(rowsJson) });
+			const res = await createTableWithRows({
+				table: written,
+				arrow,
+				key: writeKey.take(rowsJson),
+			});
 			writeKey.settle(res);
+			tablesChanged(written);
 			if (res.ok) {
 				rowsJson = '';
 				await onwritten();
-			} else if (res.status === 403) {
-				problem = 'Denied: the first write needs create access (can_create_table) here.';
-			} else if (writeKey.pending(rowsJson)) {
-				problem = `Not confirmed: the table may have been written. Writing again sends the same request, which the catalog applies once. (${res.detail})`;
 			} else {
-				problem = res.detail;
+				problem = writeFailed(res, {
+					act: 'write to this table',
+					maybe: 'the rows may have been written',
+					rule: 'its first write needs the right to create tables in its namespace',
+					repeatable: true,
+				});
 			}
 		} finally {
 			busy = false;

@@ -10,7 +10,7 @@
 		type ColumnDef,
 		type PaginationState,
 	} from '@ui-kit/core/data-table';
-	import { RefreshCw, ShieldAlert } from '@lucide/svelte';
+	import { ShieldAlert } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
 	import * as Popover from '@ui-kit/core/popover';
@@ -28,6 +28,7 @@
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { rowsThatFit } from '#lib/api/client.ts';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { queryTableRows, type TableTag } from './catalog';
 	import { choiceIn, pickedValue, versionOptions, versionPicked } from './preview-choice.ts';
 	import { fetchTableLog } from './remote/catalog.api';
@@ -70,6 +71,11 @@
 	const logRead = $derived(fetchTableLog({ table }));
 	const logAnswer = $derived(logRead.current);
 	const log = $derived(logAnswer?.ok ? logAnswer.data : null);
+	/** Why the versions are not known. */
+	const logUnread = $derived.by((): string | null => {
+		if (logRead.error !== undefined) return 'the catalog’s answer could not be read';
+		return logAnswer?.ok === false ? refusalReason(logAnswer.status, logAnswer.detail) : null;
+	});
 	const versions = $derived(
 		versionOptions(log?.versions.map((row) => row.version) ?? [], tags ?? [], choice),
 	);
@@ -297,20 +303,12 @@
 			</Empty.Header>
 		</Empty.Root>
 	{:else if offline}
-		<Alert.Root variant="destructive">
-			<RefreshCw />
-			<Alert.Title
-				>The catalog did not answer{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}.</Alert.Title
-			>
-			<Alert.Description>
-				<Button variant="secondary" size="sm" disabled={loading} onclick={load}>Retry</Button>
-			</Alert.Description>
-		</Alert.Root>
+		<ReadFailed what="The rows" failure={{ status: lastStatus }} onretry={() => void load()} />
 	{:else if parseError}
 		<Alert.Root variant="destructive">
 			<Alert.Title>{parseError}</Alert.Title>
 			<Alert.Description>
-				<Button variant="secondary" size="sm" disabled={loading} onclick={load}>Retry</Button>
+				<Button variant="secondary" size="sm" disabled={loading} onclick={load}>Try again</Button>
 			</Alert.Description>
 		</Alert.Root>
 	{:else}
@@ -380,12 +378,9 @@
 				The tags could not be read right now, so no version is offered by its tag.
 			</p>
 		{/if}
-		{#if logAnswer?.ok === false}
+		{#if logUnread !== null}
 			<p class="text-muted-foreground mb-2 text-sm">
-				The versions could not be listed, so only tagged ones are offered: {refusalReason(
-					logAnswer.status,
-					logAnswer.detail,
-				)}.
+				The versions could not be listed, so only tagged ones are offered: {logUnread}.
 			</p>
 		{/if}
 		{#if schema?.ok === false}

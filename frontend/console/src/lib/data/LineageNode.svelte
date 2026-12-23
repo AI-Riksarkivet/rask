@@ -1,64 +1,84 @@
-<script lang="ts">
-	// One table on a lineage graph, with a link to its page while the table exists.
-	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
-	import { Database } from '@lucide/svelte';
-	import { cn } from '@ui-kit/core/utils';
-	import { DELIMITER } from '#lib/api/identifiers.ts';
-	import { catalogPath } from '#lib/catalog-trail.ts';
-	import type { LineageNodeType } from './lineage.ts';
+<script lang="ts" module>
+	import type { Node, NodeProps } from '@xyflow/svelte';
 
-	let { data }: NodeProps<LineageNodeType> = $props();
+	export type LineageNodeData = {
+		kind: 'table' | 'job';
+		name: string;
+		/** Said beside the kind. */
+		note: string | null;
+		title: string;
+		/** Pixels. */
+		width: number;
+		/** The page's own table. */
+		own: boolean;
+		/** For a table that is gone, and for a job that was not named. */
+		dashed: boolean;
+		href: string | null;
+	};
+	export type LineageNodeType = Node<LineageNodeData, 'lineage'>;
 
-	const Tag = $derived(data.href ? 'a' : 'div');
-	const path = $derived(catalogPath(data.name));
-	const leaf = $derived(data.name.slice(data.name.lastIndexOf(DELIMITER) + 1));
-	const parent = $derived(
-		data.name.includes(DELIMITER)
-			? catalogPath(data.name.slice(0, data.name.lastIndexOf(DELIMITER)))
-			: null,
-	);
-	const note = $derived(
-		data.focus
-			? 'this table'
-			: !data.standing
-				? 'no longer stands'
-				: data.viaHidden
-					? 'through a table you cannot see'
-					: null,
-	);
+	/** Pixels. */
+	export const CHIP_HEIGHT = 46;
 </script>
 
-<svelte:element
-	this={Tag}
-	href={data.href}
-	data-slot="lineage-node"
-	data-focus={data.focus || undefined}
-	class={cn(
-		'flex w-[200px] items-center gap-2 rounded-lg border px-3 py-2 text-left',
-		data.focus ? 'border-primary bg-primary/10 ring-primary/20 ring-2' : 'border-border bg-card',
-		!data.standing && 'border-dashed opacity-70',
-		data.viaHidden && 'border-dashed',
-		data.href &&
-			'hover:border-primary hover:bg-primary/5 focus-visible:ring-ring no-underline transition-colors focus-visible:ring-2 focus-visible:outline-none',
-	)}
+<script lang="ts">
+	// A table on the lineage graph, or the job that wrote one from others.
+	import { Handle, Position } from '@xyflow/svelte';
+	import Link from '#lib/Link.svelte';
+	import ObjectChip from '#lib/ObjectChip.svelte';
+
+	let { data }: NodeProps<LineageNodeType> = $props();
+</script>
+
+{#snippet chip()}
+	<ObjectChip
+		kind={data.kind}
+		name={data.name}
+		note={data.note}
+		title={data.title}
+		strong={data.own}
+		oneLine
+		class={[
+			'h-full',
+			{
+				'border-dashed': data.dashed,
+				'hover:border-primary hover:bg-primary/5 transition-colors': data.href !== null,
+			},
+		]}
+	/>
+{/snippet}
+
+<!-- The chip lets the canvas shine through, so it stands on a ground of its own. -->
+<div
+	class="bg-background rounded-lg text-sm"
+	style:width="{data.width}px"
+	style:height="{CHIP_HEIGHT}px"
+	data-slot="lineage-{data.kind}"
 >
-	<Database class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
-	<div class="min-w-0 leading-tight">
-		<span class="sr-only">{path}</span>
-		<div class="truncate text-sm" title={path} aria-hidden="true">{leaf}</div>
-		{#if parent}
-			<div class="text-muted-foreground truncate text-xs" aria-hidden="true">{parent}</div>
-		{/if}
-		{#if note}<div class="text-muted-foreground text-xs">{note}</div>{/if}
-	</div>
+	<!-- Svelte Flow draws an edge only between two handles. Where it runs is the layout's, so they are neither shown nor
+	     read out. -->
 	<Handle
 		type="target"
 		position={Position.Left}
-		class="size-0! min-h-0! min-w-0! border-0! opacity-0!"
+		isConnectable={false}
+		class="opacity-0"
+		aria-hidden="true"
 	/>
+	{#if data.href !== null}
+		<Link
+			href={data.href}
+			class="focus-visible:ring-ring block h-full rounded-lg no-underline outline-none focus-visible:ring-2"
+		>
+			{@render chip()}
+		</Link>
+	{:else}
+		{@render chip()}
+	{/if}
 	<Handle
 		type="source"
 		position={Position.Right}
-		class="size-0! min-h-0! min-w-0! border-0! opacity-0!"
+		isConnectable={false}
+		class="opacity-0"
+		aria-hidden="true"
 	/>
-</svelte:element>
+</div>

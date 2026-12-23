@@ -6,6 +6,7 @@
 	import { APPEARANCE } from '#lib/appearance-options.ts';
 	import { Toaster } from '@ui-kit/core/toast';
 	import { AppShell } from '#lib/shell/index.ts';
+	import OutOfDate from '#lib/OutOfDate.svelte';
 	import SessionEndedNotice from '#lib/session/SessionEndedNotice.svelte';
 	import { intoOpenModal } from '#lib/session/into-open-modal.ts';
 	import type { Snippet } from 'svelte';
@@ -47,14 +48,19 @@
 
 	// Kept here, so that the tree is as the reader left it when they come back from a page without it.
 	let treeChosen = $state<Record<string, boolean>>({});
-	// Opening a page opens the levels above its row. One that the reader closes on the page stays closed there.
+	// Opening a page opens the levels above its row, and they stay open on the pages after it. One that the reader closes
+	// stays closed until they open a page beneath it.
 	afterNavigate(({ from, to }) => {
+		const left = rowOf(from?.params);
 		const row = rowOf(to?.params);
-		if (row === rowOf(from?.params)) return;
+		if (row === left) return;
 		const above = ancestorNodes(row);
-		treeChosen = Object.fromEntries(
-			Object.entries(treeChosen).filter(([node, open]) => open || !above.includes(node)),
-		);
+		treeChosen = {
+			...Object.fromEntries(ancestorNodes(left).map((node) => [node, true])),
+			...Object.fromEntries(
+				Object.entries(treeChosen).filter(([node, open]) => open || !above.includes(node)),
+			),
+		};
 	});
 	const pane = $derived(
 		inCatalog(page.route.id)
@@ -177,6 +183,7 @@
 				<SessionEndedNotice onsignin={signInAgain} floating />
 			</div>
 		{/if}
+		<OutOfDate />
 		{#if canvasArea}
 			<div class="flex min-h-0 flex-[1_1_0] flex-col overflow-y-auto">
 				{@render children()}

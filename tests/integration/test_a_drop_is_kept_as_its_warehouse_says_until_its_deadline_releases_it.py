@@ -125,6 +125,7 @@ def test_a_drop_under_a_warehouse_is_kept_as_its_delete_profile_says(estate: _Es
     trashed = estate.post(f"/v1/table/{warm}$t/drop")
     reposted = estate.post("/management/v1/warehouses", {"id": f"soft-{suffix}", "project": PROJECT})
     cleared = estate.post("/management/v1/warehouses", {"id": f"soft-{suffix}", "project": PROJECT, "delete_profile": {"mode": "estate"}})
+    listed = {held["id"]: held for held in estate.catalog.get("/management/v1/warehouses").json()["warehouses"]}
 
     assert left == (f"{hot}$t${destroyed}", True, True), "a hard warehouse's drop answers with its bytes left for the purge alone"
     assert (tracked, granted) == ("Running", True), "whoever dropped the table could not follow its deletion on the table's own grants"
@@ -136,6 +137,8 @@ def test_a_drop_under_a_warehouse_is_kept_as_its_delete_profile_says(estate: _Es
     assert grace == timedelta(days=2), f"the soft warehouse's drop kept the estate's grace, not its own: {grace}"
     assert reposted["delete_profile"] == {"mode": "soft", "grace_days": 2}, "a re-POST naming no profile reset the warehouse's"
     assert "delete_profile" not in cleared, f"a re-POST naming the estate's profile kept the warehouse's own: {cleared}"
+    effective = [answer.get("effective_delete_profile") for answer in (listed[f"hard-{suffix}"], reposted, cleared)]
+    assert effective == [{"mode": "hard"}, {"mode": "soft", "grace_days": 2}, {"mode": "soft", "grace_days": 7}], "the cleared one takes the estate's"
 
 
 class _StoppedAtItsEmit(ControlEmitterDouble):

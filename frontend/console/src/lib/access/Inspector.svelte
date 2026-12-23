@@ -16,7 +16,7 @@
 	import RevokeDialog from './InspectorRevokeDialog.svelte';
 	import { refusalReason } from './levels.ts';
 	import { grantableLevels } from './model-graph.ts';
-	import ObjectChip from './ObjectChip.svelte';
+	import ObjectChip from '#lib/ObjectChip.svelte';
 	import { isGrantee, principalKey } from './principal.ts';
 	import { askHref, personHref } from './question.ts';
 	import { rungNoun } from './rungs.ts';

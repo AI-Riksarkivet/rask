@@ -1,4 +1,5 @@
 import { test, expect, type Route } from '@playwright/test';
+import { warehouse } from '../warehouse';
 
 // "Jump to a table" (`#lib/search/TablePalette.svelte`). The tests answer every catalog read themselves, because with
 // sign-in off the mock catalog's state is shared.
@@ -14,14 +15,7 @@ const ME = {
 	can_create_project: false,
 	projects: [{ project: 'acme', role: 'member' }],
 };
-const WAREHOUSE = {
-	id: 'acme-gold',
-	project: 'acme',
-	bucket: 'acme-gold',
-	root_uri: 's3://acme-gold',
-	status: 'active',
-	created_at: '2026-07-01T00:00:00Z',
-};
+const WAREHOUSE = warehouse('acme-gold');
 const FOUND = [
 	{ name: 'acme-gold$sales$catalog', uuid: '6f1c8a52-1d0e-4a4b-9a55-0b5d0c3f9e01' },
 	{ name: 'acme-gold$sales$catalog_v2', uuid: '6f1c8a52-1d0e-4a4b-9a55-0b5d0c3f9e02' },

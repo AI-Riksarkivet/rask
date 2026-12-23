@@ -25,6 +25,8 @@
 		/** Moves one node to the middle. Pass a new object to move to the same node again. */
 		focus?: { id: string } | null;
 		minimap?: boolean;
+		/** The zoom buttons. */
+		controls?: boolean;
 		backgroundGap?: number;
 		/** Drawn over the canvas; its parts must position themselves. */
 		overlay?: Snippet;
@@ -42,6 +44,7 @@
 		fitAround = undefined,
 		focus = null,
 		minimap = false,
+		controls = true,
 		backgroundGap = 16,
 		overlay,
 		...rest
@@ -68,7 +71,7 @@
 	>
 		<Background variant={BackgroundVariant.Dots} gap={backgroundGap} />
 		<!-- The lock lets nodes be moved, and none of the graphs lets them. -->
-		<Controls showLock={false} />
+		{#if controls}<Controls showLock={false} />{/if}
 		{#if minimap}<MiniMap />{/if}
 		{#if fitTrigger !== undefined}
 			<FlowAutoFit

@@ -39,7 +39,7 @@ export const setProjectPolicy = command(
 			}),
 			PolicyResponseSchema,
 		);
-		if (result.ok) void fetchProjectPolicies(project).refresh();
+		fetchProjectPolicies.refreshIfRead(project);
 		return result;
 	},
 );
@@ -53,7 +53,7 @@ export const deleteProjectPolicy = command(
 			await catalogJSON(`/management/v1/project/${enc(project)}/policy/delete`, { method: 'POST' }),
 			PolicyDeleteSchema,
 		);
-		if (result.ok) void fetchProjectPolicies(project).refresh();
+		fetchProjectPolicies.refreshIfRead(project);
 		return result;
 	},
 );

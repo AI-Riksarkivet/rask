@@ -3,6 +3,7 @@
 	import type { Snippet } from 'svelte';
 	import { AlertDialog } from '@ui-kit/core/alert-dialog';
 	import { buttonVariants } from '@ui-kit/core/button';
+	import { unlessBusy } from './unless-busy.ts';
 
 	let {
 		about = $bindable(),
@@ -41,10 +42,15 @@
 
 {#if shown !== null}
 	<AlertDialog.Root
-		open={about !== null}
-		onOpenChange={(open) => {
-			if (!open) about = null;
-		}}
+		bind:open={
+			() => about !== null,
+			unlessBusy(
+				() => busy,
+				(open) => {
+					if (!open) about = null;
+				},
+			)
+		}
 	>
 		<AlertDialog.Content>
 			<AlertDialog.Title>{title(shown)}</AlertDialog.Title>

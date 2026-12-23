@@ -96,6 +96,8 @@ def test_create_list_get_warehouse(client: TestClient, tmp_path: Any, moto_url: 
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert (body["id"], body["bucket"], body["root_uri"], "protected" in body) == ("wh-a", "wh-a", "s3://wh-a", False)
+    # This estate keeps no drop, so a warehouse that sets nothing destroys what is dropped in it.
+    assert (body.get("delete_profile"), body.get("effective_delete_profile")) == (None, {"mode": "hard"})
     # The new bucket holds a namespace for the warehouse itself, the parent of every name in it.
     rows = _catalog(s, "wh-a").list_namespaces(ListNamespacesRequest(id=[])).namespaces
     described = _catalog(s, "wh-a").describe_namespace(DescribeNamespaceRequest(id=["wh-a"])).properties or {}

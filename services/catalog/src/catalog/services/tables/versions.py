@@ -7,7 +7,7 @@ make the caller repeat a write that succeeded.
 import logging
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 import lance
 import pyarrow as pa
@@ -301,25 +301,29 @@ class HistoryPage(BaseModel):
     before: int | None
 
 
-def _rows_held(entry: Mapping[str, Any] | None) -> int | None:
-    """The rows a version holds, deleted ones left out, off the summary Lance lists it with. `None` where it has none."""
-    counted = None if entry is None else entry["metadata"].get("total_rows")
-    return None if counted is None else int(counted)
+#: What Lance counts in the summary it lists a version with: its rows without the deleted ones, and its data files.
+type _Counted = Literal["total_rows", "total_data_files"]
 
 
-def _rows_changed(by_number: Mapping[int, Mapping[str, Any]], version: int) -> int | None:
-    """How many more rows a version holds than the one before it, negative for fewer.
+def _held(entry: Mapping[str, Any] | None, counted: _Counted) -> int | None:
+    """How many of `counted` a version holds. `None` where Lance recorded no count."""
+    count = None if entry is None else entry["metadata"].get(counted)
+    return None if count is None else int(count)
+
+
+def _changed(by_number: Mapping[int, Mapping[str, Any]], version: int, counted: _Counted) -> int | None:
+    """How many more of `counted` a version holds than the one before it, negative for fewer.
 
     `None` where either count is unknown, as after a cleanup removed the version before. Comparing with an older one would
     give this version the removed ones' changes.
     """
-    held = _rows_held(by_number[version])
-    earlier = 0 if version == 1 else _rows_held(by_number.get(version - 1))
+    held = _held(by_number[version], counted)
+    earlier = 0 if version == 1 else _held(by_number.get(version - 1), counted)
     return None if held is None or earlier is None else held - earlier
 
 
 def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int = 50, *, before: int | None = None) -> HistoryPage:
-    """One page of the versions of main: when each was committed, what changed in it and how many rows it holds.
+    """One page of the versions of main: when each was committed, what changed in it and how many rows and data files it holds.
 
     Who committed a version is not here, since Lance does not record it.
 
@@ -340,8 +344,10 @@ def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int 
             "version": version,
             "timestamp": committed_at(entry).isoformat(),
             "operation": None,
-            "rows": _rows_held(entry),
-            "rows_changed": _rows_changed(by_number, version),
+            "rows": _held(entry, "total_rows"),
+            "rows_changed": _changed(by_number, version, "total_rows"),
+            "files": _held(entry, "total_data_files"),
+            "files_changed": _changed(by_number, version, "total_data_files"),
         }
         try:
             txn = dataset.read_transaction(version)

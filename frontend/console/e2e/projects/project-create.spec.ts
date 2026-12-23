@@ -1,20 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
 import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { postsTo, seed as seedFor } from '../mock-client';
+import { warehouse } from '../warehouse';
 
 // Creating a project sends three writes: the project, its first warehouse and the grant for its admin. Any of them can fail
 // after the ones before it succeeded.
 
 const created = (id: string, project: string, bucket: string) => ({
 	status: 200,
-	body: {
-		id,
-		project,
-		bucket,
-		root_uri: `s3://${bucket}`,
-		status: 'active',
-		created_at: '2026-07-01T00:00:00Z',
-	},
+	body: warehouse(id, { project, bucket }),
 });
 
 let token: string;
@@ -51,9 +45,9 @@ test('creates the project and its warehouse and grants the initial admin, with t
 	await page.getByRole('button', { name: 'New project' }).click();
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Project name').fill('acme');
-	await dialog.getByLabel('Warehouse id', { exact: true }).fill('acme-wh');
+	await dialog.getByLabel('Name of its first warehouse').fill('acme-wh');
 	// The signed-in person, from `/management/v1/me`.
-	await expect(dialog.getByLabel('Initial admin')).toHaveValue('alice');
+	await expect(dialog.getByLabel('Its admin')).toHaveValue('alice');
 	// Read after the create.
 	await seed(page, {
 		'GET /management/v1/projects': {
@@ -68,9 +62,8 @@ test('creates the project and its warehouse and grants the initial admin, with t
 	});
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	// Checked first, because the message disappears after about 4 s. It also means that all writes are done.
-	await expect(
-		page.getByText('Project acme created — warehouse acme-wh, admin alice.'),
-	).toBeVisible();
+	await expect(page.getByText('Created the project acme', { exact: true })).toBeVisible();
+	await expect(page.getByText('Its first warehouse is acme-wh.', { exact: true })).toBeVisible();
 	await expect
 		.poll(async () => warehousePosts(page))
 		.toEqual([{ id: 'acme-wh', project: 'acme', bucket: null, protected: false }]);
@@ -80,7 +73,9 @@ test('creates the project and its warehouse and grants the initial admin, with t
 	await expect(page.locator('a[href="/projects/acme"]')).toContainText('1 warehouse');
 });
 
-test('gold warehouse and admin grant are optional — one create, no tuple', async ({ page }) => {
+test('without another admin no grant is sent, and the form says what it still needs', async ({
+	page,
+}) => {
 	await seed(page, { 'POST /management/v1/warehouses': created('solo-wh', 'solo', 'solo-bucket') });
 	await page.goto('/projects');
 	await page.getByRole('button', { name: 'New project' }).click();
@@ -88,44 +83,93 @@ test('gold warehouse and admin grant are optional — one create, no tuple', asy
 	const create = dialog.getByRole('button', { name: 'Create project' });
 	await expect(create).toBeDisabled();
 	await expect(create).toHaveAccessibleDescription(
-		'Creating a project needs a project name and a first warehouse id.',
+		'Creating a project needs a name and a name for its first warehouse.',
 	);
 	await dialog.getByLabel('Project name').fill('solo');
 	await expect(create).toHaveAccessibleDescription(
-		'Creating a project needs a first warehouse id.',
+		'Creating a project needs a name for its first warehouse.',
 	);
-	await dialog.getByLabel('Warehouse id', { exact: true }).fill('solo-wh');
-	await dialog.getByLabel('Warehouse bucket').fill('solo-bucket');
-	await dialog.getByLabel('Initial admin').clear();
+	await dialog.getByLabel('Name of its first warehouse').fill('solo-wh');
+	await dialog.getByLabel('Bucket').fill('solo-bucket');
+	await dialog.getByLabel('Its admin').clear();
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	// Wait for the message first: only then is it certain that no grant follows.
-	await expect(page.getByText('Project solo created — warehouse solo-wh.')).toBeVisible();
+	await expect(page.getByText('Created the project solo', { exact: true })).toBeVisible();
 	expect(await warehousePosts(page)).toEqual([
 		{ id: 'solo-wh', project: 'solo', bucket: 'solo-bucket', protected: false },
 	]);
 	expect(await writtenTuples(page)).toEqual([]);
 });
 
-test('a denied first create toasts the failure and keeps the dialog open for a retry', async ({
+test('a project whose warehouse was refused stays made, and the next try creates its warehouse alone', async ({
 	page,
 }) => {
 	await seed(page, {
-		'POST /management/v1/warehouses': { status: 403, body: { detail: 'forbidden' } },
+		'POST /management/v1/warehouses': {
+			status: 409,
+			body: { code: 2, detail: "warehouse 'acme-wh' is already registered to another project" },
+		},
 	});
 	await page.goto('/projects');
 	await page.getByRole('button', { name: 'New project' }).click();
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Project name').fill('acme');
-	await dialog.getByLabel('Warehouse id', { exact: true }).fill('acme-wh');
+	await dialog.getByLabel('Name of its first warehouse').fill('acme-wh');
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	await expect(dialog.getByRole('alert')).toHaveText(
-		'Denied: provisioning warehouse acme-wh needs project-admin or estate-admin access.',
+		"The project acme is made, but not its warehouse acme-wh. The catalog refused it: warehouse 'acme-wh' is already registered to another project.",
 	);
 	expect(await writtenTuples(page)).toEqual([]);
-	await expect(page.getByRole('dialog')).toBeVisible();
+	await expect(dialog.getByLabel('Project name')).toBeDisabled();
+
+	await seed(page, { 'POST /management/v1/warehouses': created('acme-2', 'acme', 'acme-2') });
+	await dialog.getByLabel('Name of its first warehouse').fill('acme-2');
+	await dialog.getByRole('button', { name: 'Create its warehouse' }).click();
+	await expect(page.getByText('Created the project acme', { exact: true })).toBeVisible();
+	expect(await postsTo(page, token, '/management/v1/projects')).toHaveLength(1);
+	expect(await warehousePosts(page)).toMatchObject([{ id: 'acme-wh' }, { id: 'acme-2' }]);
 });
 
-test('a failed admin grant is a NAMED partial outcome, not a fake success', async ({ page }) => {
+test('a create that is not confirmed keeps its question open and says so, and the next try grants the admin named in it', async ({
+	page,
+}) => {
+	await seed(page, { 'POST /management/v1/warehouses': created('acme-wh', 'acme', 'acme-wh') });
+	let answer = (): void => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	await page.route('**/api/catalog/management/v1/projects', async (route) => {
+		if (route.request().method() !== 'POST') return route.fallback();
+		await held;
+		await route.fulfill({ status: 503, json: { detail: 'Service Unavailable' } });
+	});
+	await page.goto('/projects');
+	await page.getByRole('button', { name: 'New project' }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByLabel('Project name').fill('acme');
+	await dialog.getByLabel('Name of its first warehouse').fill('acme-wh');
+	await dialog.getByLabel('Its admin').fill('dex~bob');
+	await dialog.getByRole('button', { name: 'Create project' }).click();
+	await page.keyboard.press('Escape');
+	await expect(page.locator('a[href="/projects/acme"]')).toHaveCount(0);
+	await seed(page, {
+		'GET /management/v1/projects': { projects: [{ project: 'acme', warehouses: [], admins: [] }] },
+	});
+	answer();
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Not confirmed: the catalog failed (HTTP 503), so the project acme may have been made. Trying again is safe: it is done once.',
+	);
+	await expect(page.locator('a[href="/projects/acme"]')).toHaveCount(1);
+
+	await page.unroute('**/api/catalog/management/v1/projects');
+	await dialog.getByRole('button', { name: 'Create project' }).click();
+	await expect(page.getByText('Created the project acme', { exact: true })).toBeVisible();
+	expect(await writtenTuples(page)).toEqual([
+		{ user: 'dex~bob', relation: 'admin', object: 'project:acme' },
+	]);
+});
+
+test('a failed admin grant is said beside the project that was made, not reported as a success', async ({
+	page,
+}) => {
 	await seed(page, {
 		'POST /management/v1/warehouses': created('acme-wh', 'acme', 'acme-wh'),
 		'POST /management/v1/access/tuples': { status: 403, body: { detail: 'forbidden' } },
@@ -134,10 +178,15 @@ test('a failed admin grant is a NAMED partial outcome, not a fake success', asyn
 	await page.getByRole('button', { name: 'New project' }).click();
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Project name').fill('acme');
-	await dialog.getByLabel('Warehouse id', { exact: true }).fill('acme-wh');
+	await dialog.getByLabel('Name of its first warehouse').fill('acme-wh');
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	await expect(
-		page.getByText(/Project acme created with acme-wh, but admin grant for alice failed/),
+		page.getByText('Created the project acme, without its other admin', { exact: true }),
 	).toBeVisible();
-	await expect(page.getByText(/^Project acme created — /)).toHaveCount(0);
+	await expect(
+		page.getByText(
+			'You may not make somebody else its admin: only an admin of the project may. You can add an admin on its Members page.',
+			{ exact: true },
+		),
+	).toBeVisible();
 });

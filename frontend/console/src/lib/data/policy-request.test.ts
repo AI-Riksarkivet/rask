@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { policyRequestFrom, type PolicyDraft } from '#lib/policies.ts';
+import { keptInWords, policyRequestFrom, type PolicyDraft } from '#lib/policies.ts';
 
 const draft = (extra: Partial<PolicyDraft> = {}): PolicyDraft => ({
 	retention_days: null,
@@ -9,6 +9,20 @@ const draft = (extra: Partial<PolicyDraft> = {}): PolicyDraft => ({
 	target: null,
 	enabled: true,
 	...extra,
+});
+
+describe('keptInWords', () => {
+	it.each([
+		[true, null, 1, 'Only the newest version is kept.'],
+		[true, null, 5, 'Only the newest 5 versions are kept.'],
+		[true, 1, null, 'A version is kept for 1 day.'],
+		// The bounds are stored, and nothing is removed while the clean-up is off.
+		[false, 7, 5, 'Every version is kept.'],
+	])('with the clean-up %s, %s days and the newest %s', (cleanup, days, newest, words) => {
+		const policy = { cleanup_enabled: cleanup, retention_days: days, retain_versions: newest };
+
+		expect(keptInWords(policy)).toBe(words);
+	});
 });
 
 describe('policyRequestFrom', () => {

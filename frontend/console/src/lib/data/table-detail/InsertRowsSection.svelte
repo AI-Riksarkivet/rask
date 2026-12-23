@@ -4,6 +4,8 @@
 	import { Button } from '@ui-kit/core/button';
 	import * as Field from '@ui-kit/core/field';
 	import { Textarea } from '@ui-kit/core/textarea';
+	import { plural } from '#lib/plural.ts';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { insertRows } from '../catalog';
 	import { parseJsonRows, rowsToArrow } from '../json-rows';
 	import { WriteKey } from '../write-key.svelte';
@@ -36,29 +38,25 @@
 			if (res.ok) {
 				insertMsg = {
 					ok: true,
-					text: `Inserted ${rows.length} row${rows.length === 1 ? '' : 's'}.`,
+					text: `Added ${plural(rows.length, 'row')}.`,
 				};
 				insertJson = '';
 				await onchanged();
-			} else if (res.status === 401) {
-				insertMsg = { ok: false, text: 'Sign in to insert rows.' };
-			} else if (res.status === 403) {
-				insertMsg = {
-					ok: false,
-					text: 'Denied: inserting rows needs writer access (can_write_data).',
-				};
-			} else if (writeKey.pending(insertJson)) {
-				insertMsg = {
-					ok: false,
-					text: `Not confirmed: the rows may have been appended. Retry sends the same insert, which the catalog appends once. (${res.detail})`,
-				};
 			} else {
-				insertMsg = { ok: false, text: res.detail };
+				insertMsg = {
+					ok: false,
+					text: writeFailed(res, {
+						act: 'add rows to this table',
+						maybe: 'the rows may have been added',
+						rule: 'that needs write access to it',
+						repeatable: true,
+					}),
+				};
 			}
 		} catch (e) {
 			insertMsg = {
 				ok: false,
-				text: `Encode failed: ${e instanceof Error ? e.message : String(e)}`,
+				text: `These rows could not be sent: ${e instanceof Error ? e.message : String(e)}`,
 			};
 		} finally {
 			insertBusy = false;
@@ -68,7 +66,7 @@
 
 <section class="mb-5">
 	<Field.Root
-		label="Rows to insert"
+		label="Rows to add"
 		description={`A JSON array of objects whose keys match the schema, for example ${EXAMPLE}.`}
 	>
 		{#snippet children(control)}
@@ -77,7 +75,7 @@
 	</Field.Root>
 	<div class="mt-1.5 flex flex-wrap items-center gap-2.5">
 		<Button size="sm" disabled={insertBusy || !insertJson.trim()} onclick={runInsert}>
-			{insertBusy ? '…' : writeKey.pending(insertJson) ? 'Retry' : 'Insert'}
+			{insertBusy ? 'Adding…' : writeKey.pending(insertJson) ? 'Try again' : 'Add rows'}
 		</Button>
 		{#if insertMsg}
 			<Alert.Root

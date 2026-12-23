@@ -25,9 +25,13 @@ export function timeoutSignal(ms: number = FETCH_TIMEOUT_MS): AbortSignal {
  *  does not fit its schema, and otherwise what the door answered. */
 export type ApiResult<T> = { ok: true; data: T } | ApiFailure;
 
-/** Whether a write may have changed something: the door did it, or never answered. */
+/** Whether nobody can tell if a write that failed was made: no answer came, or the server failed, maybe after it. */
+export const unconfirmed = ({ status }: { status: number }): boolean =>
+	status === 0 || status >= 500;
+
+/** Whether a write may have changed something. */
 export const mayHaveLanded = (result: ApiResult<unknown>): boolean =>
-	result.ok || result.status === 0;
+	result.ok || unconfirmed(result);
 
 /** A request that did not succeed, with what the door's RFC 9457 problem said. A page shows `detail` and
  *  branches on `code`, `type` and `members`, never on the sentence. */
@@ -47,8 +51,9 @@ export interface ApiFailure {
 	retryAfterSeconds?: number;
 }
 
+const PROTECTED_TABLE = 'https://lance.org/problems/protectedtableerror';
 const PROTECTED_PROBLEMS: ReadonlySet<string> = new Set([
-	'https://lance.org/problems/protectedtableerror',
+	PROTECTED_TABLE,
 	'https://lance.org/problems/protectedcontainererror',
 ]);
 
@@ -57,8 +62,23 @@ export function refusedAsProtected(failure: ApiFailure): boolean {
 	return failure.type !== undefined && PROTECTED_PROBLEMS.has(failure.type);
 }
 
+/** The object whose protection stopped a delete, which can be one inside what was to be deleted. */
+export type Protected = {
+	/** A `container` is a namespace, a warehouse or a project. */
+	kind: 'table' | 'container';
+	/** As the catalog names it. */
+	id: string;
+};
+
+/** What a refusal over deletion protection names, or `null` when it was refused for another reason. */
+export function protectedObject(failure: ApiFailure): Protected | null {
+	const id = failure.members?.['protected'];
+	if (!refusedAsProtected(failure) || typeof id !== 'string') return null;
+	return { kind: failure.type === PROTECTED_TABLE ? 'table' : 'container', id };
+}
+
 /** What a refused delete says its container still holds; empty when it names nothing. */
-export function heldChildren(failure: ApiFailure): string[] {
+function heldChildren(failure: ApiFailure): string[] {
 	const holds = failure.members?.['holds'];
 	return Array.isArray(holds) ? holds.filter((id): id is string => typeof id === 'string') : [];
 }

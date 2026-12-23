@@ -173,8 +173,12 @@ test('a table with large rows is read again with the rows that fit, and any othe
 	await expect(section.getByText('did not answer')).toHaveCount(0);
 	await limit.fill('8');
 	await section.getByRole('button', { name: 'Load' }).click();
-	await expect(section.getByText('The catalog did not answer (HTTP 503).')).toBeVisible();
-	expect(asked).toEqual([50, 3, 7, 8]);
+	const failed = section.getByTestId('read-failed');
+	await expect(failed).toContainText(
+		'The rows could not be read: the catalog is unavailable (HTTP 503).',
+	);
+	await failed.getByRole('button', { name: 'Try again' }).click();
+	await expect.poll(() => asked).toEqual([50, 3, 7, 8, 8]);
 });
 
 test('an empty table states the honest empty message', async ({ page }) => {
@@ -227,7 +231,11 @@ test('a version or tag and a choice of columns are asked of the catalog and kept
 		},
 		[`GET /management/v1/table/${TABLE}/history`]: {
 			table: 'db1$t',
-			versions: [3, 2, 1].map((version) => ({ version, operation: 'Append' })),
+			versions: [3, 2, 1].map((version) => ({
+				version,
+				timestamp: `2023-11-14T22:1${version}:00Z`,
+				operation: 'Append',
+			})),
 		},
 	});
 	await page.route(/\/api\/catalog\/v1\/table\/[^/]+\/describe/, (route) => {

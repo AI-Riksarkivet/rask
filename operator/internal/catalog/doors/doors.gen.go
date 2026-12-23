@@ -755,16 +755,22 @@ type SetProtectionRequest struct {
 
 // WarehouseResponse defines model for WarehouseResponse.
 type WarehouseResponse struct {
-	Bucket        string                      `json:"bucket"`
-	CreatedAt     time.Time                   `json:"created_at"`
-	DeleteProfile *DeleteProfile              `json:"delete_profile"`
-	Endpoint      *string                     `json:"endpoint"`
-	Id            string                      `json:"id"`
-	ManagedBy     *WarehouseResponseManagedBy `json:"managed_by,omitempty"`
-	Project       string                      `json:"project"`
-	Protected     *bool                       `json:"protected"`
-	ProtectedBy   *string                     `json:"protected_by"`
-	RootUri       string                      `json:"root_uri"`
+	Bucket        string         `json:"bucket"`
+	CreatedAt     time.Time      `json:"created_at"`
+	DeleteProfile *DeleteProfile `json:"delete_profile"`
+
+	// EffectiveDeleteProfile What a drop in the warehouse does.
+	//
+	// `hard` destroys the table at once. `soft` keeps it recoverable for `grace_days`, after which its grants are revoked and
+	// its data waits to be purged. `estate` removes the warehouse's own profile, so the estate's default applies.
+	EffectiveDeleteProfile DeleteProfile               `json:"effective_delete_profile"`
+	Endpoint               *string                     `json:"endpoint"`
+	Id                     string                      `json:"id"`
+	ManagedBy              *WarehouseResponseManagedBy `json:"managed_by,omitempty"`
+	Project                string                      `json:"project"`
+	Protected              *bool                       `json:"protected"`
+	ProtectedBy            *string                     `json:"protected_by"`
+	RootUri                string                      `json:"root_uri"`
 
 	// Status Whether a warehouse is in use.
 	//
@@ -1634,9 +1640,10 @@ type ClientInterface interface {
 	// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
 	// `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
 	//
-	// Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
-	// `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
-	// `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
+	// Refused with 409 while the project is protected, unless `force=true` (`protected` in the answer is its id), and while
+	// it still has warehouses, which `holds` names. A deleted warehouse whose bucket still holds its data counts too.
+	// Delete each with `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the
+	// project.
 	//
 	// If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
 	// the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
@@ -2130,11 +2137,11 @@ type ClientInterface interface {
 	// the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
 	// first attempt finished: look at the warehouse, then use a new key.
 	//
-	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
-	// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-	// `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
-	// when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
-	// changing or deleting it.
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it or something
+	// in it is protected, which `protected` in the error names, or when it still holds something, which `holds` lists:
+	// namespaces, tables, objects in the trash, or, without `purge_bucket`, data of dropped tables that is still to be
+	// deleted. A purge of a bucket that exists is refused with 409 when a clone outside the warehouse reads one of its
+	// tables. 409 with code 14 means that another request is creating, changing or deleting it.
 	//
 	// A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
 	// delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
@@ -2656,9 +2663,10 @@ func (c *Client) RevokeProjectAccess(ctx context.Context, id string, params *Rev
 // Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
 // `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
 //
-// Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
-// `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
-// `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
+// Refused with 409 while the project is protected, unless `force=true` (`protected` in the answer is its id), and while
+// it still has warehouses, which `holds` names. A deleted warehouse whose bucket still holds its data counts too.
+// Delete each with `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the
+// project.
 //
 // If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
 // the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
@@ -3442,11 +3450,11 @@ func (c *Client) CreateWarehouse(ctx context.Context, params *CreateWarehousePar
 // the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
 // first attempt finished: look at the warehouse, then use a new key.
 //
-// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
-// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-// `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
-// when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
-// changing or deleting it.
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it or something
+// in it is protected, which `protected` in the error names, or when it still holds something, which `holds` lists:
+// namespaces, tables, objects in the trash, or, without `purge_bucket`, data of dropped tables that is still to be
+// deleted. A purge of a bucket that exists is refused with 409 when a clone outside the warehouse reads one of its
+// tables. 409 with code 14 means that another request is creating, changing or deleting it.
 //
 // A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
 // delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
@@ -6396,9 +6404,10 @@ type ClientWithResponsesInterface interface {
 	// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
 	// `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
 	//
-	// Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
-	// `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
-	// `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
+	// Refused with 409 while the project is protected, unless `force=true` (`protected` in the answer is its id), and while
+	// it still has warehouses, which `holds` names. A deleted warehouse whose bucket still holds its data counts too.
+	// Delete each with `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the
+	// project.
 	//
 	// If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
 	// the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
@@ -6910,11 +6919,11 @@ type ClientWithResponsesInterface interface {
 	// the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
 	// first attempt finished: look at the warehouse, then use a new key.
 	//
-	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
-	// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-	// `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
-	// when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
-	// changing or deleting it.
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it or something
+	// in it is protected, which `protected` in the error names, or when it still holds something, which `holds` lists:
+	// namespaces, tables, objects in the trash, or, without `purge_bucket`, data of dropped tables that is still to be
+	// deleted. A purge of a bucket that exists is refused with 409 when a clone outside the warehouse reads one of its
+	// tables. 409 with code 14 means that another request is creating, changing or deleting it.
 	//
 	// A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
 	// delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
@@ -9812,9 +9821,10 @@ func (c *ClientWithResponses) RevokeProjectAccessWithResponse(ctx context.Contex
 // Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
 // `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
 //
-// Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
-// `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
-// `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
+// Refused with 409 while the project is protected, unless `force=true` (`protected` in the answer is its id), and while
+// it still has warehouses, which `holds` names. A deleted warehouse whose bucket still holds its data counts too.
+// Delete each with `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the
+// project.
 //
 // If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
 // the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
@@ -10500,11 +10510,11 @@ func (c *ClientWithResponses) CreateWarehouseWithResponse(ctx context.Context, p
 // the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
 // first attempt finished: look at the warehouse, then use a new key.
 //
-// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
-// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-// `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
-// when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
-// changing or deleting it.
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it or something
+// in it is protected, which `protected` in the error names, or when it still holds something, which `holds` lists:
+// namespaces, tables, objects in the trash, or, without `purge_bucket`, data of dropped tables that is still to be
+// deleted. A purge of a bucket that exists is refused with 409 when a clone outside the warehouse reads one of its
+// tables. 409 with code 14 means that another request is creating, changing or deleting it.
 //
 // A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
 // delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,

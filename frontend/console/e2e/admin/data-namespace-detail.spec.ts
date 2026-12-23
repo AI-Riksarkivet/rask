@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
+import { warehouse } from '../warehouse';
 
 // A namespace's page: its tables, its maintenance policy and its grants. The writes must reach the namespace's paths and
 // never a table's.
@@ -46,6 +47,9 @@ const MY_PERMISSIONS = {
 		can_revoke_grant: true,
 	},
 };
+
+// The page shows times in the browser's zone.
+test.use({ timezoneId: 'UTC' });
 
 let token: string;
 
@@ -197,7 +201,7 @@ test('a person removes a namespace’s policy, and reads whose policy applies th
 	});
 });
 
-test('a 403 policy write surfaces the owner-rung denial on the card', async ({ page }) => {
+test('a refused policy write says who may change the policy', async ({ page }) => {
 	await seed(page, {
 		'POST /management/v1/namespace/gold/policy/set': { status: 403, body: { detail: 'forbidden' } },
 	});
@@ -205,7 +209,7 @@ test('a 403 policy write surfaces the owner-rung denial on the card', async ({ p
 	await page.getByRole('button', { name: 'Edit', exact: true }).click();
 	await page.getByRole('button', { name: 'Save policy' }).click();
 	await expect(
-		page.getByText('Denied: policy changes need modifier access (can_delete).'),
+		page.getByText('You may not change this policy: only a modifier or an owner of it may.'),
 	).toBeVisible();
 });
 
@@ -254,9 +258,10 @@ test('a namespace under managed access says that owning what is in it gives nobo
 	}
 });
 
-test('a dropped namespace shows that it was dropped, with its deadline, and reads none of its governance', async ({
+test('a dropped namespace says who dropped it and until when it can be restored, reads none of its governance, and is restored from there', async ({
 	page,
 }) => {
+	const uuid = '5e883388-5ab8-46ff-b835-7d29bf4a72f6';
 	await seed(page, {
 		'POST /v1/namespace/gone/describe': { status: 404, body: { detail: 'namespace not found' } },
 		// Dropped twice; the page must name the newer drop.
@@ -267,30 +272,64 @@ test('a dropped namespace shows that it was dropped, with its deadline, and read
 				uuid: '0b1f9c2e-0000-4000-8000-000000000001',
 				location: 's3://acme-bucket/gone-old',
 				dropped_by: 'user:dex~older-dropper',
-				dropped_at: '2026-11-10T08:00:00Z',
-				expires_at: '2026-11-10T09:00:00Z',
+				dropped_at: '2025-11-10T08:00:00Z',
+				expires_at: '2035-01-04T09:00:00Z',
 			},
 			{
 				kind: 'namespace',
 				id: 'gone',
-				uuid: '5e883388-5ab8-46ff-b835-7d29bf4a72f6',
+				uuid,
 				location: 's3://acme-bucket/gone',
 				dropped_by: 'user:dex~08a8684b-db88-4b73-90a9-3cd1661f5466',
-				dropped_at: '2026-11-11T19:31:00Z',
-				expires_at: '2026-11-11T20:31:00Z',
+				dropped_at: '2025-11-11T19:31:00Z',
+				expires_at: '2035-01-05T14:12:00Z',
 			},
 		],
+		[`POST /management/v1/namespace/gone/undrop?uuid=${uuid}`]: { properties: {} },
 	});
 	const sent: string[] = [];
 	page.on('request', (req) => sent.push(new URL(req.url()).pathname));
 	await page.goto('/projects/acme/namespaces/gone');
-	const dropped = page.getByTestId('namespace-dropped');
-	await expect(dropped).toContainText('This namespace was dropped');
+	const dropped = page.getByTestId('dropped-namespace');
+	await expect(dropped.getByRole('heading')).toHaveText(
+		/^This namespace was dropped, and can be restored until 5 Jan 2035, 14:12 \(in [\d,]+ days\)$/,
+	);
 	await expect(dropped).toContainText('dex~08a8684b-db88-4b73-90a9-3cd1661f5466');
+	await expect(dropped).toContainText('dropped it on 11 Nov 2025, 19:31.');
 	await expect(dropped).not.toContainText('older-dropper');
-	await expect(dropped).toContainText(/recoverable until \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/);
-	await expect(page.getByText(/Denied/)).toHaveCount(0);
 	expect(sent.filter((p) => /namespace\/gone\/(policy|access|managed-access)/.test(p))).toEqual([]);
+
+	await seed(page, { 'POST /v1/namespace/gone/describe': { properties: {} } });
+	await dropped.getByRole('button', { name: 'Restore this namespace' }).click();
+	await expect(page.getByText('Restored gone', { exact: true })).toBeVisible();
+	await expect(dropped).toHaveCount(0);
+	await expect(page.getByRole('heading', { name: 'Tables', exact: true })).toBeVisible();
+});
+
+test('a namespace lists what was dropped from it, by its path inside it', async ({ page }) => {
+	await seed(page, {
+		'GET /management/v1/warehouses/gold/trash?namespace=gold%24deep': {
+			objects: [
+				{
+					kind: 'table',
+					id: 'gold$deep$older$scans',
+					uuid: '0b1f9c2e-0000-4000-8000-000000000003',
+					location: 's3://acme-bucket/scans',
+					dropped_by: 'user:alice',
+					dropped_at: '2025-11-11T19:31:00Z',
+					expires_at: '2035-01-05T14:12:00Z',
+				},
+			],
+		},
+	});
+	await page.goto('/projects/acme/namespaces/gold%24deep');
+	const trash = page.getByRole('table', { name: 'Dropped from this namespace' });
+	await expect(trash.getByRole('cell', { name: 'older › scans', exact: true })).toBeVisible();
+	// A namespace without any draws no such list.
+	await page.goto('/projects/acme/namespaces/gold');
+	await expect(page.getByRole('heading', { name: 'Tables', exact: true })).toBeVisible();
+	await page.waitForLoadState('networkidle');
+	await expect(page.getByRole('heading', { name: 'Dropped from this namespace' })).toHaveCount(0);
 });
 
 test('a namespace, table or warehouse the catalog refuses is one the reader cannot see, and its page describes none', async ({
@@ -350,14 +389,7 @@ test('a page of an object the reader cannot see links only to its ancestors that
 			warehouses: [{ id: 'acme-wh', bucket: 'acme-bucket', status: 'active' }],
 			admins: [],
 		},
-		'GET /management/v1/warehouses/acme-wh': {
-			id: 'acme-wh',
-			project: 'acme',
-			bucket: 'acme-bucket',
-			root_uri: 's3://acme-bucket',
-			status: 'active',
-			created_at: '2026-07-01T00:00:00Z',
-		},
+		'GET /management/v1/warehouses/acme-wh': warehouse('acme-wh', { bucket: 'acme-bucket' }),
 		'POST /v1/namespace/acme-wh/describe': { properties: {} },
 		'POST /v1/namespace/acme-wh%24raw/describe': {
 			status: 404,

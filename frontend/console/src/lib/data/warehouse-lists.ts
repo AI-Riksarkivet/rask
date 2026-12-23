@@ -17,17 +17,19 @@ export type WarehouseNamespaces = {
 	unread: UnreadWarehouse[];
 };
 
-/** The namespaces directly under each warehouse. */
-export async function listNamespaces(warehouses: readonly string[]): Promise<WarehouseNamespaces> {
-	const listings = await Promise.all(
-		warehouses.map(async (warehouse) => ({
-			warehouse,
-			listing: await fetchWarehouseNamespaces(warehouse),
-		})),
-	);
+type NamespaceRead = { warehouse: string; read: ReturnType<typeof fetchWarehouseNamespaces> };
+
+/** The read of each warehouse's listing, for `joinNamespaces`. */
+export const readNamespaces = (warehouses: readonly string[]): NamespaceRead[] =>
+	warehouses.map((warehouse) => ({ warehouse, read: fetchWarehouseNamespaces(warehouse) }));
+
+/** The namespaces directly under each warehouse; undefined while a listing is still out. */
+export function joinNamespaces(reads: readonly NamespaceRead[]): WarehouseNamespaces | undefined {
 	const namespaces: string[] = [];
 	const unread: UnreadWarehouse[] = [];
-	for (const { warehouse, listing } of listings) {
+	for (const { warehouse, read } of reads) {
+		const listing = read.current;
+		if (listing === undefined) return undefined;
 		if (listing.ok) namespaces.push(...listing.data.namespaces);
 		else
 			unread.push({ warehouse, reason: readFailure(`warehouse ${warehouse} namespaces`, listing) });

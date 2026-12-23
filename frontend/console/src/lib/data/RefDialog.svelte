@@ -14,7 +14,10 @@
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
 	import { Select } from '@ui-kit/core/select';
-	import type { ApiResult } from '#lib/api/client.ts';
+	import { toast } from '@ui-kit/core/toast';
+	import type { ApiFailure } from '#lib/api/client.ts';
+	import { unlessBusy } from '#lib/unless-busy.ts';
+	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
 	import { createTableBranch, createTableTag, moveTableTag } from './remote/catalog.api';
 
 	let {
@@ -22,20 +25,25 @@
 		mode,
 		table,
 		versionOptions,
-		onchange,
 	}: {
 		open?: boolean;
 		mode: RefDialogMode;
 		table: string;
 		versionOptions: { value: string; label: string }[];
-		/** After a write; the caller must read the table's branches and tags again. */
-		onchange: () => void;
 	} = $props();
 
-	let name = $state('');
-	let version = $state('');
+	/** Fresh for each opening, whoever opened it, or a name or a version picked for one tag would be sent for another. */
+	const form = $derived.by(() => {
+		void open;
+		const fresh = $state<{ name: string; version: string; error: string | null }>({
+			name: '',
+			version: '',
+			error: null,
+		});
+		return fresh;
+	});
+	const name = $derived(form.name.trim());
 	let busy = $state(false);
-	let error = $state<string | null>(null);
 
 	const fixedVersion = $derived(mode.kind === 'tag' ? mode.version : undefined);
 	const title = $derived(
@@ -49,64 +57,75 @@
 	);
 	const ready = $derived(
 		mode.kind === 'branch'
-			? name.trim() !== ''
+			? name !== ''
 			: mode.kind === 'move'
-				? version !== ''
-				: name.trim() !== '' && (fixedVersion !== undefined || version !== ''),
+				? form.version !== ''
+				: name !== '' && (fixedVersion !== undefined || form.version !== ''),
 	);
 
-	function reset(next: boolean): void {
-		if (next) {
-			name = '';
-			version = '';
-			error = null;
-		}
-		open = next;
+	const TAGGERS = 'only a tagger, a modifier or an owner of it may';
+
+	function refusal(failure: ApiFailure): string {
+		if (mode.kind === 'move')
+			return writeFailed(failure, {
+				act: 'move a tag of this table',
+				maybe: 'the tag may have moved',
+				rule: TAGGERS,
+			});
+		return writeFailed(failure, {
+			act: `create a ${mode.kind} of this table`,
+			maybe: `the ${mode.kind} may have been created`,
+			rule: mode.kind === 'branch' ? MODIFIERS_ONLY : TAGGERS,
+			taken: `A ${mode.kind} of that name already exists.`,
+		});
 	}
 
-	function refusal(res: Extract<ApiResult<unknown>, { ok: false }>): string {
-		if (res.status === 401) return 'Sign in to change the table’s branches and tags.';
-		if (res.status === 403) return 'You may not change this table’s branches and tags.';
-		if (res.status === 409)
-			return `A ${mode.kind === 'branch' ? 'branch' : 'tag'} of that name already exists.`;
-		return res.detail;
-	}
+	const done = $derived(
+		mode.kind === 'branch'
+			? `Created the branch ${name}`
+			: mode.kind === 'move'
+				? `Moved the tag ${mode.tag} to v${form.version}`
+				: `Tagged v${fixedVersion ?? form.version} as ${name}`,
+	);
 
 	async function submit(): Promise<void> {
 		if (busy || !ready) return;
 		busy = true;
-		error = null;
+		form.error = null;
+		const version = Number(form.version);
+		// The page may show another version by the time this is answered.
+		const said = done;
 		try {
-			const res =
-				mode.kind === 'branch'
-					? await createTableBranch({
-							table,
-							name: name.trim(),
-							fromVersion: version === '' ? null : Number(version),
-						})
-					: mode.kind === 'move'
-						? await moveTableTag({ table, tag: mode.tag, version: Number(version) })
-						: await createTableTag({
-								table,
-								tag: name.trim(),
-								version: fixedVersion ?? Number(version),
-							});
+			const res = await (mode.kind === 'branch'
+				? createTableBranch({ table, name, fromVersion: form.version === '' ? null : version })
+				: mode.kind === 'move'
+					? moveTableTag({ table, tag: mode.tag, version })
+					: createTableTag({ table, tag: name, version: fixedVersion ?? version }));
 			if (res.ok) {
+				toast.success(said);
 				open = false;
-				onchange();
-			} else error = refusal(res);
+			} else form.error = refusal(res);
 		} finally {
 			busy = false;
 		}
 	}
 </script>
 
-<Dialog.Root bind:open={() => open, reset}>
+<Dialog.Root
+	bind:open={
+		() => open,
+		unlessBusy(
+			() => busy,
+			(next) => (open = next),
+		)
+	}
+>
 	<Dialog.Content data-testid="ref-dialog">
 		<Dialog.Title>{title}</Dialog.Title>
 		<Dialog.Description>
 			{#if mode.kind === 'branch'}
-				A branch starts at a version of main and takes its own commits from there.
+				A branch starts at a version of main, and what is written to it from there on leaves main as
+				it is.
 			{:else if mode.kind === 'move'}
 				The tag will name the version you pick instead of the one it names now.
 			{:else}
@@ -123,7 +142,7 @@
 			{#if mode.kind !== 'move'}
 				<Field.Root label={mode.kind === 'branch' ? 'Branch name' : 'Tag name'}>
 					{#snippet children(control)}
-						<Input {...control} autocomplete="off" bind:value={name} />
+						<Input {...control} autocomplete="off" bind:value={form.name} />
 					{/snippet}
 				</Field.Root>
 			{/if}
@@ -133,7 +152,7 @@
 					{#snippet children({ id })}
 						<Select
 							{id}
-							bind:value={version}
+							bind:value={form.version}
 							ariaLabel={label}
 							placeholder={mode.kind === 'branch' ? 'The latest' : 'Pick a version'}
 							options={versionOptions}
@@ -141,19 +160,19 @@
 					{/snippet}
 				</Field.Root>
 			{/if}
-			{#if error}
+			{#if form.error}
 				<Alert.Root live="assertive" variant="destructive" size="sm"
-					><Alert.Title>{error}</Alert.Title></Alert.Root
+					><Alert.Title>{form.error}</Alert.Title></Alert.Root
 				>
 			{/if}
 			<div class="flex justify-end gap-2">
-				<Button type="button" variant="ghost" onclick={() => (open = false)}>Cancel</Button>
+				<Button type="button" variant="ghost" disabled={busy} onclick={() => (open = false)}
+					>Cancel</Button
+				>
 				<Button type="submit" disabled={busy || !ready}>
-					{mode.kind === 'branch'
-						? 'Create branch'
-						: mode.kind === 'move'
-							? 'Move tag'
-							: 'Create tag'}
+					{#if mode.kind === 'move'}{busy ? 'Moving…' : 'Move tag'}{:else}{busy
+							? 'Creating…'
+							: `Create ${mode.kind}`}{/if}
 				</Button>
 			</div>
 		</form>

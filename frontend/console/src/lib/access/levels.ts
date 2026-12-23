@@ -1,5 +1,8 @@
+import { unconfirmed } from '#lib/api/client.ts';
 import { DELIMITER, namespacesAbove, warehouseOf } from '#lib/api/identifiers.ts';
 import { capitalised } from '#lib/capitalised.ts';
+import { asSentence } from '#lib/sentence.ts';
+import { whyUnconfirmed } from '#lib/write-failed.ts';
 import { catalogPath } from '#lib/catalog-trail.ts';
 import type { GrantKind } from '#lib/data/namespace.ts';
 import { formatZoned } from '@ui-kit/core/utils';
@@ -48,9 +51,6 @@ export function refusalReason(status: number, detail: string): string {
 	return `HTTP ${status}${detail ? `: ${detail}` : ''}`;
 }
 
-/** Text with its full stop, which a detail from the catalog may have already. */
-export const asSentence = (text: string): string => `${text}${/[.!?]$/.test(text) ? '' : '.'}`;
-
 /** Why the store's own doors refuse a write. */
 export const ADMINS_ONLY = 'only an estate admin may change a grant here';
 
@@ -63,8 +63,8 @@ export function notDone(
 	/** Why the reader may not, which the catalog does not tell. */
 	refused: string,
 ): string {
-	if (status === 0)
-		return `Whether ${level} was ${what} is not confirmed, because the catalog did not answer.`;
+	if (unconfirmed({ status }))
+		return `Whether ${level} was ${what} is not confirmed, because the catalog ${whyUnconfirmed({ status })}.`;
 	const why =
 		status === 403 || status === 404
 			? refused

@@ -7,6 +7,7 @@
 	import { DECLARED_IN_GIT_REASON } from '#lib/data/DeclaredInGit.svelte';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import ProjectDeleteDialog from '#lib/ProjectDeleteDialog.svelte';
+	import { plural } from '#lib/plural.ts';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 
 	let {
@@ -30,23 +31,24 @@
 <WriteGateNote gates={gates.all} />
 {#if gates.may('can_administer')}
 	<section class="border-border mb-6 flex flex-col items-start gap-2 border-t pt-4">
-		<h2 class="text-destructive-ink text-base">Danger zone</h2>
-		<p class="text-muted-foreground max-w-[78ch] text-sm">
-			Retiring <strong>{project}</strong> revokes every grant on it and removes its record. No data
-			is touched: there is deliberately no cascade here, so its
-			{warehouses === 1 ? 'warehouse' : 'warehouses'} — and the buckets behind
-			{warehouses === 1 ? 'it' : 'them'} — have to be retired one level at a time first.
-		</p>
-		{#if declared}
-			<p class="text-muted-foreground text-sm" id="project-git-reason">
+		<h2 class="text-base">Delete this project</h2>
+		<p class="text-muted-foreground max-w-[78ch] text-sm" id="project-delete-reason">
+			{#if declared}
 				{DECLARED_IN_GIT_REASON}
-			</p>
-		{/if}
+			{:else if warehouses > 0}
+				It still has {plural(warehouses, 'warehouse')}. Delete {warehouses === 1
+					? 'it'
+					: 'each of them'} first: a project is deleted only once it has none.
+			{:else}
+				Its roles, its labels, its maintenance policy and who may reach it go with it. It has no
+				warehouse, so no data does.
+			{/if}
+		</p>
 		<Button
 			variant="destructive"
 			size="sm"
-			disabled={declared}
-			aria-describedby={declared ? 'project-git-reason' : undefined}
+			disabled={declared || warehouses > 0}
+			aria-describedby="project-delete-reason"
 			onclick={() => (deletingFor = project)}
 		>
 			<Trash2 size={14} /> Delete project

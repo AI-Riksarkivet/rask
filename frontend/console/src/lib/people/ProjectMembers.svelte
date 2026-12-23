@@ -8,6 +8,7 @@
 	import * as Table from '@ui-kit/core/table';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Spinner } from '@ui-kit/core/spinner';
+	import type { ApiFailure } from '#lib/api/client.ts';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { principalKey } from '#lib/access/principal.ts';
@@ -15,6 +16,7 @@
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
 	import {
 		fetchProjectMembers,
 		fetchProjectRoles,
@@ -69,12 +71,20 @@
 	const other = (rung: Rung): Rung => (rung === 'admin' ? 'member' : 'admin');
 
 	let busy = $state(false);
-	let message = $state<{ ok: boolean; text: string } | null>(null);
+	/** Its words are read as it is drawn, because a name can come after it. */
+	let message = $state.raw<{ ok: boolean; words: () => string } | null>(null);
 	let adding = $state('');
 	let addRung = $state<string>('member');
 
-	function failed(status: number, detail: string, what: string): void {
-		message = { ok: false, text: refusedInWords(status, detail, what) };
+	function named(user: string): string {
+		const role = roleIdOf(user);
+		return role === null
+			? principalLabel(principalKey(user)).text
+			: `role ${roleNames.get(role) ?? role}`;
+	}
+	const say = (words: () => string): void => void (message = { ok: true, words });
+	function failed(failure: ApiFailure, what: () => string): void {
+		message = { ok: false, words: () => refusedInWords(failure, what()) };
 	}
 
 	async function add(): Promise<void> {
@@ -86,9 +96,9 @@
 		try {
 			const res = await grantMember({ project, user, relation: rung });
 			if (res.ok) {
-				message = { ok: true, text: `Added ${user} as ${rung}.` };
+				say(() => `Added ${named(user)} as ${rung}.`);
 				adding = '';
-			} else failed(res.status, res.detail, `Adding ${user}`);
+			} else failed(res, () => `Adding ${named(user)}`);
 		} finally {
 			busy = false;
 		}
@@ -109,13 +119,14 @@
 		if (busy) return;
 		busy = true;
 		message = null;
+		// The page may show another project by the time the first write is answered.
+		const of = { project, user: m.user };
 		try {
-			const granted = await grantMember({ project, user: m.user, relation: to });
-			if (!granted.ok) return failed(granted.status, granted.detail, `Making it ${to}`);
-			const revoked = await revokeMember({ project, user: m.user, relation: m.relation });
-			if (!revoked.ok)
-				return failed(revoked.status, revoked.detail, `Removing the ${m.relation} access`);
-			message = { ok: true, text: `Changed to ${to}.` };
+			const granted = await grantMember({ ...of, relation: to });
+			if (!granted.ok) return failed(granted, () => `Making ${named(m.user)} ${to}`);
+			const revoked = await revokeMember({ ...of, relation: m.relation });
+			if (!revoked.ok) return failed(revoked, () => `Removing ${named(m.user)} as ${m.relation}`);
+			say(() => `${capitalised(named(m.user))} is ${to} now.`);
 		} finally {
 			busy = false;
 		}
@@ -127,8 +138,8 @@
 		message = null;
 		try {
 			const res = await revokeMember({ project, user: m.user, relation: m.relation });
-			if (res.ok) message = { ok: true, text: `Removed the ${m.relation} access.` };
-			else failed(res.status, res.detail, `Removing the ${m.relation} access`);
+			if (res.ok) say(() => `Removed ${named(m.user)} as ${m.relation}.`);
+			else failed(res, () => `Removing ${named(m.user)} as ${m.relation}`);
 		} finally {
 			busy = false;
 		}
@@ -252,7 +263,7 @@
 			size="sm"
 			data-testid="members-message"
 		>
-			<Alert.Title>{message.text}</Alert.Title>
+			<Alert.Title>{message.words()}</Alert.Title>
 		</Alert.Root>
 	{/if}
 </section>

@@ -68,6 +68,13 @@
 		})),
 	);
 
+	const names = $derived(new Map(nodes.map(({ id, data }) => [id, data.name])));
+	/** An edge as it is read out: `alice to admins: is in`. */
+	function spoken({ source, target, label }: GraphEdge): string {
+		const ends = [source, target].map((id) => names.get(id) ?? '').join(' to ');
+		return label === '' ? ends : `${ends}: ${label}`;
+	}
+
 	const STROKE: Readonly<Record<EdgeKind, string>> = {
 		grant: 'var(--success)',
 		membership: 'var(--warning)',
@@ -90,6 +97,7 @@
 				type: 'access' as const,
 				source: e.source,
 				target: e.target,
+				ariaLabel: spoken(e),
 				data: {
 					label: e.label,
 					timed: Boolean(e.condition) && e.kind !== 'structural',

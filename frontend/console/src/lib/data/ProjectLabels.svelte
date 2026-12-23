@@ -5,9 +5,13 @@
 	 * cannot be deleted (409).
 	 */
 	import { Trash2 } from '@lucide/svelte';
+	import ConfirmByName from '#lib/ConfirmByName.svelte';
 	import OneFieldDialog from '#lib/OneFieldDialog.svelte';
+	import type { ApiFailure } from '#lib/api/client.ts';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
 	import { Input } from '@ui-kit/core/input';
@@ -94,20 +98,12 @@
 		allowed = '';
 	}
 
-	function fail(status: number, detail: string, act: string): void {
-		if (status === 401) message = { ok: false, text: `Sign in to ${act} a label.` };
-		else if (status === 403)
-			message = {
-				ok: false,
-				text: `Denied: ${act === 'delete' ? 'deleting' : 'defining'} a label needs project-admin access (can_administer).`,
-			};
-		else if (status === 0)
-			message = {
-				ok: false,
-				text: `Not confirmed: the catalog did not answer, so the label may have been ${act === 'delete' ? 'deleted' : 'defined'}.`,
-			};
-		else message = { ok: false, text: detail };
-	}
+	const failed = (failure: ApiFailure, done: 'defined' | 'renamed' | 'deleted'): string =>
+		writeFailed(failure, {
+			act: 'change the labels of this project',
+			maybe: `the label may have been ${done}`,
+			rule: 'only an admin of the project may',
+		});
 
 	async function submit(): Promise<void> {
 		if (busy || hint !== null) return;
@@ -128,7 +124,7 @@
 			if (res.ok) {
 				message = { ok: true, text: `${evolving ? 'Updated' : 'Defined'} label ${label}.` };
 				reset();
-			} else fail(res.status, res.detail, 'define');
+			} else message = { ok: false, text: failed(res, 'defined') };
 		} finally {
 			busy = false;
 		}
@@ -150,25 +146,30 @@
 				allowed_values: d.allowed_values,
 			},
 		});
-		if (!res.ok)
-			return res.status === 0
-				? 'Not confirmed: the catalog did not answer, so the label may have been renamed.'
-				: res.detail;
+		if (!res.ok) return failed(res, 'renamed');
 		if (evolving?.name === d.name) reset();
 		message = { ok: true, text: `Renamed label ${d.name} to ${to}.` };
 		return null;
 	}
 
-	async function remove(d: LabelDefinition): Promise<void> {
-		if (busy) return;
+	/** The label whose delete is asked about. */
+	let deleting = $state<LabelDefinition | null>(null);
+	let deleteOpen = $state(false);
+	let deleteError = $state<string | null>(null);
+
+	async function remove(): Promise<void> {
+		if (busy || deleting === null) return;
+		const { name: label } = deleting;
 		busy = true;
 		message = null;
+		deleteError = null;
 		try {
-			const res = await deleteLabel({ project, name: d.name });
+			const res = await deleteLabel({ project, name: label });
 			if (res.ok) {
-				message = { ok: true, text: `Deleted label ${d.name}.` };
-				if (evolving?.name === d.name) reset();
-			} else fail(res.status, res.detail, 'delete');
+				deleteOpen = false;
+				message = { ok: true, text: `Deleted label ${label}.` };
+				if (evolving?.name === label) reset();
+			} else deleteError = failed(res, 'deleted');
 		} finally {
 			busy = false;
 		}
@@ -185,11 +186,7 @@
 	{#if definitions === undefined}
 		<Spinner label="Loading labels…" showLabel />
 	{:else if !definitions.ok}
-		<Alert.Root variant="destructive" size="sm">
-			<Alert.Title>
-				The labels could not be read (HTTP {definitions.status}): {definitions.detail}
-			</Alert.Title>
-		</Alert.Root>
+		<ReadFailed what="The labels" failure={definitions} onretry={() => void read.refresh()} />
 	{:else if sorted.length === 0}
 		<NothingHere>This project defines no label yet.</NothingHere>
 	{:else}
@@ -229,8 +226,11 @@
 									variant="ghost"
 									size="sm"
 									aria-label="Delete label {d.name}"
-									disabled={busy}
-									onclick={() => void remove(d)}
+									onclick={() => {
+										deleting = d;
+										deleteError = null;
+										deleteOpen = true;
+									}}
 								>
 									<Trash2 size={12} />
 								</Button>
@@ -336,6 +336,19 @@
 		</Alert.Root>
 	{/if}
 </section>
+
+<ConfirmByName
+	bind:open={deleteOpen}
+	title="Delete label {deleting?.name ?? ''}"
+	name={deleting?.name ?? ''}
+	actionLabel="Delete label"
+	{busy}
+	error={deleteError}
+	onconfirm={remove}
+>
+	The label goes for good. The catalog refuses while a table or a namespace carries it, so take it
+	off them first. One that was dropped loses it, and is restored without it.
+</ConfirmByName>
 
 {#if renaming}
 	{@const label = renaming}

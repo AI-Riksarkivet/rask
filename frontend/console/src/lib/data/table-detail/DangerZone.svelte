@@ -1,28 +1,36 @@
 <script lang="ts">
-	// The settings that rename, protect, deregister and drop a table. A deregister, a drop and clearing the protection
-	// need the table's name typed. A rename, a deregister and a drop leave the page, because its address no longer names
-	// the table.
+	// The settings that protect, rename, deregister and drop a table. While it is protected, the catalog refuses the other
+	// three. A deregister, a drop and clearing the protection need the table's name typed. A rename, a deregister and a
+	// drop leave the page, because its address no longer names the table.
+	import { Subject } from '#lib/access/identity/index.ts';
+	import { refusedAsProtected, type ApiFailure } from '#lib/api/client.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
+	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { failedInWords } from '#lib/failed-in-words.ts';
+	import { onThisPage } from '#lib/this-page.ts';
+	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
-	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import * as Field from '@ui-kit/core/field';
+	import { GatedAction } from '@ui-kit/core/gated-action';
 	import { Input } from '@ui-kit/core/input';
 	import { Switch } from '@ui-kit/core/switch';
+	import { toast } from '@ui-kit/core/toast';
 	import {
 		leafSegment,
 		namespacePrefix,
+		parentNamespace,
 		parentNamespaceOrNull,
-		warehouseOf,
 	} from '#lib/api/identifiers.ts';
-	import { projectHref, tableHref, warehouseHref, type Scope } from '#lib/scope.ts';
+	import { namespaceHref, tableHref, type Scope } from '#lib/scope.ts';
 	import { Trash2 } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
-	import { deregisterTable, dropTable, renameTable } from '../remote/catalog.api';
-	import { dropRecoveryText } from '../drop-recovery';
-	import { DropRecoveryRead } from '../drop-recovery-read.svelte.ts';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import AfterADrop from '../AfterADrop.svelte';
+	import { deregisterTable, dropTable, renameTable } from '../remote/catalog.api';
 	import { fetchTableProtection, setTableProtection } from '../remote/table-health.api';
+	import { sayDropped } from '../restore-dropped.ts';
 
 	let { table, scope }: { table: string; scope: Scope } = $props();
 
@@ -41,16 +49,17 @@
 	const deregisterGate = $derived(gates.of('can_deregister'));
 	const dropGate = $derived(gates.of('can_drop'));
 	const protectGate = $derived(gates.of('can_set_protection'));
-	// The catalog lets only someone who may set the protection read it.
-	const protectionRead = $derived(
-		protectGate.state === 'allowed' ? fetchTableProtection(table) : null,
-	);
+	const all = $derived([protectGate, renameGate, deregisterGate, dropGate]);
+	const anyAllowed = $derived(all.some((gate) => gate.state === 'allowed'));
+	const protectionRead = $derived(anyAllowed ? fetchTableProtection(table) : null);
 	const protection = $derived(protectionRead?.current);
 	let protectBusy = $state(false);
 	let protectError = $state<string | null>(null);
 	/** What the last write answered; it wins over the older read. */
 	let answered = $state<boolean | null>(null);
 	const isProtected = $derived(answered ?? (protection?.ok === true && protection.data.protected));
+	/** Said of what a protected table refuses. */
+	const PROTECTED = 'The table is protected. Clear its protection first.';
 	let clearOpen = $state(false);
 	/** What must be typed to confirm. */
 	const shortName = $derived(leafSegment(table));
@@ -65,10 +74,11 @@
 				answered = res.data.protected;
 				clearOpen = false;
 			} else {
-				protectError =
-					res.status === 403
-						? 'You may not change this table’s protection: that is its owner’s.'
-						: res.detail;
+				protectError = writeFailed(res, {
+					act: 'change this table’s protection',
+					maybe: 'the protection may have changed',
+					rule: MODIFIERS_ONLY,
+				});
 				answered = null;
 				await protectionRead?.refresh();
 			}
@@ -85,9 +95,6 @@
 			clearOpen = true;
 		}
 	}
-	const anyAllowed = $derived(
-		[renameGate, deregisterGate, dropGate, protectGate].some((g) => g.state === 'allowed'),
-	);
 
 	let renameTableTo = $state('');
 	let dangerBusy = $state(false);
@@ -96,27 +103,25 @@
 	let dangerAction = $state<'drop' | 'deregister' | null>(null);
 	const nsPrefix = $derived(namespacePrefix(table));
 
-	// Whether a drop can be undone depends on the warehouse.
-	const recovery = new DropRecoveryRead();
-
 	function openDanger(action: 'drop' | 'deregister'): void {
 		dangerAction = action;
 		dangerError = null;
 		dangerOpen = true;
-		if (action === 'drop') {
-			void recovery.load(table);
-		}
 	}
 
-	function dangerFail(action: string, status: number, detail: string): void {
-		if (status === 401) dangerError = `Sign in to ${action} this table.`;
-		else if (status === 403)
-			dangerError = `You may not ${action} this table: that is its modifier’s.`;
-		else if (status === 409 && action !== 'rename')
-			dangerError = `The table is protected: clear its protection above before you ${action} it.`;
-		else if (status === 0)
-			dangerError = `The catalog did not answer: the ${action} was not applied.`;
-		else dangerError = detail;
+	const DONE = { drop: 'dropped', deregister: 'deregistered', rename: 'renamed' } as const;
+	function failed(action: keyof typeof DONE, failure: ApiFailure): string {
+		// Somebody protected it since this page read it.
+		if (refusedAsProtected(failure)) {
+			answered = null;
+			void protectionRead?.refresh();
+		}
+		return writeFailed(failure, {
+			act: `${action} this table`,
+			maybe: `it may have been ${DONE[action]}`,
+			rule: MODIFIERS_ONLY,
+			taken: 'Its namespace already has a table of that name.',
+		});
 	}
 
 	async function confirmDanger(): Promise<void> {
@@ -124,19 +129,25 @@
 		if (action === null || dangerBusy) return;
 		dangerBusy = true;
 		dangerError = null;
+		// The page may show another table by the time this is answered.
+		const [id, from, stillHere] = [table, scope, onThisPage()];
 		try {
-			const res = action === 'drop' ? await dropTable({ table }) : await deregisterTable({ table });
+			const res = await (action === 'drop' ? dropTable : deregisterTable)({ table: id });
 			if (res.ok) {
-				const back =
-					scope === null ? warehouseHref(null, warehouseOf(table)) : projectHref(scope, 'tables');
 				// Back must not open the page of a table that is gone.
 				// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
-				await goto(back, { replace: true });
-			} else {
-				dangerFail(action, res.status, res.detail);
-			}
-		} catch (err) {
-			dangerError = `The ${action} answer was not understood: ${String(err)}`;
+				if (stillHere()) await goto(namespaceHref(from, parentNamespace(id)), { replace: true });
+				if (action === 'drop')
+					// The transaction is named `<table>$<its uuid>`.
+					void sayDropped(
+						{ kind: 'table', id, uuid: leafSegment(res.data.transaction_id ?? '') },
+						from,
+					);
+				else
+					toast.success(`Deregistered ${catalogPath(id)}`, {
+						description: 'Its data stays where it is.',
+					});
+			} else dangerError = failed(action, res);
 		} finally {
 			// After a refusal the dialog stays open with the name still typed, to be tried again.
 			dangerBusy = false;
@@ -148,20 +159,17 @@
 		if (dangerBusy || !to) return;
 		dangerBusy = true;
 		dangerError = null;
-		const newId = `${nsPrefix}${to}`;
+		const renamed = tableHref(scope, `${nsPrefix}${to}`);
+		const shortNameBefore = shortName;
+		const stillHere = onThisPage();
 		try {
 			const res = await renameTable({ table, newName: to });
 			if (res.ok) {
 				renameTableTo = '';
 				// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
-				await goto(tableHref(scope, newId), { replace: true });
-			} else if (res.status === 409) {
-				dangerError = `A table named ${newId} already exists.`;
-			} else {
-				dangerFail('rename', res.status, res.detail);
-			}
-		} catch (err) {
-			dangerError = `The rename answer was not understood: ${String(err)}`;
+				if (stillHere()) await goto(renamed, { replace: true });
+				toast.success(`Renamed ${shortNameBefore} to ${to}`);
+			} else dangerError = failed('rename', res);
 		} finally {
 			dangerBusy = false;
 		}
@@ -169,7 +177,41 @@
 </script>
 
 <section class="flex flex-col gap-6" data-testid="table-danger">
-	<WriteGateNote gates={[renameGate, deregisterGate, dropGate, protectGate]} />
+	<WriteGateNote gates={all} />
+	{#if protectGate.state === 'allowed' || isProtected}
+		<div class="flex flex-col gap-1.5" data-testid="table-protection">
+			<Field.Root label="Protected" inline>
+				{#snippet children(control)}
+					<Switch
+						{...control}
+						bind:checked={() => isProtected, pressProtection}
+						disabled={protectBusy || protection?.ok !== true || protectGate.state !== 'allowed'}
+					/>
+				{/snippet}
+			</Field.Root>
+			<p class="text-muted-foreground text-sm">
+				{#if protection === undefined}
+					Reading whether the table is protected…
+				{:else if !protection.ok}
+					Whether the table is protected could not be read: {failedInWords(protection)}.
+				{:else if isProtected}
+					{#if answered === null && protection.data.set_by}
+						<Subject value={protection.data.set_by} class="text-foreground" /> protected it. Nobody can
+						rename, deregister or drop it until the protection is cleared.
+					{:else}
+						Nobody can rename, deregister or drop it until the protection is cleared.
+					{/if}
+				{:else}
+					While it is on, nobody can rename, deregister or drop the table.
+				{/if}
+			</p>
+			{#if protectError && !clearOpen}
+				<Alert.Root live="assertive" variant="destructive" size="sm"
+					><Alert.Title>{protectError}</Alert.Title></Alert.Root
+				>
+			{/if}
+		</div>
+	{/if}
 	{#if renameGate.state === 'allowed'}
 		<form
 			class="flex flex-col gap-2"
@@ -183,82 +225,66 @@
 				description="The table moves within its namespace, and this page follows it to its new name."
 			>
 				{#snippet children(control)}
-					<Input {...control} autocomplete="off" bind:value={renameTableTo} />
-				{/snippet}
-			</Field.Root>
-			<Button
-				size="sm"
-				type="submit"
-				class="self-start"
-				disabled={dangerBusy || !renameTableTo.trim()}>Rename</Button
-			>
-		</form>
-	{/if}
-	{#if protectGate.state === 'allowed'}
-		<div class="flex flex-col gap-1.5" data-testid="table-protection">
-			<Field.Root label="Protected from a drop" inline>
-				{#snippet children(control)}
-					<Switch
+					<Input
 						{...control}
-						bind:checked={() => isProtected, pressProtection}
-						disabled={protectBusy || protection?.ok !== true}
+						autocomplete="off"
+						disabled={isProtected}
+						bind:value={renameTableTo}
 					/>
 				{/snippet}
 			</Field.Root>
-			<p class="text-muted-foreground text-sm">
-				{#if protection === undefined}
-					Reading whether the table is protected…
-				{:else if !protection.ok}
-					Whether the table is protected could not be read (HTTP {protection.status}).
-				{:else if isProtected}
-					A drop is refused until the protection is cleared{answered === null &&
-					protection.data.set_by
-						? `; set by ${protection.data.set_by}`
-						: ''}.
-				{:else}
-					Turn it on and a drop is refused until someone clears it.
-				{/if}
-			</p>
-			{#if protectError && !clearOpen}
-				<Alert.Root live="assertive" variant="destructive" size="sm"
-					><Alert.Title>{protectError}</Alert.Title></Alert.Root
-				>
-			{/if}
-		</div>
-	{/if}
-	{#if deregisterGate.state === 'allowed' || dropGate.state === 'allowed'}
-		<div class="flex flex-col gap-2">
-			<div class="flex flex-wrap gap-2">
-				{#if deregisterGate.state === 'allowed'}
+			<div class="self-start">
+				<GatedAction allowed={!isProtected} reason={PROTECTED}>
 					<Button
-						variant="destructive"
 						size="sm"
-						disabled={dangerBusy}
-						onclick={() => openDanger('deregister')}
+						type="submit"
+						disabled={!isProtected && (dangerBusy || !renameTableTo.trim())}>Rename</Button
 					>
-						Deregister
-					</Button>
-				{/if}
-				{#if dropGate.state === 'allowed'}
-					<Button
-						variant="destructive"
-						size="sm"
-						disabled={dangerBusy}
-						onclick={() => openDanger('drop')}
-					>
-						<Trash2 aria-hidden="true" /> Drop table
-					</Button>
-				{/if}
+				</GatedAction>
 			</div>
-			<p class="text-muted-foreground text-sm">
-				Deregister detaches the table from the catalog and leaves its data where it is; drop deletes
-				it, and its warehouse decides for how long it can be brought back.
-			</p>
+		</form>
+	{/if}
+	{#if deregisterGate.state === 'allowed'}
+		<div class="flex items-start justify-between gap-4">
+			<div class="flex min-w-0 flex-col gap-1">
+				<h3 class="text-sm">Take it out of the catalog</h3>
+				<p class="text-muted-foreground text-sm">
+					Its data stays where it is, and the catalog forgets the table and who may reach it.
+				</p>
+			</div>
+			<GatedAction allowed={!isProtected} reason={PROTECTED}>
+				<Button
+					variant="secondary"
+					size="sm"
+					disabled={dangerBusy}
+					onclick={() => openDanger('deregister')}
+				>
+					Deregister
+				</Button>
+			</GatedAction>
 		</div>
 	{/if}
-	{#if !anyAllowed && [renameGate, deregisterGate, dropGate, protectGate].every((g) => g.state === 'refused')}
+	{#if dropGate.state === 'allowed'}
+		<div class="flex items-start justify-between gap-4">
+			<div class="flex min-w-0 flex-col gap-1">
+				<h3 class="text-sm">Drop it</h3>
+				<p class="text-muted-foreground text-sm"><AfterADrop id={table} /></p>
+			</div>
+			<GatedAction allowed={!isProtected} reason={PROTECTED}>
+				<Button
+					variant="destructive"
+					size="sm"
+					disabled={dangerBusy}
+					onclick={() => openDanger('drop')}
+				>
+					<Trash2 aria-hidden="true" /> Drop table
+				</Button>
+			</GatedAction>
+		</div>
+	{/if}
+	{#if all.every((gate) => gate.state === 'refused')}
 		<p class="text-muted-foreground text-sm" data-testid="danger-none">
-			You may not rename, protect, deregister or drop this table: that is its modifier’s.
+			You may not protect, rename, deregister or drop this table: {MODIFIERS_ONLY}.
 		</p>
 	{/if}
 	{#if dangerError && !dangerOpen}
@@ -270,15 +296,14 @@
 
 <ConfirmByName
 	bind:open={clearOpen}
-	title="Clear the drop protection of {shortName}"
+	title="Clear the protection of {shortName}"
 	name={shortName}
 	actionLabel="Clear protection"
 	busy={protectBusy}
 	error={protectError}
 	onconfirm={() => setProtected(false)}
 >
-	Once cleared, whoever may drop <span class="font-mono">{table}</span> can drop it, and nothing asks
-	again.
+	Whoever may rename, deregister or drop <strong>{catalogPath(table)}</strong> can then do so.
 </ConfirmByName>
 
 <ConfirmByName
@@ -291,11 +316,10 @@
 	onconfirm={confirmDanger}
 >
 	{#if dangerAction === 'deregister'}
-		This detaches <span class="font-mono">{table}</span> from the catalog. Its data stays where it is,
-		but the catalog forgets the name and every grant on it is revoked.
+		The catalog forgets <strong>{catalogPath(table)}</strong>, with its labels and who may reach it.
+		Its data stays where it is, and the table can be registered again from there.
 	{:else}
-		This drops <span class="font-mono">{table}</span> with every version, tag and branch:
-		{#if recovery.current}{dropRecoveryText(recovery.current)}.{:else}reading how long it stays
-			recoverable…{/if}
+		This drops <strong>{catalogPath(table)}</strong> with every version, tag and branch.
+		<AfterADrop id={table} />
 	{/if}
 </ConfirmByName>

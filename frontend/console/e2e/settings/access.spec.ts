@@ -528,7 +528,9 @@ test('a grant made elsewhere is drawn by itself', async ({ page }) => {
 	await expect(nodes(page).filter({ hasText: 'live-wire' })).toBeVisible({ timeout: 15_000 });
 });
 
-test('a grant that two roles lead to is one line of what the person holds', async ({ page }) => {
+test('a grant that two roles lead to is one line of what the person holds, and a role keeps its name where a later read fails', async ({
+	page,
+}) => {
 	const [day, night, staff] = [
 		'0b1c2d3e-4f5a-4b6c-8d7e-8f9a0b1c2d31',
 		'0b1c2d3e-4f5a-4b6c-8d7e-8f9a0b1c2d32',
@@ -551,19 +553,34 @@ test('a grant that two roles lead to is one line of what the person holds', asyn
 			roles: Object.entries(names).map(([id, name]) => ({ id, project: 'acme', name })),
 		},
 	});
+	await page.clock.install();
 	await open(page, '?person=dex~ada');
 	await expect(page.getByTestId('person-summary')).toContainText(
 		'dex~ada holds 2 grants of their own and 3 through a role, on 4 objects.',
 	);
-	const held = page.getByRole('table', { name: 'Everything dex~ada holds' });
-	await expect(held.getByRole('row')).toHaveText([
+	const rows = page.getByRole('table', { name: 'Everything dex~ada holds' }).getByRole('row');
+	const lines = [
 		/^Kind/,
 		/acme › day\s+Member\s+Their own grant/,
 		/acme › night\s+Member\s+Their own grant/,
 		/acme › staff\s+Member\s+Role day/,
 		/^\s*Member\s+Role night/,
 		/acme › gold › orders\s+Reader\s+Role staff/,
-	]);
+	];
+	await expect(rows).toHaveText(lines);
+
+	await seedFor(page, token, {
+		'GET /management/v1/projects/acme/roles': {
+			status: 503,
+			body: { detail: 'Service Unavailable' },
+		},
+	});
+	await page.clock.fastForward('00:10');
+	await page.getByRole('tab', { name: 'Explorer' }).click();
+	await expect(rows).toHaveCount(0);
+	await page.goBack();
+	await expect(page.getByTestId('out-of-date')).toBeVisible();
+	await expect(rows).toHaveText(lines);
 });
 
 test('the page opens on a person: what they hold, a line for each grant, and one confirmed press takes it all away', async ({
@@ -638,7 +655,14 @@ test('the page opens on a person: what they hold, a line for each grant, and one
 	await dialog.getByRole('textbox').fill('Ada Lind');
 	await confirm.click();
 	await expect(dialog.getByRole('alert')).toHaveText(
-		`${ADA} is the last administrator acme reaches`,
+		`The catalog refused it: ${ADA} is the last administrator acme reaches.`,
+	);
+	await seedFor(page, token, {
+		[`DELETE ${door}`]: { status: 503, body: { detail: 'Service Unavailable' } },
+	});
+	await confirm.click();
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Not confirmed: the catalog failed (HTTP 503), so some grants may already be taken back. Trying again is safe: it is done once.',
 	);
 
 	await seedFor(page, token, {

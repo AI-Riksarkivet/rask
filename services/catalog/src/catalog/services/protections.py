@@ -19,22 +19,32 @@ from catalog.services.registries import ProtectionChange
 from catalog.services.request_lease import LEASE
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
+from lakehouse.problems.ns_errors import ProblemExtensions
 from lakehouse.records.governed_objects import GovernedObjectRow
 
 
-class ProtectedTableError(InvalidTableStateError):
-    """A table is protected against deletion.
+class ProtectedTableError(ProblemExtensions, InvalidTableStateError):
+    """A table is protected against deletion. The problem body names it as `protected`.
 
     The class name becomes the problem's `type`, by which a client tells this from any other invalid state (code 19).
     """
 
+    def __init__(self, message: str, *, protected: str) -> None:
+        super().__init__(message)
+        self.extensions = {"protected": protected}
 
-class ProtectedContainerError(NamespaceNotEmptyError):
+
+class ProtectedContainerError(ProblemExtensions, NamespaceNotEmptyError):
     """A namespace, warehouse or project is protected against deletion.
 
-    The class name becomes the problem's `type`, by which a client tells this from a container that still holds something
-    (code 3 as well).
+    The problem body holds its id as `protected`: its name, or the uuid of a namespace whose name the catalog no longer
+    knows. The class name becomes the problem's `type`, by which a client tells this from a container that still holds
+    something (code 3 as well).
     """
+
+    def __init__(self, message: str, *, protected: str) -> None:
+        super().__init__(message)
+        self.extensions = {"protected": protected}
 
 
 def require_not_protected(*, protected: bool, kind: str, obj_id: str, force: bool) -> None:
@@ -52,7 +62,8 @@ def require_not_protected(*, protected: bool, kind: str, obj_id: str, force: boo
     refusal = ProtectedTableError if kind == "table" else ProtectedContainerError
     raise refusal(
         f"{kind} '{obj_id}' is protected against deletion. Pass force=true to override "
-        f"(protection only — the same authorization is still required), or clear the flag first."
+        f"(protection only — the same authorization is still required), or clear the flag first.",
+        protected=obj_id,
     )
 
 

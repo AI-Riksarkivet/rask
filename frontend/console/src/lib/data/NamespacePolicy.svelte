@@ -8,10 +8,13 @@
 	import * as Alert from '@ui-kit/core/alert';
 	import PolicyBadges from './PolicyBadges.svelte';
 	import { Spinner } from '@ui-kit/core/spinner';
+	import type { ApiFailure } from '#lib/api/client.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
+	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
 	import NothingHere from '#lib/NothingHere.svelte';
 	import {
+		ALWAYS_KEPT,
 		policyDraftOf,
 		policyRequestFrom,
 		type Policy,
@@ -47,7 +50,7 @@
 	const denied = $derived(
 		answer?.ok === false && answer.status === 401
 			? 'Sign in to view the maintenance policy.'
-			: 'Denied: viewing this policy needs reader access on the namespace.',
+			: 'You may not see this policy: that needs read access to the namespace.',
 	);
 
 	let editing = $state(false);
@@ -55,12 +58,6 @@
 	let writeError = $state<string | null>(null);
 	let opened = $state.raw<PolicyDraft>(policyDraftOf(null));
 	let draft = $state<PolicyDraft>(policyDraftOf(null));
-	const shownError = $derived(
-		writeError ??
-			(read.error === undefined
-				? null
-				: `policy response drifted from the contract: ${String(read.error)}`),
-	);
 
 	function startEdit(): void {
 		opened = policyDraftOf(policy);
@@ -69,11 +66,12 @@
 		editing = true;
 	}
 
-	function fail(status: number, detailText: string): void {
-		if (status === 401) writeError = 'Sign in to edit the maintenance policy.';
-		else if (status === 403)
-			writeError = 'Denied: policy changes need modifier access (can_delete).';
-		else writeError = detailText;
+	function fail(failure: ApiFailure): void {
+		writeError = writeFailed(failure, {
+			act: 'change this policy',
+			maybe: 'the policy may have changed',
+			rule: MODIFIERS_ONLY,
+		});
 	}
 
 	/** Waits for the read that the write started, so that the new policy is shown. */
@@ -93,9 +91,7 @@
 			if (res.ok) {
 				editing = false;
 				await settled();
-			} else fail(res.status, res.detail);
-		} catch (err) {
-			writeError = `policy response drifted from the contract: ${String(err)}`;
+			} else fail(res);
 		} finally {
 			busy = false;
 		}
@@ -111,9 +107,7 @@
 		try {
 			const res = await deleteNamespacePolicy({ namespace: ns });
 			if (res.ok) await settled();
-			else fail(res.status, res.detail);
-		} catch (err) {
-			writeError = `policy response drifted from the contract: ${String(err)}`;
+			else fail(res);
 		} finally {
 			busy = false;
 		}
@@ -136,7 +130,7 @@
 	</div>
 	<p class="text-muted-foreground max-w-[78ch]">
 		This policy governs every table in {catalogPath(ns)} that has none of its own and none on a namespace
-		nearer to it. A version that a tag names is never cleaned up.
+		nearer to it. {ALWAYS_KEPT}
 	</p>
 	{#if editing}
 		<PolicyFields bind:draft {busy} onsave={save} oncancel={() => (editing = false)} />
@@ -160,9 +154,9 @@
 		</NothingHere>
 	{/if}
 
-	{#if shownError}
+	{#if writeError}
 		<Alert.Root live="assertive" variant="destructive" size="sm"
-			><Alert.Title>{shownError}</Alert.Title></Alert.Root
+			><Alert.Title>{writeError}</Alert.Title></Alert.Root
 		>
 	{/if}
 </section>

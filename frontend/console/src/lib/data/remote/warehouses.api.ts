@@ -6,13 +6,18 @@ import type { ApiResult } from '#lib/api/client.ts';
 import type { CreateWarehouse, Warehouse } from '../catalog';
 
 import { catalogJSON, catalogListing, parsed } from '#lib/doors.ts';
-import { childId, DELIMITER } from '#lib/api/identifiers.ts';
-import { TrashEntrySchema, type TrashEntry } from './catalog.api';
-import { fetchProject } from '#lib/remote/warehouses.api.ts';
+import { childId, DELIMITER, warehouseOf } from '#lib/api/identifiers.ts';
+
+import { fetchProject, fetchVisibleProjects, namespaceTables } from '#lib/remote/warehouses.api.ts';
 
 type Wire = components['schemas'];
 
 const enc = encodeURIComponent;
+
+const DeleteProfileSchema = v.object({
+	mode: v.picklist(['hard', 'soft', 'estate']),
+	grace_days: v.optional(v.nullable(v.number())),
+});
 
 const WarehouseSchema = mirrors<Wire['WarehouseResponse']>()(
 	v.object({
@@ -24,14 +29,10 @@ const WarehouseSchema = mirrors<Wire['WarehouseResponse']>()(
 		status: v.picklist(['active', 'deactivated']),
 		/** `"git"` for a warehouse git declares: the catalog refuses to deactivate or delete it. */
 		managed_by: v.optional(v.picklist(['git', 'self'])),
-		delete_profile: v.optional(
-			v.nullable(
-				v.object({
-					mode: v.picklist(['hard', 'soft', 'estate']),
-					grace_days: v.optional(v.nullable(v.number())),
-				}),
-			),
-		),
+		/** Its own; absent where the estate's default applies. */
+		delete_profile: v.optional(v.nullable(DeleteProfileSchema)),
+		/** What a drop in it does now. */
+		effective_delete_profile: DeleteProfileSchema,
 	}),
 );
 
@@ -108,25 +109,19 @@ export const fetchWarehouseNamespaces = query(
 	},
 );
 
-/** The dropped tables and namespaces of the warehouse that the caller holds a grant on, by name. */
-export const fetchWarehouseTrash = query(
-	v.string(),
-	async (id): Promise<ApiResult<{ objects: TrashEntry[] }>> =>
-		parsed(
-			await catalogListing(`/management/v1/warehouses/${enc(id)}/trash`, 'objects'),
-			mirrors<Wire['TrashListing']>()(v.object({ objects: v.array(TrashEntrySchema) })),
-		),
-);
-
-/** Reads the warehouses again, and the record of `project`, which lists its own. A delete's answer names no
- *  project; `null` reads every project's record again. */
+/** Reads the warehouses again, the projects, each listed with its own, and the record of `project`; `null` reads every
+ *  project's record.
+ *  The estate's own warehouses are those of `fetchServedWarehouses` that `fetchWarehouses` leaves out, so the two are
+ *  read together, or a deleted one would pass for the estate's. */
 function warehousesChanged(project: string | null): void {
-	void fetchWarehouses().refresh();
+	fetchWarehouses.refreshIfRead();
+	fetchServedWarehouses.refreshIfRead();
+	fetchVisibleProjects.refreshIfRead();
 	if (project === null) fetchProject.refreshEveryRead();
 	else fetchProject.refreshIfRead(project);
 }
 
-/** Creates a warehouse, and its project where `project` is new. Needs `can_create_warehouse`. */
+/** Creates a warehouse in `project`, which must exist. Needs `can_create_warehouse`. */
 export const createWarehouse = command(
 	({ id, project }) => `Create warehouse ${id} in project ${project}`,
 	v.object({
@@ -144,7 +139,7 @@ export const createWarehouse = command(
 			}),
 			WarehouseSchema,
 		);
-		if (result.ok) warehousesChanged(result.data.project);
+		warehousesChanged(body.project);
 		return result;
 	},
 );
@@ -162,7 +157,7 @@ export const setWarehouseActive = command(
 			),
 			WarehouseSchema,
 		);
-		if (result.ok) warehousesChanged(result.data.project);
+		warehousesChanged(result.ok ? result.data.project : null);
 		return result;
 	},
 );
@@ -201,7 +196,12 @@ export const deleteWarehouse = command(
 			}),
 			DeleteWarehouseSchema,
 		);
-		if (result.ok) warehousesChanged(null);
+		warehousesChanged(null);
+		// One that failed half way has dropped a part of what was in it.
+		if (!result.ok) {
+			fetchWarehouseNamespaces.refreshEveryRead((above) => warehouseOf(above) === id);
+			namespaceTables.refreshEveryRead((namespace) => warehouseOf(namespace) === id);
+		}
 		return result;
 	},
 );
@@ -216,7 +216,7 @@ export const createWarehouseNamespace = command(
 			method: 'POST',
 			body: JSON.stringify({ mode: 'Create' }),
 		});
-		if (result.ok) void fetchWarehouseNamespaces(warehouse).refresh();
+		fetchWarehouseNamespaces.refreshIfRead(warehouse);
 		return result;
 	},
 );

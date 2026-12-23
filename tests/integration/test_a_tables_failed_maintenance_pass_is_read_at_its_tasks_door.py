@@ -135,6 +135,11 @@ class _Estate:
         assert answer.status_code == 200, answer.text
         return answer.json()
 
+    def bytes_stored(self, location: str) -> int:
+        """Returns the bytes the bucket holds under `location`."""
+        listed = self.s3.list_objects_v2(Bucket=self.bucket, Prefix=f"{location.removeprefix(f's3://{self.bucket}/').rstrip('/')}/")
+        return sum(item["Size"] for item in listed["Contents"])
+
     def last_pass(self, *keys: str) -> dict[str, object]:
         """Returns what the catalog answers about the last pass for `keys`, and `None` for a key it leaves out."""
         last = self.tasks().get("maintenance") or {}
@@ -220,18 +225,24 @@ def test_a_failed_pass_is_read_at_the_tables_tasks_door_until_a_pass_succeeds(es
     }
 
 
-def test_a_pass_that_declined_the_table_is_read_with_its_reason(estate: _Estate, postgres_database: PostgresDatabase) -> None:
-    """The catalog refuses the first pass its credential, and the third comes too soon for the table's policy."""
+def test_a_pass_that_declined_the_table_is_read_with_its_reason_beside_the_last_removal(estate: _Estate, postgres_database: PostgresDatabase) -> None:
+    """The catalog refuses the first pass its credential, and the third comes too soon for the table's policy, so only the
+    second removes a version."""
     table_uuid, location = estate.make()
     seeding.put_policy(postgres_database.url, {"kind": "table", "id": _TABLE, "uuid": table_uuid, "retain_versions": 1, "compact_interval_hours": 24})
     estate.write("insert")
 
-    read = []
+    read, removals, passed_at, stored = [], [], [], [estate.bytes_stored(location)]
     for vended in (False, True, True):
         estate.passed(table_uuid, location, vended=vended)
         read.append(tuple(estate.last_pass("outcome", "declined_by", "consecutive_failures").values()))
+        removals.append(estate.last_pass("last_removal")["last_removal"])
+        passed_at.append(estate.last_pass("attempted_at")["attempted_at"])
+        stored.append(estate.bytes_stored(location))
 
     assert read == [("declined", "vend_denied", 0), ("ok", None, 0), ("declined", "policy_interval", 0)]
+    removed = {"at": passed_at[1], "versions": 1, "bytes": stored[1] - stored[2]}
+    assert removals == [None, removed, removed], "a pass that removed nothing changed what the last removal is"
 
 
 def test_a_pass_whose_every_worker_died_is_read_as_failed(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:

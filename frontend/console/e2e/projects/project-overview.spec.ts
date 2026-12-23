@@ -242,7 +242,7 @@ test('a project admin defines a label on the project page, evolves it and rename
 	await rename.getByLabel('New name').fill('pii');
 	await rename.getByRole('button', { name: 'Rename label' }).click();
 	await expect(rename.getByRole('alert')).toHaveText(
-		"project 'acme' already defines a label named 'pii'",
+		"The catalog refused it: project 'acme' already defines a label named 'pii'.",
 	);
 	await rename.getByLabel('New name').fill('secrecy');
 	await rename.getByRole('button', { name: 'Rename label' }).click();
@@ -253,7 +253,7 @@ test('a project admin defines a label on the project page, evolves it and rename
 	await expect(row).toHaveCount(0);
 });
 
-test('a label still attached is not deleted, and the catalog’s reason is said', async ({
+test('deleting a label waits for its name, typed, and one still attached stays, with the catalog’s reason', async ({
 	page,
 }) => {
 	await seed(page, {
@@ -272,7 +272,14 @@ test('a label still attached is not deleted, and the catalog’s reason is said'
 	await page.goto('/projects/acme');
 	const labels = page.getByTestId('project-labels');
 	await labels.getByRole('button', { name: 'Delete label pii' }).click();
-	await expect(labels.getByRole('alert')).toHaveText("label 'pii' is still attached to 1 object");
+	const question = page.getByRole('alertdialog', { name: 'Delete label pii' });
+	await expect(question.getByRole('button', { name: 'Delete label' })).toBeDisabled();
+	await question.getByLabel('Type pii to confirm').fill('pii');
+	await question.getByRole('button', { name: 'Delete label' }).click();
+	await expect(question.getByRole('alert')).toHaveText(
+		"The catalog refused it: label 'pii' is still attached to 1 object.",
+	);
+	await question.getByRole('button', { name: 'Cancel' }).click();
 	await expect(labels.getByRole('row').filter({ hasText: 'pii' })).toBeVisible();
 
 	// Whoever may not define a label is offered no write, and an unanswered question says so.
@@ -309,7 +316,7 @@ test('a define the catalog refuses for want of project-admin access says so', as
 	await form.getByLabel('Label name').fill('pii');
 	await form.getByRole('button', { name: 'Define label' }).click();
 	await expect(page.getByTestId('project-labels').getByRole('alert')).toHaveText(
-		'Denied: defining a label needs project-admin access (can_administer).',
+		'You may not change the labels of this project: only an admin of the project may.',
 	);
 });
 

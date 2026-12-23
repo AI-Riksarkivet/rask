@@ -3,6 +3,7 @@
 	import { Button } from '@ui-kit/core/button';
 	import { Input } from '@ui-kit/core/input';
 	import * as Field from '@ui-kit/core/field';
+	import type { ApiFailure } from '#lib/api/client.ts';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
 	import type { Warehouse } from './catalog';
 	import { createWarehouse } from './remote/warehouses.api';
@@ -21,7 +22,7 @@
 		onstart: () => void;
 		/** The caller must say so and read its list again. */
 		onprovisioned: (warehouse: Warehouse) => Promise<void>;
-		onfailed: (status: number, detail: string) => void;
+		onfailed: (failure: ApiFailure) => void;
 	} = $props();
 
 	let draft = $state({ id: '', bucket: '' });
@@ -40,7 +41,7 @@
 			if (res.ok) {
 				draft = { id: '', bucket: '' };
 				await onprovisioned(res.data);
-			} else onfailed(res.status, res.detail);
+			} else onfailed(res);
 		} finally {
 			busy = false;
 		}

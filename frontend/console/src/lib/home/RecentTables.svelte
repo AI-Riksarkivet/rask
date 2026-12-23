@@ -10,7 +10,7 @@
 	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import Link from '#lib/Link.svelte';
-	import { failedInWords } from '#lib/projects.ts';
+	import { failedInWords } from '#lib/failed-in-words.ts';
 	import { fetchRecentCommits } from '#lib/data/remote/commits.api.ts';
 	import { fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
 	import { tableHref } from '#lib/scope.ts';

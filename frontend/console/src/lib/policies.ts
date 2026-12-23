@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
 import { catalogPath } from '#lib/catalog-trail.ts';
+import { plural } from '#lib/plural.ts';
 
 /** The body of a `policy/set`, for a table, a namespace or a project. The catalog keeps the stored value of a
  *  field that is left out, erases a number sent as `null` and refuses a switch sent as `null`, so none has a
@@ -104,6 +105,25 @@ export function governedBy({ kind, id }: EffectivePolicy): string {
 	if (kind === 'project') return `The policy of project ${id} applies.`;
 	return 'No policy covers it, so the estate’s defaults apply.';
 }
+
+/** Which old versions a policy keeps, as a sentence. */
+export function keptInWords({
+	cleanup_enabled: cleanup,
+	retention_days: days,
+	retain_versions: newest,
+}: Pick<EffectivePolicy, 'cleanup_enabled' | 'retention_days' | 'retain_versions'>): string {
+	if (!cleanup || (!days && !newest)) return 'Every version is kept.';
+	if (!days)
+		return newest === 1
+			? 'Only the newest version is kept.'
+			: `Only the newest ${plural(newest ?? 1, 'version')} are kept.`;
+	const age = `A version is kept for ${plural(days, 'day')}`;
+	return newest ? `${age}, and the newest ${newest} whatever their age.` : `${age}.`;
+}
+
+/** What a policy never removes, whatever it says of age and number. */
+export const ALWAYS_KEPT =
+	'The newest version stays, and so does one that a tag names or a branch starts from.';
 
 /** A policy form's fields; null, which Svelte binds for an empty number field, is one left empty. `interval` is in
  *  hours, `target` in rows per fragment. */

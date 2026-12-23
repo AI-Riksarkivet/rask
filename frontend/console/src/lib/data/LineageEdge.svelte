@@ -1,58 +1,50 @@
-<script lang="ts">
-	// One step of a table's lineage, from the table read to the table written. Its label is the newest commit that
-	// declared it, and links to that commit. A dashed edge passes through a table the reader may not see.
-	import { BaseEdge, EdgeLabel, getBezierPath, type EdgeProps } from '@xyflow/svelte';
-	import { formatZoned } from '@ui-kit/core/utils';
-	import type { LineageEdgeType } from './lineage.ts';
+<script lang="ts" module>
+	import type { Edge } from '@xyflow/svelte';
+	import type { Point } from '#lib/flow/index.ts';
 
-	let {
-		id,
-		sourceX,
-		sourceY,
-		targetX,
-		targetY,
-		sourcePosition,
-		targetPosition,
-		markerEnd,
-		data,
-	}: EdgeProps<LineageEdgeType> = $props();
-
-	const geometry = $derived(
-		getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition }),
-	);
-	const broken = $derived(data?.broken === true);
+	export type LineageEdgeData = {
+		/** Empty where the arrow says nothing. */
+		label: string;
+		title: string | null;
+		/** The page that the label opens, and its name for one who does not see where the arrow points. */
+		href: string | null;
+		opens: string | null;
+		/** Where it runs, its two ends included. */
+		points: Point[];
+		/** Whether the graph runs from the top down. */
+		down: boolean;
+		labelAt: Point;
+	};
+	export type LineageEdgeType = Edge<LineageEdgeData, 'lineage'>;
 </script>
 
-<BaseEdge
-	{id}
-	path={geometry[0]}
-	{markerEnd}
-	style={broken ? 'stroke-dasharray: 6 5;' : undefined}
-/>
-<EdgeLabel x={geometry[1]} y={geometry[2]} class="nopan">
-	<svelte:element
-		this={data?.runHref ? 'a' : 'div'}
-		href={data?.runHref ?? undefined}
-		data-slot="lineage-step"
-		class={[
-			'bg-card text-muted-foreground block max-w-[160px] rounded-sm border px-1.5 py-0.5 text-xs leading-tight no-underline',
-			data?.runHref &&
-				'hover:border-primary hover:bg-primary/5 focus-visible:ring-ring transition-colors focus-visible:ring-2 focus-visible:outline-none',
-		]}
-	>
-		{#if broken}
-			<div>through a table you cannot see</div>
-		{:else if data?.clone}
-			<div class="text-foreground">clone</div>
-		{:else if data}
-			<div class="text-foreground truncate">
-				{data.step ?? 'commit'}{data.version !== null ? ` · v${data.version}` : ''}{data.branch
-					? ` @ ${data.branch}`
-					: ''}
-			</div>
-			{#if data.run}<div class="truncate font-mono" title={data.run}>run {data.run}</div>{/if}
-			{#if data.at}<div class="tabular-nums">{formatZoned(data.at)}</div>{/if}
-			{#if data.author}<div class="truncate" title={data.author}>by {data.author}</div>{/if}
+<script lang="ts">
+	// An arrow of the lineage graph, with the version it made of a table where a job wrote one.
+	import { BaseEdge, EdgeLabel, type EdgeProps } from '@xyflow/svelte';
+	import { levelCurve } from '#lib/flow/index.ts';
+	import Link from '#lib/Link.svelte';
+
+	let { id, markerEnd, style, data }: EdgeProps<LineageEdgeType> = $props();
+
+	const path = $derived(levelCurve(data?.points ?? [], data?.down));
+</script>
+
+<BaseEdge {id} {path} {markerEnd} {style} />
+{#if data && data.label !== ''}
+	<EdgeLabel x={data.labelAt.x} y={data.labelAt.y} class="nopan" transparent>
+		{#if data.href !== null}
+			<Link
+				href={data.href}
+				title={data.title}
+				aria-label={data.opens}
+				class="bg-card text-foreground hover:border-primary focus-visible:ring-ring flex h-6 items-center rounded-sm border px-1.5 text-xs whitespace-nowrap tabular-nums no-underline outline-none focus-visible:ring-2"
+				>{data.label}</Link
+			>
+		{:else}
+			<span
+				class="bg-background text-muted-foreground flex h-6 items-center px-1 text-xs whitespace-nowrap tabular-nums"
+				title={data.title}>{data.label}</span
+			>
 		{/if}
-	</svelte:element>
-</EdgeLabel>
+	</EdgeLabel>
+{/if}

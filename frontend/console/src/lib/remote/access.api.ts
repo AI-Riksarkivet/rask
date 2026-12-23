@@ -1,6 +1,6 @@
 import { command, query } from '#lib/reads.svelte.ts';
 import * as v from 'valibot';
-import { mayHaveLanded, type ApiResult } from '#lib/api/client.ts';
+import { mayHaveLanded, type ApiFailure, type ApiResult } from '#lib/api/client.ts';
 import { catalogJSON, parsed } from '#lib/doors.ts';
 import {
 	AccessModelSchema,
@@ -119,6 +119,8 @@ export type StoredRole = {
 	unnamed: string | null;
 	/** Who is in it, as a stored tuple names them; `null` when that could not be read. */
 	members: readonly string[] | null;
+	/** The requests behind this that failed, for the data layer, which looks for one that got no answer. */
+	failed: readonly ApiFailure[];
 };
 
 export const fetchStoredRole = query(v.string(), async (role): Promise<StoredRole> => {
@@ -129,6 +131,7 @@ export const fetchStoredRole = query(v.string(), async (role): Promise<StoredRol
 			name: null,
 			unnamed: refusalReason(stored.status, stored.detail),
 			members: null,
+			failed: [stored],
 		};
 	const { tuples } = stored.data;
 	const members = tuples.filter((t) => t.relation === 'assignee').map((t) => t.user);
@@ -139,6 +142,7 @@ export const fetchStoredRole = query(v.string(), async (role): Promise<StoredRol
 			name: null,
 			unnamed: 'no project is recorded for it, so it may be deleted',
 			members,
+			failed: [],
 		};
 	const project = owner.slice('project:'.length);
 	const roles = await fetchProjectRoles(project);
@@ -152,6 +156,7 @@ export const fetchStoredRole = query(v.string(), async (role): Promise<StoredRol
 				? `project ${project} lists no such role`
 				: null,
 		members,
+		failed: roles.ok ? [] : [roles],
 	};
 });
 
@@ -196,7 +201,7 @@ export const writeTuple = command(
 			}),
 			AccessTupleSchema,
 		);
-		if (mayHaveLanded(result)) void fetchObjectTuples(tuple.object).refresh();
+		if (mayHaveLanded(result)) fetchObjectTuples.refreshIfRead(tuple.object);
 		return result;
 	},
 );
@@ -213,7 +218,7 @@ export const deleteTuple = command(
 			}),
 			AccessTupleSchema,
 		);
-		if (mayHaveLanded(result)) void fetchObjectTuples(tuple.object).refresh();
+		if (mayHaveLanded(result)) fetchObjectTuples.refreshIfRead(tuple.object);
 		return result;
 	},
 );

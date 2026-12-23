@@ -19,7 +19,7 @@
 	const columns = $derived(document ? contractColumns(document) : []);
 </script>
 
-<section class="mb-5" aria-labelledby="contract-heading" data-testid="table-contract">
+<section aria-labelledby="contract-heading" data-testid="table-contract">
 	<h2 id="contract-heading" class="mb-2 text-base">Contract</h2>
 	{#if answer === undefined}
 		<Spinner label="Loading the contract…" showLabel />

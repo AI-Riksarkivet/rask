@@ -25,7 +25,43 @@ export type LabelIndexState =
 const NONE: Carried = { labels: {}, attachments: {} };
 
 export class LabelIndexRead {
-	state = $state.raw<LabelIndexState>({ kind: 'loading' });
+	readonly #visible: () => VisibleProjectsState;
+	/** Null until the projects are known. Each answer about the projects reads their labels again. */
+	#reads = $derived.by(() => {
+		const visible = this.#visible();
+		if (visible.kind === 'loading') return null;
+		return visible.kind === 'failed'
+			? { unlisted: visible.reason }
+			: [...visible.ids].map((project) => ({ project, read: fetchLabelledObjects(project) }));
+	});
+
+	constructor(visible: () => VisibleProjectsState) {
+		this.#visible = visible;
+	}
+
+	state = $derived.by((): LabelIndexState => {
+		const byObject = new Map<string, Carried>();
+		const names = new Set<string>();
+		const failures: LabelReadFailure[] = [];
+		if (this.#reads === null) return { kind: 'loading' };
+		if ('unlisted' in this.#reads) {
+			failures.push({ project: null, reason: this.#reads.unlisted });
+			return { kind: 'ready', byObject, names: [], failures };
+		}
+		for (const { project, read } of this.#reads) {
+			const answer = read.current;
+			if (answer === undefined) return { kind: 'loading' };
+			if (!answer.ok) {
+				failures.push({ project, reason: readFailure('labels', answer) });
+				continue;
+			}
+			for (const o of answer.data.objects) {
+				byObject.set(objectKey(o.kind, o.id), { labels: o.labels, attachments: o.attachments });
+				for (const name of Object.keys(o.labels)) names.add(name);
+			}
+		}
+		return { kind: 'ready', byObject, names: [...names].sort(), failures };
+	});
 
 	/** Every label name in use on an object the caller can see. */
 	names = $derived(this.state.kind === 'ready' ? this.state.names : []);
@@ -34,40 +70,5 @@ export class LabelIndexRead {
 		return this.state.kind === 'ready'
 			? (this.state.byObject.get(objectKey(kind, id)) ?? NONE)
 			: NONE;
-	}
-
-	/** Does nothing while `visible` is loading; call it again once that answers. */
-	async load(visible: VisibleProjectsState): Promise<void> {
-		if (visible.kind === 'loading') return;
-		if (visible.kind === 'failed') {
-			this.state = {
-				kind: 'ready',
-				byObject: new Map(),
-				names: [],
-				failures: [{ project: null, reason: visible.reason }],
-			};
-			return;
-		}
-		const projects = [...visible.ids];
-		const answers = await Promise.all(
-			projects.map(async (project) => ({ project, res: await fetchLabelledObjects(project) })),
-		);
-		const byObject = new Map<string, Carried>();
-		const names = new Set<string>();
-		const failures: LabelReadFailure[] = [];
-		for (const { project, res } of answers) {
-			if (!res.ok) {
-				failures.push({ project, reason: readFailure('labels', res) });
-				continue;
-			}
-			for (const o of res.data.objects) {
-				byObject.set(objectKey(o.kind, o.id), {
-					labels: o.labels,
-					attachments: o.attachments,
-				});
-				for (const name of Object.keys(o.labels)) names.add(name);
-			}
-		}
-		this.state = { kind: 'ready', byObject, names: [...names].sort(), failures };
 	}
 }

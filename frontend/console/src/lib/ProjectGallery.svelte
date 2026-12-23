@@ -34,12 +34,6 @@
 	const meSubject = $derived(gallery.meSubject);
 	const projects = $derived(gallery.projects);
 
-	/** `refreshAll` re-reads the identity, whose memberships now name the project. */
-	function created(): void {
-		void refreshAll();
-		reach?.retry();
-	}
-
 	let creating = $state(false);
 
 	type ProjectsView = 'gallery' | 'table';
@@ -105,7 +99,7 @@
 					The projects shown may not be all you can reach.
 				</Alert.Title>
 				<Alert.Description>
-					<Button size="sm" variant="secondary" onclick={() => reach?.retry()}>Retry</Button>
+					<Button size="sm" variant="secondary" onclick={() => reach?.retry()}>Try again</Button>
 				</Alert.Description>
 			</Alert.Root>
 		{/if}
@@ -190,11 +184,10 @@
 					</Empty.Description>
 				{:else if identityUnavailable}
 					<Empty.Description>
-						You are signed in, but the catalog could not confirm your identity, so your projects
-						cannot be listed. This is a backend fault, not a sign-in problem — retry, or check that
-						the catalog is reachable.
+						You are signed in, but the catalog could not say who you are, so your projects cannot be
+						listed.
 					</Empty.Description>
-					<Empty.Content><Button href={here}>Retry</Button></Empty.Content>
+					<Empty.Content><Button href={here}>Try again</Button></Empty.Content>
 				{:else if authEnabled}
 					<Empty.Description>Sign in to see your projects.</Empty.Description>
 					<Empty.Content><Button href={loginHref}>Sign in</Button></Empty.Content>
@@ -208,4 +201,9 @@
 	</div>
 </div>
 
-<ProjectCreateDialog bind:open={creating} defaultAdmin={meSubject} oncreated={created} />
+<!-- The reader's memberships name the new project once their identity is read again. -->
+<ProjectCreateDialog
+	bind:open={creating}
+	defaultAdmin={meSubject}
+	oncreated={() => void refreshAll()}
+/>

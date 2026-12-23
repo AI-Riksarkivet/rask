@@ -1,159 +1,192 @@
-<script lang="ts" module>
-	import type { EdgeTypes, NodeTypes } from '@xyflow/svelte';
-	import LineageEdge from './LineageEdge.svelte';
-	import LineageNode from './LineageNode.svelte';
-
-	// At module scope, because Svelte Flow needs the same objects on every render.
-	const nodeTypes: NodeTypes = { lineage: LineageNode };
-	const edgeTypes: EdgeTypes = { lineage: LineageEdge };
-</script>
-
 <script lang="ts">
-	/** The Lineage tab: the tables this one was written from and those written from it, as far as the reader may see. */
-	import { MarkerType, type Edge } from '@xyflow/svelte';
-	import { page } from '$app/state';
-	import { scopeOf, tableHref } from '#lib/scope.ts';
-	import * as Alert from '@ui-kit/core/alert';
-	import { Button } from '@ui-kit/core/button';
+	// The Lineage tab: the tables this one was written from and those written from it, with the jobs between, as far as the
+	// reader may see.
 	import { Spinner } from '@ui-kit/core/spinner';
-	import { Select } from '@ui-kit/core/select';
-	import { GraphCanvas } from '#lib/flow/index.ts';
-	import type { ApiResult } from '#lib/api/client.ts';
+	import * as ToggleGroup from '@ui-kit/core/toggle-group';
+	import { leafSegment } from '#lib/api/identifiers.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
+	import NothingHere from '#lib/NothingHere.svelte';
+	import { plural } from '#lib/plural.ts';
+	import ReadFailed from '#lib/ReadFailed.svelte';
+	import type { Piece } from '#lib/sentence.ts';
+	import Sentence from '#lib/Sentence.svelte';
+	import { partErrored, type PartError } from './catalog.ts';
 	import {
 		LINEAGE_MAX_DEPTH,
-		lineageGraph,
+		lineageOf,
+		stoppedShort,
+		summaryOf,
+		within,
 		type LineageDirection,
-		type LineageNodeType,
-		type TableLineage,
+		type LineageSummary,
 	} from './lineage.ts';
-	import { versionSearch } from './provenance.ts';
+	import LineageCanvas from './LineageCanvas.svelte';
+	import type { VersionProvenance } from './provenance.ts';
 	import { fetchTableLineage } from './remote/catalog.api.ts';
-	import NothingHere from '#lib/NothingHere.svelte';
 
-	let { table }: { table: string } = $props();
+	let { table, lastWrite }: { table: string; lastWrite: VersionProvenance | PartError | null } =
+		$props();
 
-	const DEPTHS = Array.from({ length: LINEAGE_MAX_DEPTH }, (_, i) => {
-		const value = String(i + 1);
-		return { value, label: value };
-	});
-	let depthChoice = $state(String(LINEAGE_MAX_DEPTH));
-	const depth = $derived(Number(depthChoice));
-
-	const upRead = $derived(fetchTableLineage({ table, direction: 'upstream', depth }));
-	const downRead = $derived(fetchTableLineage({ table, direction: 'downstream', depth }));
+	const lineageRead = (direction: LineageDirection) =>
+		fetchTableLineage({ table, direction, depth: LINEAGE_MAX_DEPTH });
+	const upRead = $derived(lineageRead('upstream'));
+	const downRead = $derived(lineageRead('downstream'));
 	const up = $derived(upRead.current);
 	const down = $derived(downRead.current);
-	const upstream = $derived(up?.ok ? up.data : null);
-	const downstream = $derived(down?.ok ? down.data : null);
+	const answers = $derived([up, down].flatMap((answer) => (answer?.ok ? [answer.data] : [])));
+	const sides = $derived([
+		{ read: upRead, what: 'What it was written from' },
+		{ read: downRead, what: 'What was written from it' },
+	]);
 
-	// A table of another project is linked under this one; its page moves to the right address by itself.
-	const scope = $derived(scopeOf(page.params));
-	const hrefFor = (name: string): string => tableHref(scope, name, 'tab=lineage');
-	const runHrefFor = (name: string, version: number, branch: string | null): string =>
-		tableHref(scope, name, versionSearch(version, branch));
-	const graph = $derived(lineageGraph(upstream, downstream, hrefFor, runHrefFor));
-
-	// Svelte Flow writes its measurements back through the binding, and the next answer replaces them.
-	let nodes = $derived<LineageNodeType[]>(graph.nodes);
-	let edges = $derived<Edge[]>(
-		graph.edges.map((e) => ({ ...e, markerEnd: { type: MarkerType.ArrowClosed } })),
+	const lineage = $derived(lineageOf(up?.ok ? up.data : null, down?.ok ? down.data : null));
+	const summary = $derived(lineage === null ? null : summaryOf(lineage));
+	const drawn = $derived(
+		lineage !== null && (lineage.links.length > 0 || lineage.apart.length > 0),
 	);
-	const fitTrigger = $derived(`${table}:${depth}:${graph.nodes.length}:${graph.edges.length}`);
+	const incomplete = $derived(answers.some(({ complete }) => !complete));
+	const hiddenSource = $derived(up?.ok === true && !up.data.complete);
+	const hiddenResult = $derived(down?.ok === true && !down.data.complete);
 
-	const incomplete = $derived(upstream?.complete === false || downstream?.complete === false);
-	const drawn = $derived(graph.nodes.length > 1);
-	const bothAnswered = $derived(upstream !== null && downstream !== null);
+	const choices = $derived.by(() => {
+		if (lineage === null) return [];
+		const { steps, apart } = lineage;
+		return [
+			{ value: '1', label: '1 step', offered: steps >= 1 },
+			{ value: '2', label: '2 steps', offered: steps >= 2 },
+			{ value: 'all', label: 'All', offered: steps > 2 || apart.length > 0 },
+		].filter(({ offered }) => offered);
+	});
+	let picked = $state<string | null>(null);
+	const choice = $derived(
+		choices.find(({ value }) => value === picked)?.value ?? choices[0]?.value ?? 'all',
+	);
+	const drawing = $derived(
+		lineage === null ? null : within(lineage, choice === 'all' ? Infinity : Number(choice)),
+	);
 
-	const SIDES: { direction: LineageDirection; title: string }[] = [
-		{ direction: 'upstream', title: 'Written from' },
-		{ direction: 'downstream', title: 'Written into' },
-	];
+	const name = $derived(leafSegment(table));
 
-	function answerOf(direction: LineageDirection): ApiResult<TableLineage> | undefined {
-		return direction === 'upstream' ? up : down;
+	/** What the table was written from. */
+	function writtenFrom(
+		{ cloneOf, sources, readItself, jobs, someUnnamed, last }: LineageSummary,
+		own: Piece,
+	): Piece[] {
+		const clone: Piece[] =
+			cloneOf === null
+				? []
+				: [
+						own,
+						' is a clone of ',
+						{ words: leafSegment(cloneOf.name), title: catalogPath(cloneOf.name) },
+						'. ',
+					];
+		if (last === null) {
+			if (cloneOf !== null) return clone;
+			return hiddenSource
+				? [own, ' is written from tables that are not shown. ']
+				: ['No source table is named for ', own, '. '];
+		}
+		const from = [
+			...(sources > 0 ? [plural(sources, 'table')] : []),
+			...(readItself ? ['an earlier version of itself'] : []),
+		];
+		const [job, ...others] = jobs;
+		const by: Piece[] =
+			job === undefined
+				? []
+				: others.length > 0
+					? [` by ${jobs.length} jobs`]
+					: [' by the job ', { words: job }];
+		return [
+			...clone,
+			own,
+			` is written from ${from.join(' and ')}`,
+			...by,
+			...(someUnnamed && by.length > 0 ? [' and by writes that named no job'] : []),
+			', last on ',
+			{ at: last },
+			'. ',
+		];
 	}
 
-	function failure(result: ApiResult<TableLineage>): string {
-		if (result.ok) return '';
-		const why = result.status === 0 ? 'the catalog did not answer' : `HTTP ${result.status}`;
-		return `could not be read (${why}): ${result.detail}`;
+	/** What was written from the table. */
+	function writtenInto({ written }: LineageSummary): string {
+		if (written > 0)
+			return `${plural(written, 'table')} ${written === 1 ? 'is' : 'are'} written from it.`;
+		return hiddenResult
+			? 'Tables that are not shown are written from it.'
+			: 'No other table names it as a source.';
 	}
 
-	function readAgain(direction: LineageDirection): void {
-		void fetchTableLineage({ table, direction, depth }).refresh();
-	}
+	// Where one side could not be read, the sentence says what the other answered.
+	const sentence = $derived(
+		summary === null || !(drawn || incomplete || answers.length === 1)
+			? null
+			: [
+					...(up?.ok ? writtenFrom(summary, { words: name }) : []),
+					...(down?.ok ? [writtenInto(summary)] : []),
+				],
+	);
+	const lastJob = $derived(partErrored(lastWrite) ? null : (lastWrite?.job ?? null));
 </script>
 
-<section class="mb-5" aria-labelledby="lineage-heading" data-testid="table-lineage">
-	<div class="mb-2 flex flex-wrap items-center justify-between gap-3">
-		<h2 id="lineage-heading" class="m-0 text-base">Lineage</h2>
-		<div class="text-muted-foreground flex items-center gap-2 text-xs">
-			<span aria-hidden="true">Steps away</span>
-			<Select bind:value={depthChoice} ariaLabel="Steps away" options={DEPTHS} />
+<section class="flex flex-col gap-3" aria-labelledby="lineage-heading" data-testid="table-lineage">
+	<div class="flex items-start gap-4">
+		<div class="flex min-w-0 flex-col gap-1">
+			<h2 id="lineage-heading" class="text-base">Lineage</h2>
+			{#if sentence !== null}
+				<p class="max-w-[100ch] text-sm" data-testid="lineage-sentence">
+					<Sentence pieces={sentence} />
+				</p>
+			{/if}
 		</div>
+		{#if choices.length > 1}
+			<ToggleGroup.Root
+				label="How far to show"
+				size="sm"
+				class="ml-auto shrink-0"
+				bind:value={() => choice, (next) => (picked = next)}
+			>
+				{#each choices as { value, label } (value)}
+					<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>
+				{/each}
+			</ToggleGroup.Root>
+		{/if}
 	</div>
 
-	<dl class="mb-2 grid grid-cols-[max-content_1fr] items-center gap-x-3 gap-y-1 text-sm">
-		{#each SIDES as side (side.direction)}
-			{@const result = answerOf(side.direction)}
-			<dt class="text-muted-foreground">{side.title}</dt>
-			<dd class="m-0" data-testid="lineage-{side.direction}">
-				{#if result === undefined}
-					<Spinner size="sm" class="text-sm" label="Loading…" showLabel />
-				{:else if !result.ok}
-					<Alert.Root variant="destructive" size="sm" class="text-sm">
-						<Alert.Title class="flex flex-wrap items-center gap-2"
-							>{failure(result)}
-							<Button variant="ghost" size="xs" onclick={() => readAgain(side.direction)}
-								>Read again</Button
-							></Alert.Title
-						>
-					</Alert.Root>
-				{:else if result.data.tables.length === 0}
-					no table that you can see
+	{#each sides as { read, what } (what)}
+		{#if read.current?.ok === false}
+			<ReadFailed {what} failure={read.current} onretry={() => void read.refresh()} />
+		{/if}
+	{/each}
+
+	{#if up === undefined || down === undefined}
+		<Spinner label="Reading the lineage…" showLabel />
+	{:else if lineage !== null}
+		{#if drawn && drawing !== null}
+			<LineageCanvas {drawing} own={lineage.root} />
+		{:else if answers.length === 2 && !incomplete}
+			<NothingHere data-testid="lineage-empty">
+				{#if lastWrite === null || partErrored(lastWrite)}
+					No source table is recorded for <strong>{name}</strong>, and no other table names
+					<strong>{name}</strong> as a source.
+				{:else if lastJob !== null}
+					The job <strong>{lastJob}</strong> did not name the tables it read when it wrote
+					<strong>{name}</strong>, and no other table names <strong>{name}</strong> as a source.
 				{:else}
-					{result.data.tables.length}
-					{result.data.tables.length === 1 ? 'table' : 'tables'}
+					The last write of <strong>{name}</strong> names no job and no source table, and no other
+					table names <strong>{name}</strong> as a source.
 				{/if}
-			</dd>
-		{/each}
-	</dl>
-
-	{#if incomplete}
-		<Alert.Root
-			variant="info"
-			size="sm"
-			role="note"
-			class="text-sm"
-			data-testid="lineage-incomplete"
-		>
-			<Alert.Title>
-				This picture is incomplete: the catalog left out tables you cannot see, or stopped at {depth}
-				{depth === 1 ? 'step' : 'steps'} or at 500 tables with more beyond.
-			</Alert.Title>
-		</Alert.Root>
-	{/if}
-
-	{#if drawn}
-		<div class="border-border bg-card mt-2 h-[440px] overflow-hidden rounded-lg border">
-			<GraphCanvas
-				bind:nodes
-				bind:edges
-				{nodeTypes}
-				{edgeTypes}
-				{fitTrigger}
-				nodesDraggable={false}
-				nodesConnectable={false}
-			/>
-		</div>
-		<p class="text-muted-foreground mt-1.5 max-w-[78ch] text-sm">
-			Data flows left to right: the tables this one was written from on the left, those written from
-			it on the right. Each step names the newest commit that declared it, and opens that commit's
-			run. A dashed edge passes through a table you cannot see.
-		</p>
-	{:else if bothAnswered && !incomplete}
-		<NothingHere data-testid="lineage-empty"
-			>The catalog records no table this one was written from and none written from it.</NothingHere
-		>
+				Once a job names the tables it reads, they are drawn here.
+			</NothingHere>
+		{/if}
+		{#if incomplete}
+			<p class="text-muted-foreground text-sm" role="note" data-testid="lineage-incomplete">
+				Some tables are not shown: you may not see them{answers.some(stoppedShort)
+					? `, they no longer exist, or they lie more than ${LINEAGE_MAX_DEPTH} steps away`
+					: ', or they no longer exist'}.
+			</p>
+		{/if}
 	{/if}
 </section>

@@ -26,7 +26,8 @@
 	import NamespaceCreateForm, { type Banner } from './NamespaceCreateForm.svelte';
 	import NamespaceDropDialog from './NamespaceDropDialog.svelte';
 	import type { ProjectSummary } from '#lib/catalog.ts';
-	import { joinTables, listNamespaces, type WarehouseNamespaces } from './warehouse-lists.ts';
+	import { joinNamespaces, joinTables, readNamespaces } from './warehouse-lists.ts';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { namespaceHref, warehouseHref } from '#lib/scope.ts';
 	import { VisibleProjects } from './project-index.svelte.ts';
 	import RowDrawer from './RowDrawer.svelte';
@@ -43,10 +44,6 @@
 	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 
-	let tables = $state<string[] | null>(null);
-	let listing = $state.raw<WarehouseNamespaces | null>(null);
-	let lastStatus = $state(0);
-	let settled = $state(false);
 	let busy = $state(false);
 	let banner = $state<Banner | null>(null);
 
@@ -68,34 +65,27 @@
 	/** A deactivated warehouse refuses every create and drop in it. */
 	const active = $derived(warehouses.filter((w) => w.status === 'active').map((w) => w.id));
 
+	// The rows are what the shared reads hold, never a copy of an answer, because a write made elsewhere changes them too:
+	// an Undo is pressed in a message that outlives the page it came from.
+	const tableReads = $derived(warehouseIds.map((warehouse) => fetchTables({ warehouse })));
+	const answer = $derived(joinTables(tableReads.map((read) => read.current)));
+	const namespaceReads = $derived(readNamespaces(warehouseIds));
+	const listing = $derived(joinNamespaces(namespaceReads));
+	const tables = $derived(answer?.ok ? answer.data.tables.map((t) => t.name) : null);
+	const failure = $derived(answer?.ok === false ? answer : null);
+	const unauthorized = $derived(failure?.status === 401);
+
 	const visible = new VisibleProjects();
+	const labels = new LabelIndexRead(() => visible.state);
 
-	const unauthorized = $derived(tables === null && lastStatus === 401);
-	const offline = $derived(tables === null && settled && lastStatus !== 401);
-
+	/** Reads the lists again, and with the projects their labels. */
 	async function load(): Promise<void> {
-		const asked = warehouseIds;
-		const [answers, listed] = await Promise.all([
-			Promise.all(asked.map((warehouse) => fetchTables({ warehouse }))),
-			listNamespaces(asked),
+		await Promise.all([
+			...warehouseIds.map((warehouse) => fetchTables({ warehouse })),
+			...readNamespaces(warehouseIds).map(({ read }) => read),
 			visible.load(),
 		]);
-		// The project got or lost a warehouse meanwhile, and another reading is under way.
-		if (asked.join() !== warehouseIds.join()) return;
-		const res = joinTables(answers);
-		if (res === undefined) return;
-		settled = true;
-		void labels.load(visible.state);
-		if (res.ok) {
-			tables = res.data.tables.map((t) => t.name);
-			lastStatus = 200;
-		} else {
-			lastStatus = res.status;
-		}
-		listing = listed;
 	}
-
-	const labels = new LabelIndexRead();
 
 	liveRead(
 		commitTick,
@@ -144,6 +134,13 @@
 
 	let sorting = $state<SortingState>([]);
 	let globalFilter = $state('');
+	const emptyMessage = $derived.by(() => {
+		if (globalFilter.trim())
+			return `No namespace here matches “${globalFilter.trim()}”${labelFilter ? ` and carries the label ${labelFilter}` : ''}.`;
+		return labelFilter
+			? `No namespace you can see carries the label ${labelFilter}.`
+			: 'No namespaces visible to you in this project. The list holds only the namespaces you have access to: ask a project admin for access, or create one in a warehouse you can write to.';
+	});
 	let pagination = $state<PaginationState>({ pageIndex: 0, pageSize: 10 });
 
 	let drawerOpen = $state(false);
@@ -278,7 +275,7 @@
 			variant="ghost"
 			size="xs"
 			class="text-muted-foreground hover:text-destructive"
-			aria-label={`Drop namespace ${row.ns}`}
+			aria-label={`Drop namespace ${pathInWarehouse(row.ns)}`}
 			disabled={busy}
 			onclick={() => openDrop(row.ns)}
 		>
@@ -305,7 +302,7 @@
 		onchanged={load}
 	/>
 
-	{#if settled && !unauthorized && !offline && listing !== null && listing.unread.length > 0}
+	{#if tables !== null && listing !== undefined && listing.unread.length > 0}
 		<Alert.Root variant="warning" size="sm" class="mb-3 text-sm" data-testid="namespaces-partial">
 			{#each listing.unread as u (u.warehouse)}
 				<Alert.Description>
@@ -335,13 +332,8 @@
 				> to see the namespaces.
 			</Alert.Title>
 		</Alert.Root>
-	{:else if offline}
-		<Alert.Root variant="destructive" size="sm" class="text-sm">
-			<Alert.Title
-				>The catalog could not be reached{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}. Trying
-				again.</Alert.Title
-			>
-		</Alert.Root>
+	{:else if failure}
+		<ReadFailed what="The namespaces" {failure} onretry={() => void load()} />
 	{:else}
 		<div class="mb-2.5 flex flex-wrap items-center gap-2">
 			<DataTableTextFilter bind:value={globalFilter} placeholder="Search namespaces…" />
@@ -354,9 +346,7 @@
 		<DataTable
 			{table}
 			loading={tables === null || (labelFilter !== '' && labels.state.kind === 'loading')}
-			emptyMessage={labelFilter
-				? `No namespace you can see carries the label ${labelFilter}.`
-				: 'No namespaces visible to you in this project. The list holds only the namespaces you have access to: ask a project admin for access, or create one in a warehouse you can write to.'}
+			{emptyMessage}
 			onrowclick={openDrawer}
 		/>
 	{/if}
@@ -397,7 +387,6 @@
 			{project}
 			ns={dropTarget}
 			bind:busy
-			onresult={(next) => (banner = next)}
 			onchanged={load}
 			ondone={() => (dropTarget = null)}
 		/>

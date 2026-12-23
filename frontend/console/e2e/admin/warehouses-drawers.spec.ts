@@ -1,27 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
 import { ME_MEMBER, mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { warehouse } from '../warehouse';
 
 // A project's list of warehouses. A click on a row opens a drawer with the record; a click on a link or button in the row
 // does not.
 
 const WAREHOUSES = [
-	{
-		id: 'acme-wh',
-		project: 'acme',
-		bucket: 'acme-bucket',
-		root_uri: 's3://acme-bucket',
-		status: 'active',
-		created_at: '2026-07-01T00:00:00Z',
-	},
-	{
-		id: 'acme-gold',
-		project: 'acme',
-		bucket: 'acme-gold-bucket',
-		root_uri: 's3://acme-gold-bucket',
-		created_at: '2026-07-01T00:00:00Z',
-		status: 'active',
-	},
+	warehouse('acme-wh', { bucket: 'acme-bucket' }),
+	warehouse('acme-gold', { bucket: 'acme-gold-bucket' }),
 ];
 
 test.use({ timezoneId: 'UTC' });

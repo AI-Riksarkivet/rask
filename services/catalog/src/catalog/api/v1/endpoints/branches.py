@@ -33,7 +33,7 @@ from catalog.api.rask_params import RaskFlag
 from catalog.api.security import Caller, CurrentToken, actor_of, record_actor_of
 from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
-from catalog.services import erasure_release, trash_doors, warehouses
+from catalog.services import erasure_release, trash_doors
 from catalog.services.announcement_intents import Announcement, ControlMessage, RefAt
 from catalog.services.owed_control import CatalogControl
 from catalog.services.table_claims import DoorTable
@@ -147,7 +147,7 @@ async def delete_table_branch(
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
-    if purge and settings.branch_trash_enabled and await trash_doors.drop_grace_days(database, settings, segments) > 0:
+    if purge and await _grace_days(settings, database, segments) > 0:
         await door_gates.require_relation(
             context,
             relation=SKIP_RECOVERY_WINDOW_RELATION,
@@ -188,24 +188,26 @@ async def _telling(control: CatalogControl, segments: list[str], *, table_uuid: 
     return await hidden_branches.telling(control, table_uuid=table_uuid, table_name=fga_ids.canonical_object_id(segments), actor=actor_of(token))
 
 
+async def _grace_days(settings: Settings, database: Database, segments: list[str]) -> float:
+    """The days a deleted branch of the table is kept; 0 when `LANCE_BRANCH_TRASH_ENABLED` is off or its warehouse keeps nothing."""
+    return await trash_doors.drop_grace_days(database, settings, segments) if settings.branch_trash_enabled else 0
+
+
 async def _hiding(
     settings: Settings, database: Database, control: CatalogControl, *, table: DoorTable, segments: list[str], token: Caller | None, now: datetime
 ) -> Callable[[], hidden_branches.Hiding | None] | None:
     """The decision to hide a deleted branch, or `None` when the delete is for good.
 
-    It is for good when the warehouse keeps nothing, `LANCE_BRANCH_TRASH_ENABLED` is off, the table has no uuid, or an
-    erasure of the table is open, since an erasure cannot see a hidden branch.
+    It is for good when no deleted branch is kept (`_grace_days`), the table has no uuid, or an erasure of the table is
+    open, since an erasure cannot see a hidden branch.
 
     The answer is called again once the delete holds the table's history, and refuses the delete if an erasure has begun:
     no announcement was filed, so it may not delete for good instead.
     """
     table_uuid = table.resolved.uuid
-    if table_uuid is None or not settings.branch_trash_enabled:
+    if table_uuid is None or await run_in_threadpool(erasure_release.erasure_in_flight, database, table_uuid):
         return None
-    if await run_in_threadpool(erasure_release.erasure_in_flight, database, table_uuid):
-        return None
-    async with database.reading() as session:
-        days = await warehouses.grace_days_under(session, segments, estate=settings.trash_grace_days)
+    days = await _grace_days(settings, database, segments)
     if days <= 0:
         return None
     telling = await _telling(control, segments, table_uuid=table_uuid, token=token)
@@ -302,18 +304,27 @@ class ListDeletedTableBranchesResponse(BaseModel):
     """The table's deleted branches that can still be restored, by name."""
 
     branches: list[DeletedTableBranch]
+    #: For how many days a branch deleted now is kept, 0 when it is deleted for good.
+    grace_days: float
 
 
 @management_router.post("/{id}/branches/deleted/list")
-async def list_deleted_table_branches(*, id: str, table: DoorTableDep, clock: ClockDep) -> ListDeletedTableBranchesResponse:  # noqa: ARG001
+async def list_deleted_table_branches(
+    *, id: str, table: DoorTableDep, settings: SettingsDep, database: DatabaseDep, clock: ClockDep
+) -> ListDeletedTableBranchesResponse:
     """List the deleted branches of the table that can still be restored, each with the time it is deleted for good.
+
+    `grace_days` is for how many days a branch deleted now can be restored, 0 when it is deleted for good. While an
+    erasure of the table is open, a deleted branch is gone at once whatever `grace_days` says.
 
     Requires `can_get_metadata`.
     """
+    grace_days = await _grace_days(settings, database, parse_identifier(id))
     if table.resolved.uuid is None:
-        return ListDeletedTableBranchesResponse(branches=[])
+        return ListDeletedTableBranchesResponse(branches=[], grace_days=grace_days)
     kept = await run_in_threadpool(partial(refs.deleted_branches, table, now=clock()))
     return ListDeletedTableBranchesResponse(
+        grace_days=grace_days,
         branches=[
             DeletedTableBranch(
                 name=hidden.name,
@@ -323,5 +334,5 @@ async def list_deleted_table_branches(*, id: str, table: DoorTableDep, clock: Cl
                 expires_at=hidden.deadline,
             )
             for hidden in kept
-        ]
+        ],
     )

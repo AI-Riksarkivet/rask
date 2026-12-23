@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 import { query } from '#lib/reads.svelte.ts';
-import type { ApiResult } from '#lib/api/client.ts';
+import type { ApiFailure, ApiResult } from '#lib/api/client.ts';
 import {
 	fetchAccess,
 	fetchAccessGraph,
@@ -47,6 +47,8 @@ export type Reach = {
 	mine: ApiResult<MyPermissions>;
 	/** What could hide a reason why someone can reach the object. */
 	unread: readonly Unread[];
+	/** The requests behind this that failed, for the data layer, which looks for one that got no answer. */
+	failed: readonly ApiFailure[];
 	/** The first page of the grants made on what is in the object, read only when someone sees the object through one. */
 	inside: readonly ScopedGrant[];
 };
@@ -76,9 +78,12 @@ function grantsIn(graph: AccessGraph, at: number, declared: ReadonlySet<string>)
 		});
 }
 
+/** Takes the answer to a request, and keeps it where it is a failure. */
+type Note = (answer: ApiResult<unknown> | null) => void;
+
 type LevelRead = { grants: StoredGrant[]; managed: boolean; unread: Unread[] };
 
-async function readLevel(level: Level, at: number): Promise<LevelRead> {
+async function readLevel(level: Level, at: number, note: Note): Promise<LevelRead> {
 	const where = at === 0 ? `this ${level.kind}` : `${level.kind} ${levelName(level)}`;
 	const { kind, id } = level;
 	const [graph, switched, git] = await Promise.all([
@@ -87,6 +92,7 @@ async function readLevel(level: Level, at: number): Promise<LevelRead> {
 		// A reader who may not read the declaration sees a declared grant as any other.
 		hasDeclaredGrants(kind) ? fetchDeclaredGrants({ kind, id }) : null,
 	]);
+	for (const answer of [graph, switched, git]) note(answer);
 	const declared = new Set(
 		(git?.ok ? git.data : []).map((g) => `${principalKey(g.grantee)} ${g.relation}`),
 	);
@@ -135,17 +141,6 @@ export async function rolesBehind(
 	return roles;
 }
 
-/** A role as its project answers it to the reader. */
-async function readRole(project: string | null, role: string): Promise<RoleFacts> {
-	const answer = project === null ? null : await fetchProjectRole({ project, role });
-	return answer?.ok
-		? {
-				name: answer.data.name,
-				members: (answer.data.assignees ?? []).map((a) => principalKey(a.user)),
-			}
-		: { name: null, members: null };
-}
-
 const holdersIn = (list: AccessList): Map<string, Listed> =>
 	new Map(
 		list.grants.map((g) => [
@@ -159,12 +154,18 @@ const holdersIn = (list: AccessList): Map<string, Listed> =>
 
 type ProjectRead = { project: string | null; unread: Unread[] };
 
-async function readProject(kind: GrantKind, id: string, chain: Level[]): Promise<ProjectRead> {
+async function readProject(
+	kind: GrantKind,
+	id: string,
+	chain: Level[],
+	note: Note,
+): Promise<ProjectRead> {
 	if (kind === 'project') return { project: id, unread: [] };
 	// Only the warehouse's record names the project.
 	const warehouse = chain.find((level) => level.kind === 'warehouse');
 	if (warehouse === undefined) return { project: null, unread: [] };
 	const record = await fetchWarehouse(warehouse.id);
+	note(record);
 	return record.ok
 		? { project: record.data.project, unread: [] }
 		: {
@@ -181,28 +182,47 @@ async function readProject(kind: GrantKind, id: string, chain: Level[]): Promise
 export const fetchReach = query(
 	v.object({ kind: v.picklist(['table', 'namespace', 'warehouse', 'project']), id: v.string() }),
 	async ({ kind, id }): Promise<Reach> => {
+		const failed: ApiFailure[] = [];
+		const note: Note = (answer) => {
+			if (answer?.ok === false) failed.push(answer);
+		};
 		const chain = levelsOf(kind, id);
-		const inProject = readProject(kind, id, chain).then(async (read) => {
+		const inProject = readProject(kind, id, chain, note).then(async (read) => {
 			const above = kind !== 'project' && read.project !== null;
 			return {
 				...read,
 				levels: above ? [{ kind: 'project' as const, id: read.project ?? '' }] : [],
 				reads: above
-					? [await readLevel({ kind: 'project', id: read.project ?? '' }, chain.length)]
+					? [await readLevel({ kind: 'project', id: read.project ?? '' }, chain.length, note)]
 					: [],
 			};
 		});
 		const [list, mine, onChain, owner] = await Promise.all([
 			fetchAccess({ kind, id }),
 			fetchMyPermissions({ kind, id }),
-			Promise.all(chain.map(readLevel)),
+			Promise.all(chain.map((level, at) => readLevel(level, at, note))),
 			inProject,
 		]);
 		const reads = [...onChain, ...owner.reads];
 		const grants = reads.flatMap((read) => read.grants);
+		const { project } = owner;
+		const unreadRoles: Unread[] = [];
 		const roles = await rolesBehind(
 			grants.map((g) => g.subject),
-			(role) => readRole(owner.project, role),
+			async (role): Promise<RoleFacts> => {
+				// Only a role's project answers who is in it.
+				const answer = project === null ? null : await fetchProjectRole({ project, role });
+				note(answer);
+				if (answer?.ok) {
+					const { name, assignees } = answer.data;
+					return { name, members: (assignees ?? []).map((a) => principalKey(a.user)) };
+				}
+				unreadRoles.push({
+					what: `who is in the role ${roleIdInShort(role)}`,
+					why: answer === null ? 'not visible to you' : refusalReason(answer.status, answer.detail),
+				});
+				return { name: null, members: null };
+			},
 		);
 		const facts: AccessFacts = {
 			levels: [...chain, ...owner.levels],
@@ -220,22 +240,15 @@ export const fetchReach = query(
 			seesUnexplained && (kind === 'warehouse' || kind === 'namespace')
 				? await fetchScopedGrants({ kind, id })
 				: null;
+		note(inside);
 		return {
-			project: owner.project,
+			project,
 			facts,
 			holders,
 			truncated: list.ok && list.data.truncated === true,
 			mine,
-			unread: [
-				...reads.flatMap((read) => read.unread),
-				...owner.unread,
-				...[...roles]
-					.filter(([, role]) => role.members === null)
-					.map(([role]) => ({
-						what: `who is in the role ${roleIdInShort(role)}`,
-						why: 'not visible to you',
-					})),
-			],
+			unread: [...reads.flatMap((read) => read.unread), ...owner.unread, ...unreadRoles],
+			failed,
 			inside: inside?.ok ? inside.data.grants : [],
 		};
 	},

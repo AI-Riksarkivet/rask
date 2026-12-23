@@ -71,7 +71,7 @@
 					</DropdownMenu.Item>
 				{/each}
 				{#if failed.length > 0}
-					<DropdownMenu.Item onSelect={() => reach?.retry()}>Retry</DropdownMenu.Item>
+					<DropdownMenu.Item onSelect={() => reach?.retry()}>Try again</DropdownMenu.Item>
 				{/if}
 				<DropdownMenu.Separator />
 				<DropdownMenu.Item>

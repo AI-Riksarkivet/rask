@@ -6,6 +6,7 @@
 import type { ApiResult } from '#lib/api/client.ts';
 import type { Me } from '#lib/api/me.ts';
 import { fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
+import { failedInWords } from '#lib/failed-in-words.ts';
 import { fetchVisibleProjects } from '#lib/remote/warehouses.api.ts';
 
 /** `role` is null when the reader reaches the project by a grant or as an estate observer; `warehouses`
@@ -24,23 +25,6 @@ export type Reachable =
 	| { kind: 'read'; projects: ReachableProject[]; failed: FailedListing[] };
 
 type Listing = ApiResult<readonly { project: string; warehouses?: readonly unknown[] }[]>;
-
-/** Why a listing did not answer, in words, with the status a reader can quote. */
-export function failedInWords(failure: { status: number; detail: string }): string {
-	if (failure.status === 0) return 'the catalog could not be reached';
-	const words: Readonly<Record<number, string>> = {
-		401: 'you are not signed in',
-		403: 'the catalog refused it',
-		404: 'the catalog has no such listing',
-		429: 'the catalog is busy',
-		502: 'the catalog could not be reached through the gateway',
-		503: 'the catalog is unavailable',
-		504: 'the catalog did not answer in time',
-	};
-	const said =
-		words[failure.status] ?? (failure.status >= 500 ? 'the catalog failed' : 'it was refused');
-	return `${said} (HTTP ${failure.status})`;
-}
 
 /** The projects `me` can reach, from the two listings as they stand (undefined: still out). */
 function reachableProjects(

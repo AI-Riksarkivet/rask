@@ -1,20 +1,19 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { warehouse } from '../warehouse';
 
-// Deleting a warehouse. The first delete carries no option. `cascade` and `force` are offered only after the refusal that
-// asks for them, and `purge_bucket` only while the typed name is the bucket's. The success message must come from the
-// answer, because the catalog can delete the warehouse and keep the bucket.
+// Deleting a warehouse, for which its name is typed. The first delete carries no option. `cascade` and `force` are
+// offered only after the refusal that asks for them, and `purge_bucket` waits for the bucket's name as well. The success
+// message must come from the answer, because the catalog can delete the warehouse and keep the bucket.
 //
 // Each seed names the full query, so a delete with other options gets the mock's 404.
 
-const WAREHOUSE = {
-	id: 'acme-wh',
+const WAREHOUSE = warehouse('acme-wh', { bucket: 'acme-bucket' });
+const PROJECT = {
 	project: 'acme',
-	bucket: 'acme-bucket',
-	root_uri: 's3://acme-bucket',
-	status: 'active',
-	created_at: '2026-07-01T00:00:00Z',
+	warehouses: [{ id: 'acme-wh', bucket: 'acme-bucket', status: 'active' }],
+	admins: [],
 };
 
 /** The catalog's words when the warehouse still holds namespaces. */
@@ -61,6 +60,17 @@ const FILES_WAIT = {
 			'acme-wh$bronze$scans. Retry once they are gone, or pass ?purge_bucket=true to delete them with the bucket.',
 	),
 };
+/** The catalog's answer to a delete that took nothing but the warehouse. */
+const DELETED = {
+	id: 'acme-wh',
+	bucket: 'acme-bucket',
+	namespaces_dropped: [],
+	tables_removed: [],
+	tuples_revoked: 2,
+	bucket_missing: false,
+	bucket_purged: false,
+	objects_purged: 0,
+};
 /** What the dialog says of `BOUND`. */
 const HELD = 'Not deleted: this warehouse is not empty.';
 /** The consent to a cascade, for namespaces and for the trash. */
@@ -70,8 +80,20 @@ const PROTECTED = {
 	title: 'ProtectedContainerError',
 	status: 409,
 	code: 3,
+	protected: 'acme-wh',
 	detail: PROTECTED_DETAIL,
 };
+/** The refusal of a cascade over a protected table in the warehouse. */
+const PROTECTED_INSIDE = {
+	type: 'https://lance.org/problems/protectedtableerror',
+	title: 'ProtectedTableError',
+	status: 409,
+	code: 3,
+	protected: 'acme-wh$bronze$pages',
+	detail: "table 'acme-wh$bronze$pages' is protected against deletion",
+};
+const FORCE = 'Delete them although they are protected';
+const PURGE = 'Delete its bucket too, for good';
 
 let token: string;
 
@@ -97,54 +119,65 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	token = `${TOKEN.admin}:${testInfo.testId}:${testInfo.retry}`;
 	await signIn(context, { token });
 	await mockMe(page);
-	await seed(page, { 'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] } });
+	await seed(page, {
+		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
+		'GET /management/v1/projects/acme': PROJECT,
+	});
 });
 
 async function openDialog(page: Page) {
 	await page.goto('/projects/acme/warehouses');
 	await page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true }).click();
-	const dialog = page.getByRole('dialog');
-	await expect(dialog.getByText('Delete warehouse acme-wh')).toBeVisible();
+	const dialog = page.getByRole('dialog', { name: 'Delete warehouse acme-wh' });
+	await expect(dialog).toBeVisible();
 	return dialog;
 }
 
-test('the plain delete goes first, and a warehouse that holds namespaces is refused with what a cascade would lose', async ({
+/** The dialog with the warehouse's name typed. */
+async function openNamed(page: Page) {
+	const dialog = await openDialog(page);
+	await dialog.getByLabel('Type acme-wh to confirm').fill('acme-wh');
+	return dialog;
+}
+
+const plainDelete = (dialog: Locator) =>
+	dialog.getByRole('button', { name: 'Delete warehouse', exact: true });
+
+test('a delete waits for the warehouse’s name, and one that holds namespaces is refused with what a cascade would lose', async ({
 	page,
 }) => {
 	await seed(page, {
 		'DELETE /management/v1/warehouses/acme-wh': { status: 409, body: BOUND },
 	});
 	const dialog = await openDialog(page);
+	await expect(dialog).toContainText('Its bucket acme-bucket and the files in it stay unless');
+	await expect(dialog.getByRole('checkbox')).toHaveCount(1);
 
-	await expect(dialog).toContainText('stay, and the name acme-wh and the bucket stay reserved');
-
-	await expect(dialog.getByRole('checkbox', { name: CASCADE })).toHaveCount(0);
-	await expect(dialog.getByRole('checkbox', { name: /force/i })).toHaveCount(0);
-
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
+	const name = dialog.getByLabel('Type acme-wh to confirm');
+	await expect(name).toBeFocused();
+	await expect(plainDelete(dialog)).toBeDisabled();
+	await page.keyboard.type('acme-w');
+	await expect(plainDelete(dialog)).toBeDisabled();
+	await page.keyboard.type('h');
+	await plainDelete(dialog).click();
 
 	await expect(dialog.getByTestId('delete-problem')).toHaveText(HELD);
-	const cascade = dialog.getByRole('checkbox', { name: CASCADE });
-	await expect(cascade).toBeVisible();
-	await expect(cascade).toHaveAttribute('aria-checked', 'false');
+	await expect(dialog.getByRole('checkbox', { name: CASCADE })).not.toBeChecked();
 	await expect(dialog.getByTestId('hold-names').getByRole('listitem')).toHaveText([
 		'acme-wh › bronze',
 		'acme-wh › silver',
 	]);
 	// The consent names all that goes, not only what the refusal listed.
 	await expect(dialog.getByTestId('delete-hold')).toContainText(
-		'Every namespace and table inside them leaves the catalog too, with the access grants on them.',
-	);
-	await expect(dialog.getByTestId('delete-hold')).toContainText(
-		'neither it nor anything dropped from this warehouse earlier can be restored. Without the purge the files stay',
+		'None of it can be restored afterwards, and neither can what was dropped in this warehouse before.',
 	);
 
 	expect(await deletePaths(page)).toEqual(['/management/v1/warehouses/acme-wh']);
 });
 
 for (const { bucketMissing, bucketInWords } of [
-	{ bucketMissing: false, bucketInWords: 'bucket acme-bucket kept' },
-	{ bucketMissing: true, bucketInWords: 'bucket acme-bucket no longer existed' },
+	{ bucketMissing: false, bucketInWords: 'Its bucket acme-bucket stays, with the files in it.' },
+	{ bucketMissing: true, bucketInWords: 'Its bucket acme-bucket was gone already.' },
 ]) {
 	test(`a cascade the person ticked is sent, and the toast reports what the catalog did: ${bucketInWords}`, async ({
 		page,
@@ -152,28 +185,20 @@ for (const { bucketMissing, bucketInWords } of [
 		await seed(page, {
 			'DELETE /management/v1/warehouses/acme-wh': { status: 409, body: BOUND },
 			'DELETE /management/v1/warehouses/acme-wh?cascade=true': {
-				id: 'acme-wh',
-				bucket: 'acme-bucket',
+				...DELETED,
 				namespaces_dropped: ['acme-wh$bronze', 'acme-wh$silver'],
 				tables_removed: ['acme-wh$bronze$pages', 'acme-wh$bronze$scans', 'acme-wh$silver$features'],
-				tuples_revoked: 7,
 				bucket_missing: bucketMissing,
-				bucket_purged: false,
-				objects_purged: 0,
 			},
 		});
-		const dialog = await openDialog(page);
-		await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
-		await expect(dialog.getByTestId('delete-problem')).toHaveText(HELD);
-
+		const dialog = await openNamed(page);
+		await plainDelete(dialog).click();
 		await dialog.getByRole('checkbox', { name: CASCADE }).click();
-		await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
+		await plainDelete(dialog).click();
 
-		// All from the answer, which says whether the bucket was kept or was not there.
+		await expect(page.getByText('Deleted the warehouse acme-wh', { exact: true })).toBeVisible();
 		await expect(
-			page.getByText(
-				`Deleted warehouse acme-wh: dropped 2 namespaces (acme-wh$bronze, acme-wh$silver); removed 3 tables; revoked 7 grants; ${bucketInWords}.`,
-			),
+			page.getByText(`2 namespaces and 3 tables went with it. ${bucketInWords}`, { exact: true }),
 		).toBeVisible();
 
 		expect(await deletePaths(page)).toEqual([
@@ -190,22 +215,22 @@ test('a warehouse whose dropped tables can still be restored is deleted only onc
 		'DELETE /management/v1/warehouses/acme-wh': { status: 409, body: IN_TRASH },
 		'DELETE /management/v1/warehouses/acme-wh?cascade=true': { status: 409, body: FILES_WAIT },
 	});
-	const dialog = await openDialog(page);
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
+	const dialog = await openNamed(page);
+	await plainDelete(dialog).click();
 
 	await expect(dialog.getByTestId('delete-problem')).toHaveText(
-		'Not deleted: this warehouse’s trash holds dropped objects that can still be restored.',
+		'Not deleted: what was dropped in this warehouse can still be restored.',
 	);
 	await expect(dialog.getByTestId('hold-names')).toHaveText('acme-wh › bronze › pages');
 	await expect(dialog.getByTestId('delete-hold')).toContainText(
-		'they can no longer be restored. Without the purge their files stay',
+		'Once the warehouse is deleted, they can no longer be restored.',
 	);
 	await dialog.getByRole('checkbox', { name: 'Give up restoring these' }).click();
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
+	await plainDelete(dialog).click();
 
 	// The consent is refused for another reason, which it does not lift, so it is no longer offered.
 	await expect(dialog.getByTestId('delete-problem')).toHaveText(
-		'Not deleted: the files of 1 destroyed table are still in the bucket, waiting for maintenance to delete them.',
+		'Not deleted: the files of 1 table that was dropped for good are still in the bucket, and maintenance has yet to delete them.',
 	);
 	await expect(dialog.getByTestId('hold-names')).toHaveText('acme-wh › bronze › scans');
 	await expect(dialog.getByTestId('delete-hold')).toContainText(
@@ -218,204 +243,148 @@ test('a warehouse whose dropped tables can still be restored is deleted only onc
 	]);
 });
 
-test('the purge stays inert until the bucket name is typed, and disarms when it stops matching', async ({
+test('deleting the bucket too asks for its name as well, and only while it is ticked', async ({
 	page,
 }) => {
 	await seed(page, {
 		'DELETE /management/v1/warehouses/acme-wh?purge_bucket=true': {
-			id: 'acme-wh',
-			bucket: 'acme-bucket',
-			namespaces_dropped: [],
-			tables_removed: [],
-			tuples_revoked: 3,
-			bucket_missing: false,
+			...DELETED,
 			bucket_purged: true,
 			objects_purged: 413,
 		},
 	});
-	const dialog = await openDialog(page);
+	const dialog = await openNamed(page);
+	const purge = dialog.getByRole('checkbox', { name: PURGE });
+	const bucket = dialog.getByLabel('Type acme-bucket to confirm');
+	const both = dialog.getByRole('button', { name: 'Delete warehouse and bucket' });
 
-	const purge = dialog.getByRole('checkbox', { name: /purge/i });
-	const confirm = dialog.getByLabel('Type the bucket name to confirm the purge');
-	const submit = dialog.getByRole('button', { name: /^Delete/ });
-
-	await expect(purge).toBeDisabled();
-	await confirm.fill('acme');
-	await expect(purge).toBeDisabled();
-	await confirm.fill('acme-bucket');
-	await expect(purge).toBeEnabled();
+	await expect(purge).not.toBeChecked();
+	await expect(bucket).toHaveCount(0);
+	await purge.click();
+	await expect(both).toBeDisabled();
+	await bucket.fill('acme-bucke');
+	await expect(both).toBeDisabled();
 
 	await purge.click();
-	await expect(submit).toHaveText('Delete and purge bucket');
+	await expect(bucket).toHaveCount(0);
+	await expect(plainDelete(dialog)).toBeEnabled();
 
-	await confirm.fill('acme-bucke');
-	await expect(submit).toHaveText('Delete warehouse');
-	await confirm.fill('acme-bucket');
-	await expect(submit).toHaveText('Delete and purge bucket');
-
-	await submit.click();
+	await purge.click();
+	await bucket.fill('acme-bucket');
+	await both.click();
 	await expect(
-		page.getByText(
-			'Deleted warehouse acme-wh: no namespaces dropped; no tables removed; revoked 3 grants; purged bucket acme-bucket and the 413 object versions in it.',
-		),
+		page.getByText('Its bucket acme-bucket is deleted, with everything in it.', { exact: true }),
 	).toBeVisible();
 
 	expect(await deletePaths(page)).toEqual(['/management/v1/warehouses/acme-wh?purge_bucket=true']);
 });
 
-test('force is offered only after a protection refusal, and says what it does NOT override', async ({
+test('overriding protection is offered only once it stopped the delete, whether of the warehouse or of a table in it', async ({
 	page,
 }) => {
+	const door = 'DELETE /management/v1/warehouses/acme-wh';
 	await seed(page, {
-		'DELETE /management/v1/warehouses/acme-wh': { status: 409, body: PROTECTED },
-		'DELETE /management/v1/warehouses/acme-wh?force=true': {
-			id: 'acme-wh',
-			bucket: 'acme-bucket',
-			namespaces_dropped: [],
-			tables_removed: [],
-			tuples_revoked: 1,
-			bucket_missing: false,
-			bucket_purged: false,
-			objects_purged: 0,
-		},
+		[door]: { status: 409, body: BOUND },
+		[`${door}?cascade=true`]: { status: 409, body: PROTECTED_INSIDE },
+		[`${door}?cascade=true&force=true`]: DELETED,
 	});
-	const dialog = await openDialog(page);
-	await expect(dialog.getByRole('checkbox', { name: /force/i })).toHaveCount(0);
+	const dialog = await openNamed(page);
+	const force = dialog.getByRole('checkbox', { name: FORCE });
+	await plainDelete(dialog).click();
+	await dialog.getByRole('checkbox', { name: CASCADE }).click();
+	await expect(force).toHaveCount(0);
+	await plainDelete(dialog).click();
+	await expect(dialog.getByTestId('delete-problem')).toHaveText(
+		'Not deleted: the table acme-wh › bronze › pages in it is protected.',
+	);
+	await expect(force).not.toBeChecked();
 
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
-	await expect(dialog.getByTestId('delete-problem')).toHaveText(PROTECTED_DETAIL);
-
-	const force = dialog.getByRole('checkbox', { name: /force/i });
-	await expect(force).toBeVisible();
-	await expect(dialog).toContainText('It is not an authorization override');
-	// This refusal names no namespaces.
-	await expect(dialog.getByRole('checkbox', { name: CASCADE })).toHaveCount(0);
+	await seed(page, { [`${door}?cascade=true`]: { status: 409, body: PROTECTED } });
+	await plainDelete(dialog).click();
+	await expect(dialog.getByTestId('delete-problem')).toHaveText(
+		'Not deleted: the warehouse is protected.',
+	);
 
 	await force.click();
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
-	await expect(
-		page.getByText(
-			'Deleted warehouse acme-wh: no namespaces dropped; no tables removed; revoked 1 grant; bucket acme-bucket kept.',
-		),
-	).toBeVisible();
-
-	expect(await deletePaths(page)).toEqual([
-		'/management/v1/warehouses/acme-wh',
-		'/management/v1/warehouses/acme-wh?force=true',
-	]);
-});
-
-test('a DISARMED purge sends no purge_bucket, and the toast still reports the bucket as kept', async ({
-	page,
-}) => {
-	// Only the delete without options is seeded.
-	await seed(page, {
-		'DELETE /management/v1/warehouses/acme-wh': {
-			id: 'acme-wh',
-			bucket: 'acme-bucket',
-			namespaces_dropped: [],
-			tables_removed: [],
-			tuples_revoked: 2,
-			bucket_missing: false,
-			bucket_purged: false,
-			objects_purged: 0,
-		},
-	});
-	const dialog = await openDialog(page);
-	const confirm = dialog.getByLabel('Type the bucket name to confirm the purge');
-
-	// The box stays checked when the typed name is changed afterwards.
-	await confirm.fill('acme-bucket');
-	await dialog.getByRole('checkbox', { name: /purge/i }).click();
-	await expect(dialog.getByRole('checkbox', { name: /purge/i })).toHaveAttribute(
-		'aria-checked',
-		'true',
+	await plainDelete(dialog).click();
+	await expect(page.getByText('Deleted the warehouse acme-wh', { exact: true })).toBeVisible();
+	expect((await deletePaths(page)).at(-1)).toBe(
+		'/management/v1/warehouses/acme-wh?cascade=true&force=true',
 	);
-	await confirm.fill('acme-bucke');
-
-	await dialog.getByRole('button', { name: /^Delete/ }).click();
-
-	// Wait for the message before reading the mock's list: right after the click the request may not have arrived.
-	await expect(
-		page.getByText(
-			'Deleted warehouse acme-wh: no namespaces dropped; no tables removed; revoked 2 grants; bucket acme-bucket kept.',
-		),
-	).toBeVisible();
-	expect(await deletePaths(page)).toEqual(['/management/v1/warehouses/acme-wh']);
 });
 
-test('a confirmed delete re-reads the registry: the row is gone without a reload', async ({
-	page,
-}) => {
-	await seed(page, {
-		'DELETE /management/v1/warehouses/acme-wh': {
-			id: 'acme-wh',
-			bucket: 'acme-bucket',
-			namespaces_dropped: [],
-			tables_removed: [],
-			tuples_revoked: 2,
-			bucket_missing: false,
-			bucket_purged: false,
-			objects_purged: 0,
-		},
+for (const { what, answer, says } of [
+	{ what: 'a confirmed delete', answer: DELETED },
+	{
+		what: 'a delete that nothing confirmed',
+		answer: { status: 503, body: { detail: 'Service Unavailable' } },
+		says: 'Not confirmed: the catalog failed (HTTP 503), so it may have been deleted. Reload to see.',
+	},
+]) {
+	test(`${what} takes the warehouse out of the list and out of the tree without a reload`, async ({
+		page,
+	}) => {
+		await seed(page, {
+			'DELETE /management/v1/warehouses/acme-wh': answer,
+			'GET /v1/namespace/%24/list': { namespaces: ['acme-wh', 'lance_catalog'] },
+		});
+		const dialog = await openNamed(page);
+		const inTree = page.getByRole('treeitem', { name: 'acme-wh', includeHidden: true });
+		await expect(inTree).toHaveCount(1);
+		// Only the reads that the delete makes itself can remove the rows: this test reloads nothing and sends no event.
+		await seed(page, {
+			'GET /management/v1/warehouses': { warehouses: [] },
+			'GET /management/v1/projects/acme': { ...PROJECT, warehouses: [] },
+			'GET /v1/namespace/%24/list': { namespaces: ['lance_catalog'] },
+		});
+
+		await plainDelete(dialog).click();
+		if (says !== undefined) {
+			await expect(dialog.getByTestId('delete-problem')).toHaveText(says);
+			await page.keyboard.press('Escape');
+		}
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await expect(
+			page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true }),
+		).toHaveCount(0);
+		await expect(inTree).toHaveCount(0);
+		// A warehouse that is served and has no record is the estate's own, which a deleted one must not pass for.
+		const pages = page.getByRole('navigation', { name: 'Pages' });
+		await expect(pages.getByRole('link', { name: 'lance_catalog' })).toBeVisible();
+		await expect(pages.getByRole('link', { name: 'acme-wh' })).toHaveCount(0);
 	});
-	const dialog = await openDialog(page);
-	// Only the read that `deleteWarehouse` makes itself can remove the row: this test reloads nothing and sends no event.
-	await seed(page, { 'GET /management/v1/warehouses': { warehouses: [] } });
+}
 
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
-	await expect(page.getByText('Deleted warehouse acme-wh:')).toBeVisible();
-	await expect(page.getByRole('dialog')).toHaveCount(0);
-	await expect(
-		page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true }),
-	).toHaveCount(0);
-});
-
-test('no opt-in survives a close: the next open starts from the plain delete again', async ({
+test('no choice survives a close: the next opening starts from the plain delete again', async ({
 	page,
 }) => {
 	await seed(page, {
 		'DELETE /management/v1/warehouses/acme-wh': { status: 409, body: BOUND },
 	});
-	const dialog = await openDialog(page);
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
+	const dialog = await openNamed(page);
+	await plainDelete(dialog).click();
 	await dialog.getByRole('checkbox', { name: CASCADE }).click();
-	await dialog.getByLabel('Type the bucket name to confirm the purge').fill('acme-bucket');
-	await dialog.getByRole('checkbox', { name: /purge/i }).click();
-	await expect(dialog.getByRole('button', { name: /^Delete/ })).toHaveText(
-		'Delete and purge bucket',
-	);
+	await dialog.getByRole('checkbox', { name: PURGE }).click();
+	await dialog.getByLabel('Type acme-bucket to confirm').fill('acme-bucket');
+	await expect(dialog.getByRole('button', { name: 'Delete warehouse and bucket' })).toBeEnabled();
 
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
 	await expect(page.getByRole('dialog')).toHaveCount(0);
 
-	const reopened = await openDialog(page);
-	// Nothing chosen in the first opening may carry over.
-	await expect(reopened.getByTestId('delete-problem')).toHaveCount(0);
-	await expect(reopened.getByRole('checkbox', { name: CASCADE })).toHaveCount(0);
-	await expect(reopened.getByLabel('Type the bucket name to confirm the purge')).toHaveValue('');
-	await expect(reopened.getByRole('checkbox', { name: /purge/i })).toBeDisabled();
-	await expect(reopened.getByRole('button', { name: /^Delete/ })).toHaveText('Delete warehouse');
+	const row = page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true });
+	await row.click();
+	await expect(dialog.getByTestId('delete-problem')).toHaveCount(0);
+	await expect(dialog.getByRole('checkbox', { name: CASCADE })).toHaveCount(0);
+	await expect(dialog.getByRole('checkbox', { name: PURGE })).not.toBeChecked();
+	await expect(dialog.getByLabel('Type acme-wh to confirm')).toHaveValue('');
+	await expect(plainDelete(dialog)).toBeDisabled();
+	await dialog.getByRole('checkbox', { name: PURGE }).click();
+	await expect(dialog.getByLabel('Type acme-bucket to confirm')).toHaveValue('');
 });
 
-test('a refusal that lands after its opening closed reaches no later opening', async ({ page }) => {
-	// The first warehouse's delete is answered after its dialog was closed. Shown in the second warehouse's dialog, its
-	// refusal would offer a cascade there.
-	await seed(page, {
-		'GET /management/v1/warehouses': {
-			warehouses: [WAREHOUSE, { ...WAREHOUSE, id: 'beta-wh', bucket: 'beta-bucket' }],
-		},
-		'DELETE /management/v1/warehouses/beta-wh': {
-			id: 'beta-wh',
-			bucket: 'beta-bucket',
-			namespaces_dropped: [],
-			tables_removed: [],
-			tuples_revoked: 0,
-			bucket_missing: false,
-			bucket_purged: false,
-			objects_purged: 0,
-		},
-	});
+test('Escape does not close the question while its delete is out, and the refusal is shown in it', async ({
+	page,
+}) => {
 	let answer: () => Promise<void> = async () => {};
 	const asked = new Promise<void>((resolve) => {
 		void page.route('**/api/catalog/management/v1/warehouses/acme-wh*', async (route) => {
@@ -430,21 +399,14 @@ test('a refusal that lands after its opening closed reaches no later opening', a
 		});
 	});
 
-	const dialog = await openDialog(page);
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
+	const dialog = await openNamed(page);
+	await plainDelete(dialog).click();
 	await asked;
 	await page.keyboard.press('Escape');
-	await expect(page.getByRole('dialog')).toHaveCount(0);
 	await answer();
-
-	await page.getByRole('button', { name: 'Delete warehouse beta-wh', exact: true }).click();
-	const second = page.getByRole('dialog');
-	await expect(second.getByText('Delete warehouse beta-wh')).toBeVisible();
-	await expect(second.getByTestId('delete-problem')).toHaveCount(0);
-	await expect(second.getByRole('checkbox', { name: CASCADE })).toHaveCount(0);
-	await second.getByRole('button', { name: 'Delete warehouse' }).click();
-	await expect(page.getByText('Deleted warehouse beta-wh:')).toBeVisible();
-	expect(await deletePaths(page)).toEqual(['/management/v1/warehouses/beta-wh']);
+	await expect(dialog.getByTestId('delete-problem')).toHaveText(HELD);
+	await page.keyboard.press('Escape');
+	await expect(dialog).toHaveCount(0);
 });
 
 test('a warehouse git declares says so, and offers no lifecycle control its doors refuse', async ({

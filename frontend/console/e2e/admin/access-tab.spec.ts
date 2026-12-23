@@ -4,6 +4,7 @@ import { MOCK_CATALOG } from './ports';
 import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
 import { pasteSubject } from '../principal-field';
 import { tableStats } from '../table-stats';
+import { warehouse } from '../warehouse';
 
 // The Access page of a table and of a warehouse: who can reach it and why, what the catalog stores behind that, and the
 // grants inside a warehouse.
@@ -59,14 +60,10 @@ const DETAIL_ROUTES = {
 	},
 };
 
-const WAREHOUSE = {
-	id: 'acme-wh',
-	project: 'acme',
+const WAREHOUSE = warehouse('acme-wh', {
 	bucket: 'acme-bucket',
-	root_uri: 's3://acme-bucket',
 	created_at: '2026-12-01T00:00:00Z',
-	status: 'active',
-};
+});
 
 let token: string;
 

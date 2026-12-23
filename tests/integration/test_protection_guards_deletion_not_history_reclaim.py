@@ -102,6 +102,7 @@ def test_a_protected_object_refuses_each_door_that_ends_it_or_retires_its_name(
         f"{kind} '{name}' is protected against deletion. Pass force=true to override "
         "(protection only — the same authorization is still required), or clear the flag first."
     )
+    assert problem.get("protected") == name, answer.text
     assert _standing(estate, kind, name) == before, f"{door} ended or replaced the protected {kind}"
 
 

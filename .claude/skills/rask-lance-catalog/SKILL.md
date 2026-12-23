@@ -390,8 +390,8 @@ under its own name); one that carries what landed of
 the caller's own objects mixes in `ns_errors.ProblemExtensions`, whose members may never name one the envelope owns.
 A client dispatches on the problem's `code`, and where two refusals of one door share a code, on its `type`, which the
 envelope derives from the error's class name: a delete refused for protection is `ProtectedTableError` (code 19) or
-`ProtectedContainerError` (code 3), and a project or warehouse that still holds children is `ContainerHoldsError`
-(code 3), whose extension member `holds` lists them; what holds it is its trash in `HeldInTrashError`, and the bytes of
+`ProtectedContainerError` (code 3), whose extension member `protected` names the object, and a project or warehouse that
+still holds children is `ContainerHoldsError` (code 3), whose `holds` lists them; what holds it is its trash in `HeldInTrashError`, and the bytes of
 destroyed tables, which a cascade does not take, in `BytesAwaitingPurgeError`, both code 3 with the same `holds`
 (`catalog.api.authz.hierarchy`, [[FE-021]]). A query refused for its size is `TooManyRowsError` (code 13), whose member
 `rows_that_fit` is the largest `k` that fits (`catalog.core.query_bounds`). The console reads those, never the sentence.
@@ -581,7 +581,8 @@ the rule:
   Three doors answer from them, each asking
   `can_get_metadata` on the named table and judging every other table on its uuid (left out, `complete` false; a table reached only through one is `via_hidden`):
   `GET /management/v1/table/{id}/upstream`, `.../downstream` (`?depth=` 1 to 20, at most 500 tables) and
-  `.../provenance?version=&branch=` (`catalog/api/v1/endpoints/table_lineage.py`). A fourth,
+  `.../provenance?version=&branch=` (without `version`, the last commit that changed rows or columns;
+  `catalog/api/v1/endpoints/table_lineage.py`). A fourth,
   `GET /management/v1/projects/{id}/commits`, pages a project's own commits newest first by `recorded_at`
   (`provenance.project_commits`; a table's project is its name's warehouse's), each judged on its table. The
   run is `catalog.core.run_context`: on `create`, `insert` and `merge_insert` it comes from the spec Context headers
@@ -878,7 +879,7 @@ tuples both declarations ask for held). `docs/OPERATORS.md` § 2 is the operator
 | a table's location, its data directories, its base record | a table's location (`claimed_path`, one row per place, none containing or beneath another) and the name step a door owes (`owed_step`) are columns of its `rask.governed_objects` row (`lakehouse.records.table_rows.TableRow`); each data directory it registered is a row of `rask.data_directories` (`DataDirectoryRow`); its base record, the foreign bases it may declare keyed by its location, is `rask.base_records` with `rask.base_entries` (`lakehouse.records.base_registry.BaseRecordRow`, `BaseEntryRow`) |
 | hidden branches, clone endings, labels | rows of `rask.hidden_branches`, `rask.clone_endings`, `rask.label_definitions` and `rask.labels` (`catalog.core.rows.HiddenBranchRow`, `CloneEndingRow`, `LabelDefinitionRow`, `LabelRow`) |
 | erasure obligations and their releases | rows of `rask.erasure_obligations` (kept past the table's end, as the record of a request) and `rask.erasure_releases` (`catalog.core.rows.ErasureObligationRow`, `ErasureReleaseRow`) |
-| maintenance's due list, cadence stamps and each table's last pass | rows of `rask.maintenance_due`, `rask.cadence_stamps` and `rask.maintenance_outcomes` (`lakehouse.records.maintenance_due.DueRow`, `lakehouse.records.maintenance_policies.CadenceStampRow`, `lakehouse.records.maintenance_outcomes.OutcomeRow`: when the pass ran, whether it failed or declined, the step and the failure's class or why it declined, never a message, and how many in a row failed; revision 0036), maintenance's own, each deleted with its table's row; the catalog serves the last pass at the table's tasks door |
+| maintenance's due list, cadence stamps and each table's last pass | rows of `rask.maintenance_due`, `rask.cadence_stamps` and `rask.maintenance_outcomes` (`lakehouse.records.maintenance_due.DueRow`, `lakehouse.records.maintenance_policies.CadenceStampRow`, `lakehouse.records.maintenance_outcomes.OutcomeRow`: when the pass ran, whether it failed or declined, the step and the failure's class or why it declined, never a message, how many in a row failed, and when the last pass that removed anything ran, with its versions and bytes; revisions 0036, 0043 and 0047), maintenance's own, each deleted with its table's row; the catalog serves the last pass at the table's tasks door |
 | principals' profiles | rows of `rask.principal_profiles` (`catalog.core.rows.PrincipalProfileRow`, revision 0035): the name and email a principal's own verified token gave at `GET /management/v1/me`, at most once a quarter hour, its kind derived from its idp id; read by `POST /management/v1/principals/search` (the text in the body, off every access log and span) for a caller who may grant somewhere (`door_gates.require_may_grant_somewhere`); and by `POST /management/v1/principals/names` (keys in the body), a name shown only where its key already is (owner, 2026-12-13): to the principal itself, the estate admin, a role's assignee to a caller holding `can_list_roles` on the role's project and a member to a caller holding `can_read_assignments` there, every other key answered with no name; the offboarding door nulls the name and email in the transaction that records the deletion, both it and a sighting holding the principal's advisory lock (`principal_profiles.hold_principal`), and the search reads a principal holding a deletion record as having none |
 | timer windows, idempotency keys | rows of `rask.timer_windows` and `rask.idempotency_keys` (`catalog.core.rows.TimerWindowRow`, `IdempotencyKeyRow`) |
 | the records about a commit | rows of `rask.commit_authors`, `rask.commit_pending`, `rask.commit_marks` (revision 0037, `catalog.services.commit_rows`, the catalog's alone) and `rask.committed_files` (revision 0038, `lakehouse.records.committed_files`: the catalog inserts, maintenance reads and deletes) and the holds of a table's history in `rask.history_holds` (revision 0039, `lakehouse.records.history_holds`: the catalog and maintenance each take, renew and release their own), and each ref's commit turn in `rask.commit_turns` (revision 0040, `catalog.services.commit_turns`, the catalog's alone), each a child of its table's `rask.governed_objects` row under `ON DELETE CASCADE` (ADR 0230 §4, [[LH-639]]); maintenance keeps no copy. No record of the catalog's is on the object store: `control_prefixes` names only what the namespace backend and a distributed write keep there (`__manifest`, `_staging`) |
@@ -1079,7 +1080,7 @@ governing their data. The project-scoped surface is the console's project page, 
   grants (`Resolver.trashed_as_transaction`). **The grace period is per warehouse**: `POST /management/v1/warehouses`'
   `delete_profile` (`{"mode": "hard"}`, `{"mode": "soft", "grace_days": n}`, or `{"mode": "estate"}` to clear it; kept
   as `delete_mode`/`trash_grace_days` on the record, carried forward by a re-POST naming none) decides a drop of any name in it (its first segment), else
-  `LANCE_TRASH_GRACE_DAYS`, which the estate's own warehouse always takes (`warehouses.grace_days_under`, read at the drop and stamped on the row as its deadline). Pinned by
+  `LANCE_TRASH_GRACE_DAYS`, which the estate's own warehouse always takes (`warehouses.grace_days_under`, read at the drop and stamped on the row as its deadline). A warehouse answers the outcome as `effective_delete_profile`, by the same rule. Pinned by
   `tests/integration/test_a_drop_is_kept_as_its_warehouse_says_until_its_deadline_releases_it.py`. `undrop` re-registers with a
   **RELATIVE** location: `register_table` refuses the absolute URI `describe_table` had just reported and keeps a
   relative one as the literal key it is given, so the undrop passes the key the recorded URL decodes to under the
@@ -2045,7 +2046,8 @@ governing their data. The project-scoped surface is the console's project page, 
   /management/v1/table/{id}/branches/restore` (`can_drop`) claims the rows in one statement (owing nothing, inside the
   deadline) and puts each back with each hidden branch inside it. `POST /management/v1/table/{id}/branches/deleted/list`
   (a metadata read, by its last segment) lists the rows owing nothing inside their deadline, with the cut point and the
-  deadline and no person's id ([[LH-603]]). The `catalog-branch-trash` timer (`catalog.api.branch_trash`) completes or
+  deadline and no person's id ([[LH-603]]), and answers as `grace_days` how long a branch deleted now is kept, 0 where it
+  is deleted for good. The `catalog-branch-trash` timer (`catalog.api.branch_trash`) completes or
   undoes a step a request left owed past its lease (`hidden_branches.settle`), then deletes each row past its deadline
   with Lance's own branch delete, under the table's history fence for hidden-branch work (`hidden_branches.purge`),
   which excludes every other holder, a reclaim included. An undrop

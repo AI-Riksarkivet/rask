@@ -4,7 +4,6 @@
 	// admin may read it.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
-	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import * as Field from '@ui-kit/core/field';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import * as Table from '@ui-kit/core/table';
@@ -12,12 +11,14 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { capitalised } from '#lib/capitalised.ts';
+	import ConfirmByName from '#lib/ConfirmByName.svelte';
 	import Link, { TEXT_LINK } from '#lib/Link.svelte';
 	import PrincipalField from '#lib/people/PrincipalField.svelte';
 	import { plural } from '#lib/plural.ts';
 	import { fetchAccessModel, offboardPrincipal } from '#lib/remote/access.api.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
 	import { accessHref, projectHref } from '#lib/scope.ts';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import { kindWords } from './asked-words.ts';
 	import { fetchHeld, type HeldGrant } from './held.api.ts';
 	import { kindRank, levelName, refusalReason } from './levels.ts';
@@ -35,7 +36,7 @@
 	const label = $derived(named ? principalLabel(person).text : person);
 
 	const read = $derived(named ? fetchHeld(person) : null);
-	const held = $derived(read?.current);
+	const held = $derived(read?.current?.held);
 	const modelRead = fetchAccessModel();
 	const conditions = $derived(modelRead.current?.ok ? modelRead.current.data.conditions : {});
 
@@ -127,11 +128,13 @@
 				done = { person: target, revoked: result.data.revoked };
 				open = false;
 			} else
-				refusal =
-					result.status === 0
-						? 'The catalog did not answer, so some grants may already be taken back. Try again to finish.'
-						: result.detail;
-			void fetchHeld(target).refresh();
+				refusal = writeFailed(result, {
+					act: 'take back all that they hold',
+					maybe: 'some grants may already be taken back',
+					rule: 'only an estate admin may',
+					repeatable: true,
+				});
+			fetchHeld.refreshIfRead(target);
 		} finally {
 			busy = false;
 		}

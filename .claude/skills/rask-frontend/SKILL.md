@@ -56,7 +56,7 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 | `/projects/[project]/{warehouses,namespaces,tables}` | the project's own lists, each with its writes (`WarehouseAdmin`, `NamespaceRegistry`, `TableRegistry`). The route group `(lists)` holds what the three share, so it stays in place from one to the next: the heading, the title and the tab strip. A route id carries the group (`/projects/[project]/(lists)/tables`), an address does not |
 | `/projects/[project]/{members,roles}` | the project's members (`#lib/people/ProjectMembers.svelte`: add, change rung, remove through the members door) and roles (`ProjectRoles.svelte`: create, describe and delete; `RolePeople.svelte`: who owns a role and who is in it, each since when), each write gated on the batch self-view, which answers nothing about a role: a security admin of the project (`can_read_assignments`) has every control, and whoever the role's own read names as an owner fills it and nothing else |
 | `/projects/[project]/{access,activity}` | who can reach the project (`#lib/access/ObjectAccess.svelte`), and its commits with, for an estate admin, its governance changes |
-| `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`). A table's page reads first (tabs `overview`, `preview`, `versions`, `lineage`, `connect`, `access`); every write it offers is behind its one Settings menu (`#lib/data/table-detail/TableSettings.svelte`), each item a side panel (columns, properties, rows, indexes, maintenance, and last "Rename, protect or drop", where a drop, a deregister and clearing the protection each wait for the table's name, typed) |
+| `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`). A table's page reads first (tabs `overview`, `preview`, `versions`, `lineage`, `connect`, `access`); every write it offers is behind its one Settings menu (`#lib/data/table-detail/TableSettings.svelte`), each item a side panel (columns, properties, adding rows, updating or deleting them, indexes, old versions, and last "Rename, protect or drop") |
 | `/estate/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | the same pages for what lies in the estate's own warehouse, which no project owns; no client guard (the catalog authorizes each read: a reader granted an object there opens it, one it refuses gets "No <kind> <name> that you can see"); only the sidebar's row for the warehouse is an estate admin's |
 | `/settings/access` | Users & roles, estate-admin only (`settings/+layout.ts`; `/settings` itself is no page, and its crumb is the Estate group's plain text), two tabs. The first is what one person or account holds, by a grant of their own or through a role (`#lib/access/PersonAccess.svelte` over `fetchHeld`; `?person=<key>`, without it the reader), and one button, confirmed by typing the name, that takes all of their own away through `DELETE /management/v1/access/principals/{principal}` (`offboardPrincipal`). `?tab=explorer` is the explorer (`#lib/access/Explorer.svelte`): three questions (can they, and why; who can; what can they do it to), each kept whole in the address (`question.ts`) and answered from the tuple store in sentences with the path drawn (`answer.api.ts`), above the graph of the grants around one node (`GrantGraph.svelte`, `?from=`, the reader without it), which each node opened adds to by its own first hop (`fetchHop`). The store is never read whole |
 | `/admin`, `/admin/events` | the estate's Events, estate-admin only (`admin/+layout.ts`): the events the bus refused, each with its reason, age and a Retry (`#lib/admin/RefusedEvents.svelte`; ending one is not offered), above the live governance changes |
@@ -116,12 +116,46 @@ the warehouse and the registry holds no record, the estate's own), replaces the 
 is, keeping the query; a warehouse the reader cannot read leaves the page where it is. A link into another project is
 therefore built under the current one and lands right. `/catalog/**` is gone with no redirect.
 
-**A table's and a namespace's tabs.** A table has Overview, Preview, Versions (the commit log, its tags and branches as
-Lance has them: each tag with the version, and the branch, it names, and no tag name treated specially; under the
-branches, the deleted ones the catalog still keeps, each with its deadline and a restore, `fetchDeletedBranches` and
-`restoreTableBranch`, ADR 0229), Lineage, Connect and
+**A table's and a namespace's tabs.** A table has Overview, Preview, Versions, Lineage, Connect and
 Access; a namespace has Overview, Connect and Access; a project has its Access page and a warehouse's page carries an Access
 section.
+
+**Under a table's name, on every tab, one sentence says when it was last written** (`#lib/data/LastWritten.svelte`): by
+whom, with which job and from which tables, each at the version that was read. It is the provenance door asked without
+`version`, which answers the last commit that changed rows or columns, so an index build or a compaction is no write.
+
+**The Versions tab is a list with the chosen version beside it** (`TableVersions.svelte`, `VersionList.svelte`,
+`VersionPanel.svelte`; the choice is the address's `?version=` and `?branch=`). The list is the history door's
+(`fetchTableLog`, `GET /management/v1/table/{id}/history`, 50 a page), and `#lib/data/commit-words.ts` puts each row into
+words: what it did, from the catalog's own name for the operation (`recorded_operation`), else from Lance's, and how many
+rows it added or removed. The panel says who wrote it, what it was made from (`MadeFrom.svelte` over
+`fetchVersionProvenance`) and what it changed, keeps Lance's own fields behind a fold, and holds the tag and the restore. A
+version that the list does not hold (on a branch, older than the pages read, or removed by a clean-up) gets the panel too,
+which says which of these it is. Beneath the list stand the tags and branches as Lance has them, no tag name treated
+specially, and the deleted branches that the catalog still keeps (`TableRefs.svelte`, ADR 0229).
+
+**Lineage opens with a sentence and one step** (`#lib/data/TableLineage.svelte`, ADR 0231). The `upstream` and the
+`downstream` door are each read once, as deep as the catalog goes, and the reader picks one step, two or all. `lineageOf`
+(`#lib/data/lineage.ts`) makes one graph of the two answers, in which a job stands once between what it read and what it
+wrote, and `LineageCanvas.svelte` draws it from left to right, or from the top down where that is too wide to read. A table
+reached only through one that the reader may not see (`via_hidden`) is joined by a dashed arrow, "via a table not shown",
+and nothing else of the hidden one is drawn. `complete: false` is said in words, and an empty answer in one of three ways:
+no write is recorded, the job of the last one did not name the tables it read, or that write named no job either.
+
+**A drop says until when it can be restored, and offers the way back.** Before it, `KeptFor.svelte` says how long the
+warehouse keeps what is dropped (`AfterADrop.svelte`, from the warehouse's `effective_delete_profile`; for a branch, the
+`grace_days` of `branches/deleted/list`). After it, `sayDropped` (`#lib/data/restore-dropped.ts`) reads the object's own
+trash entry for the exact deadline and puts Undo in the toast. Later the object's address shows `Dropped.svelte` in place of
+its page, and a warehouse's and a namespace's page list their trash (`Trash.svelte`). A table or a namespace comes back
+through `restore(entry)` alone, sent with the entry's `uuid`, because a name may have been dropped more than once. The
+console's word is "Restore"; "undrop" is only the door's name.
+
+**A table's Maintenance card and its Old versions panel tell what rask does from what it leaves to the reader's own job.**
+The card (`#lib/data/table-detail/TableHealth.svelte`) says for how long versions are kept (`keptInWords`,
+`#lib/policies.ts`), what the last run did and removed, and which compaction or index update is due, which the lakehouse
+never makes itself (ADR 0162). `OldVersions.svelte` sets the table's policy. `RemoveVersions.svelte` removes versions at
+once: it names those that would go, asks for the table's name, and deletes exactly the ones it named (the spec's
+`version/delete`), because the maintenance door would judge anew what goes.
 
 **Access is one row per person**, on all four (`#lib/access/ObjectAccess.svelte`, mounted afresh for each object): what each can
 do, from see to give access, and through what. An open row says why in a sentence, draws the path and takes back a grant made on
@@ -148,43 +182,24 @@ project's roles and members as the catalog names them (`#lib/remote/people.api.t
 (`principals/search`) where the page says the reader may grant, and whatever is typed offered as itself ("Use …"), so a pasted key
 always works; a refused members or roles read says why in one line.
 
-**What else an object's page holds.** A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the reader may undrop and the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
-(`#lib/data/TableContract.svelte`, ADR 0212), read from `POST /management/v1/table/{id}/contract/describe`
-(`fetchTableContract`, `#lib/data/contract.ts`): the ODCS document's id, version and status, who set it and when, and its
-columns (a nested one by its dotted path, its physical type, required, primary key), or one line saying the table holds
-none and that its owner sets one at the `contract/set` door; the console writes no contract, and a refused read is one
-line. A table's Lineage (`#lib/data/TableLineage.svelte`, ADR 0231) draws what the catalog's
-`GET /management/v1/table/{id}/upstream` and `/downstream` answer the reader (`fetchTableLineage`, one read per
-direction at the depth picked, 1 to 20) as one `GraphCanvas`: the tables it was written from on the left, those written
-from it on the right, each a link to its own page while it stands, each edge labelled with the newest commit that
-declared it (job or operation, version, run, time), and that label links to the commit on the Versions tab of the table
-it wrote (`?tab=versions&version=<n>`, `&branch=<b>` off main; `versionSearch`, `#lib/data/provenance.ts`). `lineageGraph` (`#lib/data/lineage.ts`) maps the two answers to
-nodes and edges: a `via_hidden` table no visible link leads towards the page's table gets a dashed edge saying it passes
-through a table the reader cannot see, in a band below the rest, and nothing of the hidden table is drawn. `complete:
-false` from either door is said in one line, an empty answer in words, and a door's failure (403, 404, 429, 503) as one
-line beside what the other door answered. A version's run is on the Versions tab (`#lib/data/VersionRun.svelte`,
-`fetchVersionProvenance`, `GET /management/v1/table/{id}/provenance?version=<n>`): the selected commit's panel opens with
-its author (`Subject`), job, run id, time and the tables it read, each by its path at the version (and branch) it read
-and linked to that commit while it stands; `complete: false` is one line, and a 404 `TableVersionNotFoundError` says the
-catalog recorded no run for that version. The log itself (`TableHistory.svelte` over `fetchTableLog`, a page of 50 from
-`GET /management/v1/table/{id}/history`, an older page on "Load older commits" through its `page_token`) carries each
-version's `author`, `job`, `job_namespace` and `run_id`: its author column draws the author with `Subject` and its job
-column reads the row, so no row asks the provenance door, and the console reads no `version/list` for it. Its times
-are the row's aware `timestamp`; one without an offset is shown verbatim (`committedAt`). The selection is the page's address
-(`?version=`, `?branch=`): a commit the log does not list (one on a branch, or older than the newest commits read) gets
-a panel holding its run alone. Both Overviews hold the object's labels
-(`#lib/data/ObjectLabels.svelte`, ADR 0211): its chips, each a button that opens who set the label and when (`LabelChip.svelte`, on every list that shows labels), and, for whoever the catalog lets label it, an add form offering the
+**What else an object's page holds.** A table's Overview shows its data contract (`#lib/data/TableContract.svelte`, ADR
+0212), read from `POST /management/v1/table/{id}/contract/describe` (`fetchTableContract`, `#lib/data/contract.ts`): the
+ODCS document's id, version and status, who set it and when, and its columns (a nested one by its dotted path, its physical
+type, required, primary key), or one line saying the table holds none and that its owner sets one at the `contract/set`
+door; the console writes no contract, and a refused read is one line. Both Overviews hold the object's labels
+(`#lib/data/ObjectLabels.svelte`, ADR 0211): its chips, each a button that opens who set the label and when
+(`LabelChip.svelte`, on every list that shows labels), and, for whoever the catalog lets label it, an add form offering the
 `available` definitions its own `labels/describe` answers, so an owner who is no member of the project can label. A
-project's page defines its labels and, for who holds `can_administer`, renames them (`ProjectLabels.svelte`; the objects keep a renamed label); the Tables and Namespaces lists carry a labels column and a
-`?label=` filter fed by `labels/objects` per project (`label-index.svelte.ts`). Nothing in the console reads a tier: a
-namespace's layer, where a project wants one, is a label it defines. Connect (`#lib/data/ConnectSnippets.svelte` over
-`#lib/data/connect.ts`) gives a pylance and a LanceDB snippet that reach the object through the catalog's Lance REST
-namespace (`lance_namespace.connect("rest", {"uri": <origin>/api/catalog, "headers.Authorization": ...})`), with the
-bearer read from `RASK_TOKEN` and the storage credential the catalog vends on each open; it names the issuer and the
-audience scope from `/config.json` (`auth.issuer`, `auth.scopes`) and holds no secret. Its Copy token button
-puts the reader's own access token on the clipboard and nowhere else (never the page, storage, or the bell: it is no
-`command`), and the page says that it carries all their rights and when it ends. Each snippet was run as written
-against the dev estate (2026-11-15).
+project's page defines its labels and, for who holds `can_administer`, renames them (`ProjectLabels.svelte`; the objects
+keep a renamed label); the Tables and Namespaces lists carry a labels column and a `?label=` filter fed by `labels/objects`
+per project (`label-index.svelte.ts`). Nothing in the console reads a tier: a namespace's layer, where a project wants one,
+is a label it defines. Connect (`#lib/data/ConnectSnippets.svelte` over `#lib/data/connect.ts`) gives a pylance and a
+LanceDB snippet that reach the object through the catalog's Lance REST namespace
+(`lance_namespace.connect("rest", {"uri": <origin>/api/catalog, "headers.Authorization": ...})`), with the bearer read from
+`RASK_TOKEN` and the storage credential the catalog vends on each open; it names the issuer and the audience scope from
+`/config.json` (`auth.issuer`, `auth.scopes`) and holds no secret. Its Copy token button puts the reader's own access token
+on the clipboard and nowhere else (never the page, storage, or the bell: it is no `command`), and the page says that it
+carries all their rights and when it ends. Each snippet was run as written against the dev estate (2026-11-15).
 
 **One navigation, the sidebar, on every page** (ADR 0236). At its top a project switcher
 (`#lib/sidebar/ProjectSwitcher.svelte`, the shell's `sidebarHeader`): the open project, and the projects the reader
@@ -210,17 +225,18 @@ tooltip carries it as well), and drops its children, so a disabled row hands out
 their choice, and marks its heading while it holds the current page.
 
 **The warehouse tree stands in a column between the menu and the page** (ADR 0236), on every page `inCatalog(routeId)`
-(`#lib/catalog-trail.ts`) names: the three lists and each warehouse's, namespace's and table's page, the estate's own included.
-The tree is `#lib/sidebar/WarehouseTree.svelte` on the design system's `FileTree`: the project's warehouses from its record (on an
-`/estate` page, the one warehouse the page lies in), each opening into its namespaces and a namespace into its own namespaces and
-tables. A level is read when it opens, and not again because another row or the open project changed. Each row is a link to its
-object's page (an ARIA treeitem: arrows move and open, the chevron opens without following). The row of the page on screen is
-selected and brought into view; the levels above it open by themselves, and so does a lone warehouse. A row's id is its kind and
-catalog id (`#lib/sidebar/tree.ts`). What the reader opened or closed is kept in the root layout, so it survives a page without
-the tree; arriving at an object's page forgets what was closed above its row (`afterNavigate`), so that row is always in sight. A
-write that changes what a level lists re-reads it in its own flight: `tablesChanged`, `namespacesChanged` and `warehousesChanged`
-in the commands' modules call `read.refreshIfRead(args)` (`#lib/reads.svelte.ts`), which re-reads the instance those arguments
-name only if something read it, so a level nobody opened costs nothing.
+(`#lib/catalog-trail.ts`) names: the three lists and each warehouse's, namespace's and table's page, the estate's own
+included. The tree is `#lib/sidebar/WarehouseTree.svelte` on the design system's `FileTree`: the project's warehouses from
+its record (on an `/estate` page, the one warehouse the page lies in), each opening into its namespaces and a namespace into
+its own namespaces and tables. A level is read when it opens, and not again because another row or the open project changed.
+Each row is a link to its object's page (an ARIA treeitem: arrows move and open, the chevron opens without following). The
+row of the page on screen is selected and brought into view; the levels above it open by themselves, and so does a lone
+warehouse. A row's id is its kind and catalog id (`#lib/sidebar/tree.ts`). What is open is kept in the root layout, so it
+survives a page without the tree: arriving at an object's page opens the levels above its row, and they stay open on the
+pages after it until the reader closes them (`afterNavigate`). A write that changes what a level lists re-reads it in its
+own flight: `tablesChanged`, `namespacesChanged` and `warehousesChanged` in the commands' modules call
+`read.refreshIfRead(args)` (`#lib/reads.svelte.ts`), which re-reads the instance those arguments name only if something read
+it, so a level nobody opened costs nothing.
 
 The column is the shell's (`AppShell`'s `pane`, `#lib/shell/side-pane.svelte`), its width and whether it is open are kept in
 `localStorage` (`side-pane-state.svelte.ts`), and the page beside it is never mounted again when either changes. That is why it is
@@ -365,12 +381,27 @@ comment saying why; a named field that matches the model is an error too. A sche
 console's config, stored state, a form's own draft, an ODCS document) is not declared through it.
 
 **A read gives up, a write is waited for** ([[LH-577]]). `upstreamJSON` gives a GET or HEAD the poll's 8 s
-(`FETCH_TIMEOUT_MS`) and a write none of its own; `requestBytes`, the Arrow row writes, waits `WRITE_TIMEOUT_MS` (120 s)
-and sends the write's `Idempotency-Key`. A write that got no answer (status 0) may have landed, so a page says it is
-NOT CONFIRMED, never that it was not applied. Each row-writing form holds a `WriteKey` (`#lib/data/write-key.svelte.ts`):
-one key per batch, kept while an unanswered (0), conflicting (409) or failed (5xx) write of the same rows is retried,
-so the catalog applies it once, and a new one once the write is settled or the rows change; the form's button reads
-Retry while one is held.
+(`FETCH_TIMEOUT_MS`) and a write none of its own; `requestBytes`, the Arrow row writes, waits `WRITE_TIMEOUT_MS` (120 s) and
+sends the write's `Idempotency-Key`. Each row-writing form holds a `WriteKey` (`#lib/data/write-key.svelte.ts`): one key per
+batch, kept while an unanswered (0), conflicting (409) or failed (5xx) write of the same rows is retried, so the catalog
+applies it once, and a new one once the write is settled or the rows change; the form's button reads "Try again" while one
+is held.
+
+**A failure is said in the place of what is missing.** A page, a list or a tree level that could not be read says why and
+offers "Try again" (`#lib/ReadFailed.svelte`, its reason from `failedInWords`), so it is never taken for an empty one. A
+write is worded by `writeFailed` (`#lib/write-failed.ts`) from what the caller knows: the act, who may do it, what may have
+happened, and what to say where the name is taken. A write that got no answer (0) or a 5xx may have landed, so it is NOT
+CONFIRMED, in the page and in the bell, and never "not applied". A sentence with a name, a link or a time in it is a list of
+pieces (`#lib/sentence.ts`) drawn by `#lib/Sentence.svelte`.
+
+**A read that gets no answer leaves the page as it was.** No answer is a status of 0, 401, 429 or 5xx, or a throw. Once a
+read has been answered, such a one changes neither `.current` nor `.error`, because "could not be read" in the page's place
+would take away what the reader typed, or the dialog that says how a write went. The root layout says that the page may be
+out of date and reads again by itself, at growing intervals (`#lib/OutOfDate.svelte`), until the read is answered. So
+`.current` is a failure only while nothing has been read. A page shows `.current` itself, never a last good answer or an
+awaited copy of its own, which would not follow the next answer. A read made of several requests holds their failures in its
+value (`Reach.failed`), or one that got no answer passes for an answer. What may act only on what was read now, such as an
+editor whose save writes every row, holds `read().visit()` and waits for an answer of that visit.
 
 **One declaration per door.** A door is read by one `query` in one module, and every page that needs it imports that
 one (tables are `fetchTables({ warehouse, namespace, label, q, enough })` in `#lib/data/remote/catalog.api.ts`, over
@@ -379,21 +410,22 @@ every warehouse gives `enough` and says so when `more` comes back, since the est
 `tablesChanged(id)` re-reads each list on which `id` can stand. The e2e mocks answer three tuples and look at twenty tables
 a page (`e2e/mock-tables.ts`), so a reader that stops at a first or an empty page fails its spec.
 
-**`#lib/reads.svelte.ts` is the data layer**: `query` (a cached, refreshable read), `query.live` (a cursor that
-advances), and `command` (a write), in the browser. Every `*.api.ts` module (`#lib/remote/`, `#lib/data/remote/`,
-`#lib/admin/remote/`, `#lib/live/`, `#lib/storage/remote/`) declares its reads and writes with
-them, and a component holds a read as `await read()`, `read().current`, `read().refresh()`, and a live cursor as
-`live().current` and `live().error`: a live cursor is no promise, because a template `await` of one held the page's
-render batch open until its first value, and Svelte 5.57.3 read state written in that batch as its old value
-elsewhere (the sidebar's groups stayed `hidden` on a hard load of `/admin/events`). A `command` is declared
-with its label first, `command(label, schema, run)`: a string or a function of the caller's input, naming the action
-and its object for the activity log (below). Calling a read with the same
-arguments returns the SAME instance, so a write's `void read().refresh()` updates every holder; a read settled within
-1 s is reused (a burst deduplicates), and a failing read rejects and leaves `.current` as it was. A generation fence
-lets only the latest start write a read's state: a refresh started while an older read is in flight supersedes it, so
-the older answer, however late, never overwrites the newer one or clears `loading` early. The instance caches stay
-unbounded on purpose, because "same arguments, same instance" is what a write's refresh relies on. Input is validated
-against the function's valibot schema, defaults applied, so a command's body carries its schema's defaults.
+**`#lib/reads.svelte.ts` is the data layer**: `query` (a cached, refreshable read), `query.live` (a cursor that advances),
+and `command` (a write), in the browser. Every `*.api.ts` module (`#lib/remote/`, `#lib/data/remote/`, `#lib/admin/remote/`,
+`#lib/live/`, `#lib/storage/remote/`) declares its reads and writes with them. A component holds a read in one `$derived`
+and its `.current` in another, since a derived does not track the state of a read that it created itself, and holds a live
+cursor as `live().current` and `live().error`: a live cursor is no promise, because a template `await` of one held the
+page's render batch open until its first value, and Svelte 5.57.3 read state written in that batch as its old value
+elsewhere (the sidebar's groups stayed `hidden` on a hard load of `/admin/events`). A `command` is declared with its label
+first, `command(label, schema, run)`: a string or a function of the caller's input, naming the action and its object for the
+activity log (below). Calling a read with the same arguments returns the SAME instance, so a write's
+`read.refreshIfRead(args)` updates every holder. That is why a page shows `.current` and never a copy of an answer: a write
+can come from elsewhere, such as the Undo of a drop made on the page before, and the copy would stay as it was. A read
+settled within 1 s is reused (a burst deduplicates). A generation fence lets only the latest start write a read's state: a
+refresh started while an older read is in flight supersedes it, so the older answer, however late, never overwrites the
+newer one or clears `loading` early. The instance caches stay unbounded on purpose, because "same arguments, same instance"
+is what a write's refresh relies on. Input is validated against the function's valibot schema, defaults applied, so a
+command's body carries its schema's defaults.
 
 **The bell is the reader's own activity log** (`#lib/activity.svelte.ts`, ADR 0193), as Lakekeeper's console keeps its
 notifications. Every `command` records its outcome: a success, an `ApiResult` failure with its status and `detail`, or
@@ -432,16 +464,22 @@ in place of "No table … that you can see" (`#lib/pages/DeactivatedWarehouse.sv
 `e2e/admin/write-gates.spec.ts` holds the pages to this: a new write control joins its `PLACES` under the one relation
 that decides it.
 
-**A write that takes access or a service away asks first, and says what stops working and what stays**, with
-`#lib/ConfirmWrite.svelte` (a warehouse's deactivation, a member, a grant, a role, a maintenance policy): set its
-`about` to what the question is about. A write that takes data away waits for a name, typed: a table's drop or
-deregister, a branch's or a tag's delete, and emptying a warehouse's bucket with its delete (the bucket's name). A
-namespace's drop refuses while the namespace holds something, until its Cascade box is ticked, and a project's delete
-takes no data.
+**A write that takes something away asks first, and says what stops working and what stays.** Access, a service or a policy
+is asked about with `#lib/ConfirmWrite.svelte` (a warehouse's deactivation, a member, a grant, a maintenance policy): set
+its `about` to what the question is about. Every delete waits for the name of what goes, typed (`#lib/ConfirmByName.svelte`,
+ADR 0236), and so do a deregister, clearing a table's protection, removing old versions, and a change to every row. A
+warehouse's bucket is a choice of its own and waits for its own name as well. An option that overrides a refusal (a
+warehouse's cascade, `force`) is offered only after that refusal. Restoring a version takes nothing away, so it is a plain
+question.
 
-**A moment prints as
-`YYYY-MM-DD HH:mm:ss UTC+01:00`** (`@ui-kit/core/utils`' `formatZoned`) on every list of them, the bell and the events feed
-included.
+**A dialog stays open while its write is out** (`unlessBusy`, `#lib/unless-busy.ts`), so that its answer is shown where the
+question was asked. Read what the write is about before the first `await`: browser Back can put another object on the page
+before the answer comes, so move the reader on only from the page they asked on (`onThisPage`, `#lib/this-page.ts`).
+
+**A moment in a sentence, in a table's versions and in a trash list is `#lib/Moment.svelte`**: `22 Dec, 03:14` in the
+reader's time zone, with the year where it is not this one, and the whole moment in its title. The bell, the events and the
+lists of tables, warehouses and commits print it whole, `YYYY-MM-DD HH:mm:ss UTC+01:00` (`@ui-kit/core/utils`'
+`formatZoned`).
 
 **Liveness rides cursors, not timers.** `#lib/live/tick.svelte.ts` wraps the shared `commitFeed`/`controlFeed` streams
 of `feeds.api.ts` as `commitTick`/`controlTick`, read through `liveRead` (`#lib/api/live.svelte.ts`), which opens on mount and
@@ -530,20 +568,23 @@ format is **oxfmt** with tabs, single quotes, `printWidth: 100`. ESLint and Pret
 
 **The Playwright suite runs the BUILT app** (`frontend/console/playwright.config.ts`) behind `e2e/edge.ts`, a Bun-native
 stand-in for the Gateway: one origin that routes each `/api/*` prefix to a seed-driven mock upstream (`e2e/mock-*.ts`,
-`e2e/*/mock-*.ts`) and everything else to the shipped `serve.ts`, so its CSP, compression and SPA fallback are what the specs meet.
-Vite preview is not used: it crashes under Bun's `node:http` proxy, and the host has no Node. Three origins of the one
-build, one per family of specs: **auth-off** (`e2e/*.spec.ts`, `e2e/catalog/`, `e2e/workbench/`, served `e2e/console-config.off.json`,
-`{"signIn": false}`), **estate** (`e2e/projects/`, `e2e/settings/`, `e2e/activity/`, `e2e/home/`) and **admin** (`e2e/admin/`).
-An auth-on origin serves `e2e/console-config.json`, naming `e2e/mock-oidc.ts` under `/oidc`, so sign-in runs the app's
-real PKCE round trip: the mock issuer refuses, at `/auth`, any client but `rask-console`, a `redirect_uri` other than
-the origin's `/auth/callback` and a request without an S256 challenge, and at `/token` a verifier that does not match it, and serves an `end_session_endpoint` (omitted for a context
-carrying the `mock_oidc_no_end_session` cookie, `withoutEndSession()` in `e2e/admin/session.ts`). Its session is the
-identity cookie, and like an issuer that keeps one, it answers `prompt=login` with its login page even while it holds it. There is no test-only
-bypass in the app. Ports are declared in `e2e/ports.ts` and `e2e/admin/ports.ts`. A read the
-browser makes can also be stubbed per spec with `page.route`, except in a spec that opens a popout: with a route on the context, Playwright holds the stylesheet requests of a window opened as `about:blank`, and the window renders unstyled for a reason the app does not have (measured 2026-11-11, Playwright 1.65).
-On a host that runs the cluster, a failure with `net::ERR_NETWORK_CHANGED` in its trace (`--trace retain-on-failure`) is a pod
-that started or ended, and leaves a blank page or a read that failed: `rask-rustfs-bucket-events` starts one every five
-minutes, on the minute.
+`e2e/*/mock-*.ts`) and everything else to the shipped `serve.ts`, so its CSP, compression and SPA fallback are what the
+specs meet. Vite preview is not used: it crashes under Bun's `node:http` proxy, and the host has no Node. Three origins of
+the one build, one per family of specs: **auth-off** (`e2e/*.spec.ts`, `e2e/catalog/`, `e2e/workbench/`, served
+`e2e/console-config.off.json`, `{"signIn": false}`), **estate** (`e2e/projects/`, `e2e/settings/`, `e2e/activity/`,
+`e2e/home/`) and **admin** (`e2e/admin/`). An auth-on origin serves `e2e/console-config.json`, naming `e2e/mock-oidc.ts`
+under `/oidc`, so sign-in runs the app's real PKCE round trip: the mock issuer refuses, at `/auth`, any client but
+`rask-console`, a `redirect_uri` other than the origin's `/auth/callback` and a request without an S256 challenge, and at
+`/token` a verifier that does not match it, and serves an `end_session_endpoint` (omitted for a context carrying the
+`mock_oidc_no_end_session` cookie, `withoutEndSession()` in `e2e/admin/session.ts`). Its session is the identity cookie, and
+like an issuer that keeps one, it answers `prompt=login` with its login page even while it holds it. There is no test-only
+bypass in the app. Ports are declared in `e2e/ports.ts` and `e2e/admin/ports.ts`. A spec takes a warehouse's record from
+`e2e/warehouse.ts`, typed by the catalog's contract, so that a field the catalog adds is added in one place. A read the
+browser makes can also be stubbed per spec with `page.route`, except in a spec that opens a popout: with a route on the
+context, Playwright holds the stylesheet requests of a window opened as `about:blank`, and the window renders unstyled for a
+reason the app does not have (measured 2026-11-11, Playwright 1.65). On a host that runs the cluster, a failure with
+`net::ERR_NETWORK_CHANGED` in its trace (`--trace retain-on-failure`) is a pod that started or ended, and leaves a blank
+page or a read that failed: `rask-rustfs-bucket-events` starts one every five minutes, on the minute.
 
 **TypeScript.** `strict` and `noUncheckedIndexedAccess` are on in the app (`frontend/console/tsconfig.json`);
 `exactOptionalPropertyTypes` stays off for an upstream reason in Svelte code (Bits UI "union too complex"), and is on for
@@ -562,12 +603,11 @@ connects) until it reports clean.
 
 ## Staying on-stack
 
-Animation → **GSAP** via `{@attach}`. Charts → **LayerChart** (no page draws one yet, so it is not installed). Graphs → **Svelte Flow** via `#lib/flow`
-(`GraphCanvas`, its one mount, which also keeps a node reached with the keyboard in sight). **dagre** places the access graphs
-through `arrange` (`#lib/flow/arrange.ts`), a table's lineage still goes through `#lib/flow/layout.ts`, and the project hierarchy
-computes its own rows.
-Components → `@ui-kit/core`. Validation → **valibot**. Sign-in → **oidc-client-ts**. A dependency that duplicates the stack is
-a no; extend the stack instead.
+Animation → **GSAP** via `{@attach}`. Charts → **LayerChart** (no page draws one yet, so it is not installed). Graphs →
+**Svelte Flow** via `#lib/flow` (`GraphCanvas`, its one mount, which also keeps a node reached with the keyboard in sight).
+**dagre** places the access graphs and a table's lineage through `arrange` (`#lib/flow/arrange.ts`), and the project
+hierarchy computes its own rows. Components → `@ui-kit/core`. Validation → **valibot**. Sign-in → **oidc-client-ts**. A
+dependency that duplicates the stack is a no; extend the stack instead.
 
 ## Where to go deeper
 

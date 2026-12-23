@@ -6,6 +6,7 @@
 	import * as Alert from '@ui-kit/core/alert';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
+	import type { ApiFailure } from '#lib/api/client.ts';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { page } from '$app/state';
 	import { refusalReason } from '#lib/access/levels.ts';
@@ -70,8 +71,8 @@
 	]);
 	const chosen = $derived(pick === OTHER ? typed.trim() : pick);
 
-	function failed(status: number, detail: string, what: string): void {
-		message = { ok: false, text: roleRefusedInWords(status, detail, what) };
+	function failed(failure: ApiFailure, what: string): void {
+		message = { ok: false, text: roleRefusedInWords(failure, what) };
 	}
 
 	async function add(): Promise<void> {
@@ -85,7 +86,7 @@
 				typed = '';
 				pick = OTHER;
 				message = { ok: true, text: `Added to role ${role.name}.` };
-			} else failed(res.status, res.detail, `Adding to role ${role.name}`);
+			} else failed(res, `Adding to role ${role.name}`);
 		} finally {
 			busy = false;
 		}
@@ -101,7 +102,7 @@
 		try {
 			const res = await unassignRole({ project, role: role.id, name: role.name, user });
 			if (res.ok) message = { ok: true, text: `Removed from role ${role.name}.` };
-			else failed(res.status, res.detail, `Removing from role ${role.name}`);
+			else failed(res, `Removing from role ${role.name}`);
 		} finally {
 			busy = false;
 		}

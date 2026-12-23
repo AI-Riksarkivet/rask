@@ -10,8 +10,11 @@
 	import { Input } from '@ui-kit/core/input';
 	import { Select } from '@ui-kit/core/select';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
+	import type { ApiFailure } from '#lib/api/client.ts';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
+	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
 	import { definitionsFor, type LabelDefinition, type LabelScope } from './labels.ts';
 	import LabelChip from './LabelChip.svelte';
 	import { fetchObjectLabels, removeObjectLabel, setObjectLabel } from './remote/labels.api.ts';
@@ -56,38 +59,36 @@
 		message = null;
 	}
 
-	function fail(status: number, detail: string, verb: string): void {
-		if (status === 401) message = { ok: false, text: `Sign in to ${verb} a label.` };
-		else if (status === 403)
-			message = {
-				ok: false,
-				text: `Denied: ${verb === 'remove' ? 'removing' : 'attaching'} a label on this ${kind} needs modifier access (can_label).`,
-			};
-		else if (status === 0)
-			message = {
-				ok: false,
-				text: `Not confirmed: the catalog did not answer, so the label may have been ${verb === 'remove' ? 'removed' : 'attached'}.`,
-			};
-		else message = { ok: false, text: detail };
+	function fail(failure: ApiFailure, done: 'attached' | 'removed'): void {
+		message = {
+			ok: false,
+			text: writeFailed(failure, {
+				act: `change the labels of this ${kind}`,
+				maybe: `the label may have been ${done}`,
+				rule: MODIFIERS_ONLY,
+			}),
+		};
 	}
 
 	async function attach(): Promise<void> {
 		if (busy || definition === null || valueMissing) return;
 		busy = true;
 		message = null;
+		// Another label can be picked before this one is answered.
+		const { name } = definition;
 		try {
 			const res = await setObjectLabel({
 				kind,
 				id,
 				project,
-				name: definition.name,
+				name,
 				value: definition.kind === 'marker' ? undefined : value.trim(),
 			});
 			if (res.ok) {
-				message = { ok: true, text: `Labelled ${definition.name}.` };
+				message = { ok: true, text: `Labelled ${name}.` };
 				chosen = '';
 				value = '';
-			} else fail(res.status, res.detail, 'attach');
+			} else fail(res, 'attached');
 		} finally {
 			busy = false;
 		}
@@ -100,7 +101,7 @@
 		try {
 			const res = await removeObjectLabel({ kind, id, project, name });
 			if (res.ok) message = { ok: true, text: `Removed ${name}.` };
-			else fail(res.status, res.detail, 'remove');
+			else fail(res, 'removed');
 		} finally {
 			busy = false;
 		}
@@ -108,14 +109,10 @@
 </script>
 
 {#if shown}
-	<section class="mb-5" aria-labelledby="labels-heading" data-testid="object-labels">
+	<section aria-labelledby="labels-heading" data-testid="object-labels">
 		<h2 id="labels-heading" class="mb-2 text-base">Labels</h2>
 		{#if carried && !carried.ok}
-			<Alert.Root variant="destructive" size="sm" class="text-sm">
-				<Alert.Title
-					>The labels could not be read (HTTP {carried.status}): {carried.detail}</Alert.Title
-				>
-			</Alert.Root>
+			<ReadFailed what="The labels" failure={carried} onretry={() => void labelsRead.refresh()} />
 		{:else if carried?.ok}
 			{@const names = Object.keys(carried.data.labels).sort()}
 			{#if names.length === 0}

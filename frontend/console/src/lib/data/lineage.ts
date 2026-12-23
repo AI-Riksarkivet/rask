@@ -1,30 +1,30 @@
 /**
- * A table's lineage as one graph: the tables it was written from on the left, those written from it on the right.
+ * A table's lineage as one graph: the tables it was written from, those written from it, and between two of them the
+ * job that read the one and wrote the other.
  *
- * The catalog leaves out a table the reader may not see, with every link that touches it. A table reached only
- * through such a one is marked `via_hidden` and has no depth; it is drawn with a broken edge towards the page's
- * table.
+ * The catalog leaves out a table that the reader may not see or that is gone for good, with every link that touches it.
+ * A table reached only through such a one is marked `via_hidden` and has no depth.
  */
 import * as v from 'valibot';
-import type { Edge, Node } from '@xyflow/svelte';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
-import { layout } from '#lib/flow/layout.ts';
 
-/** The catalog's limit, and its default. */
+/** The catalog's limits. */
 export const LINEAGE_MAX_DEPTH = 20;
+const LINEAGE_MAX_TABLES = 500;
 
 const LinkCommitSchema = mirrors<components['schemas']['LinkCommit']>()(
 	v.object({
 		ref: v.optional(v.nullable(v.string())),
 		version: v.number(),
-		operation: v.optional(v.nullable(v.string())),
 		author: v.optional(v.nullable(v.string())),
 		committed_at: v.string(),
-		run_id: v.optional(v.nullable(v.string())),
+		job_namespace: v.optional(v.nullable(v.string())),
 		job: v.optional(v.nullable(v.string())),
 	}),
 );
+/** The newest commit that declared a link. */
+export type LinkCommit = v.InferOutput<typeof LinkCommitSchema>;
 
 const LineageLinkSchema = mirrors<components['schemas']['LineageLink']>()(
 	v.object({
@@ -58,233 +58,262 @@ export const TableLineageSchema = mirrors<components['schemas']['TableLineage']>
 export type TableLineage = v.InferOutput<typeof TableLineageSchema>;
 export type LineageDirection = TableLineage['direction'];
 
-export type LineageNodeData = {
+export type LineageTable = {
+	uuid: string;
 	/** Its current name, or the last one recorded. */
 	name: string;
-	/** The page's own table. */
-	focus: boolean;
 	/** False for a table that is gone; its name may now be another table's. */
 	standing: boolean;
-	/** Reached only through a table the reader may not see. */
-	viaHidden: boolean;
-	/** Absent for the page's own table and for one that is gone. */
-	href?: string;
 };
-export type LineageNodeType = Node<LineageNodeData, 'lineage'>;
 
-export type LineageEdgeData = {
-	/** Passes through at least one table the reader may not see. */
-	broken: boolean;
-	/** The link from a table to its clone, which no commit declares. */
-	clone: boolean;
-	/** The commit's job, else its operation. */
-	step: string | null;
-	/** The version the commit made of the written table. */
-	version: number | null;
-	/** `null` for main. */
-	branch: string | null;
-	run: string | null;
+/** One table written from another. */
+type Link = {
+	input: string;
+	output: string;
+	/** `null` for a table and its clone, which no commit declares. */
+	commit: LinkCommit | null;
+	/** How many steps from the page's table: a link of 1 touches it. Infinite where only a table that is not shown leads
+	 *  to it. */
+	away: number;
+};
+
+/** A job, or whoever wrote without naming one, with the tables it read and those it wrote from all of them. */
+export type LineageJob = {
+	id: string;
+	/** `null` where none was named. */
+	job: string | null;
+	namespace: string | null;
 	author: string | null;
-	at: string | null;
-	/** The commit on the written table's Versions tab; `null` with no commit, or when that table is gone. */
-	runHref: string | null;
-};
-export type LineageEdgeType = Edge<LineageEdgeData, 'lineage'>;
-
-export type LineageGraph = { nodes: LineageNodeType[]; edges: LineageEdgeType[] };
-
-/** Pixels between columns, with room for an edge's label, and between rows. */
-const PITCH = { column: 420, row: 96 };
-
-/** The fewest links a broken edge stands for: one hidden table between two. */
-const BROKEN_SPAN = 2;
-
-type Side = { answer: TableLineage; sign: -1 | 1 };
-
-const NO_COMMIT = {
-	step: null,
-	version: null,
-	branch: null,
-	run: null,
-	author: null,
-	at: null,
-	runHref: null,
+	inputs: ReadonlySet<string>;
+	/** The newest commit on each table written, by the table's uuid. */
+	wrote: ReadonlyMap<string, LinkCommit>;
 };
 
-/** The graph of a table's two lineage answers; pass `null` for one that could not be read. */
-export function lineageGraph(
-	upstream: TableLineage | null,
-	downstream: TableLineage | null,
-	hrefFor: (name: string) => string,
-	runHrefFor: (name: string, version: number, branch: string | null) => string,
-): LineageGraph {
-	const sides: Side[] = [];
-	if (upstream) sides.push({ answer: upstream, sign: -1 });
-	if (downstream) sides.push({ answer: downstream, sign: 1 });
-	const first = sides[0];
-	if (first === undefined) return { nodes: [], edges: [] };
-	const root = first.answer.uuid;
+export type Lineage = {
+	/** The page's own table. */
+	root: LineageTable;
+	/** Every table, the page's own among them, by its uuid. */
+	tables: ReadonlyMap<string, LineageTable>;
+	links: readonly Link[];
+	jobs: readonly LineageJob[];
+	/** The tables that only one not shown joins to the page's table, each with the way the data flows. */
+	apart: readonly { source: string; target: string }[];
+	/** The steps to the farthest link. */
+	steps: number;
+};
 
-	const tables = new Map<string, { data: LineageNodeData; sign: -1 | 1; depth: number | null }>();
-	tables.set(root, {
-		data: { name: first.answer.table, focus: true, standing: true, viaHidden: false },
-		sign: 1,
-		depth: 0,
-	});
-	for (const { answer, sign } of sides) {
-		for (const t of answer.tables) {
-			if (tables.has(t.uuid)) continue;
-			const data: LineageNodeData = {
-				name: t.name,
-				focus: false,
-				standing: t.standing,
-				viaHidden: t.via_hidden,
-			};
-			if (t.standing) data.href = hrefFor(t.name);
-			tables.set(t.uuid, { data, sign, depth: t.depth });
-		}
-	}
+const newer = (one: LinkCommit, other: LinkCommit | undefined): boolean =>
+	other === undefined || Date.parse(one.committed_at) > Date.parse(other.committed_at);
 
-	const edges = new Map<string, LineageEdgeType>();
-	for (const { answer } of sides) {
-		for (const link of answer.links) {
-			if (!tables.has(link.input) || !tables.has(link.output)) continue;
-			const id = `${link.input}>${link.output}`;
-			if (edges.has(id)) continue;
-			const commit = link.commit ?? null;
-			const written = tables.get(link.output)?.data;
-			edges.set(id, {
-				id,
-				type: 'lineage',
-				source: link.input,
-				target: link.output,
-				data: commit
-					? {
-							broken: false,
-							clone: false,
-							step: commit.job ?? commit.operation ?? null,
-							version: commit.version,
-							branch: commit.ref ?? null,
-							run: commit.run_id ?? null,
-							author: commit.author ?? null,
-							at: commit.committed_at,
-							runHref:
-								written?.standing === true
-									? runHrefFor(written.name, commit.version, commit.ref ?? null)
-									: null,
-						}
-					: { broken: false, clone: true, ...NO_COMMIT },
-			});
-		}
-	}
-
-	/** The broken edge between the page's table and `uuid`, in the direction the data flows. */
-	const breakTo = (uuid: string, sign: -1 | 1): void => {
-		const [source, target] = sign < 0 ? [uuid, root] : [root, uuid];
-		const id = `${source}>${target}~hidden`;
-		edges.set(id, {
+/** One entry for each table written and job, and one for the same job on several tables where it read the same ones. */
+function jobsOf(links: readonly Link[]): LineageJob[] {
+	type Draft = LineageJob & { inputs: Set<string>; wrote: Map<string, LinkCommit> };
+	const perTable = new Map<string, Draft>();
+	for (const { input, output, commit } of links) {
+		if (commit === null) continue;
+		const job = commit.job ?? null;
+		const author = commit.author ?? null;
+		const namespace = commit.job_namespace ?? null;
+		const id = `${job === null ? `by ${author}` : `${namespace}/${job}`} into ${output}`;
+		const entry = perTable.get(id) ?? {
 			id,
-			type: 'lineage',
-			source,
-			target,
-			data: { broken: true, clone: false, ...NO_COMMIT },
-		});
-	};
-
-	/** The tables one link nearer to the page's table than `uuid`. */
-	const towardRoot = (uuid: string, sign: -1 | 1, links: TableLineage['links']): string[] =>
-		links
-			.filter((l) => (sign < 0 ? l.input === uuid : l.output === uuid))
-			.map((l) => (sign < 0 ? l.output : l.input))
-			.filter((n) => tables.has(n));
-
-	for (const { answer, sign } of sides) {
-		for (const t of answer.tables) {
-			if (t.via_hidden && towardRoot(t.uuid, sign, answer.links).length === 0)
-				breakTo(t.uuid, sign);
-		}
-	}
-	// A ring of `via_hidden` tables that lead only to one another is still not joined to the page's table.
-	const joined = connectedTo(root, [...edges.values()]);
-	for (const [uuid, t] of tables) {
-		if (joined.has(uuid)) continue;
-		breakTo(uuid, t.sign);
-		for (const n of connectedTo(uuid, [...edges.values()])) joined.add(n);
-	}
-
-	// A `via_hidden` table has no depth, so it goes one column past the nearest table it leads to.
-	const distance = new Map<string, number>();
-	for (const [uuid, t] of tables) if (t.depth !== null) distance.set(uuid, t.depth);
-	for (let pass = 0; pass < tables.size; pass += 1) {
-		let moved = false;
-		for (const { answer, sign } of sides) {
-			for (const t of answer.tables) {
-				if (t.depth !== null || tables.get(t.uuid)?.sign !== sign) continue;
-				const near = towardRoot(t.uuid, sign, answer.links)
-					.map((n) => distance.get(n))
-					.filter((d): d is number => d !== undefined);
-				const viaBroken = edges.has(
-					sign < 0 ? `${t.uuid}>${root}~hidden` : `${root}>${t.uuid}~hidden`,
-				)
-					? [BROKEN_SPAN]
-					: [];
-				const best = Math.min(...near.map((d) => d + 1), ...viaBroken);
-				if (Number.isFinite(best) && best !== distance.get(t.uuid)) {
-					distance.set(t.uuid, best);
-					moved = true;
-				}
-			}
-		}
-		if (!moved) break;
-	}
-
-	const column = new Map<string, number>();
-	for (const [uuid, t] of tables) column.set(uuid, t.sign * (distance.get(uuid) ?? BROKEN_SPAN));
-	const leftmost = Math.min(0, ...column.values());
-	const edgeList = [...edges.values()];
-	const placed = layout(
-		[...tables.keys()],
-		edgeList,
-		(uuid) => (column.get(uuid) ?? 0) - leftmost,
-		PITCH,
-	);
-
-	// They go below the rest: on a row with others, the broken edge would run behind the tables between and read
-	// as a link from them.
-	const ys = (keep: (t: LineageNodeData) => boolean): number[] =>
-		[...tables].filter(([, t]) => keep(t.data)).map(([uuid]) => placed.get(uuid)?.y ?? 0);
-	const seenBottom = Math.max(...ys((t) => !t.viaHidden));
-	const hiddenTop = Math.min(...ys((t) => t.viaHidden));
-	const drop = Number.isFinite(hiddenTop) ? seenBottom + PITCH.row - hiddenTop : 0;
-
-	const nodes: LineageNodeType[] = [...tables].map(([uuid, t]) => {
-		const at = placed.get(uuid) ?? { x: 0, y: 0 };
-		return {
-			id: uuid,
-			type: 'lineage',
-			position: t.data.viaHidden ? { x: at.x, y: at.y + drop } : at,
-			data: t.data,
+			job,
+			namespace,
+			author,
+			inputs: new Set(),
+			wrote: new Map(),
 		};
-	});
-	return { nodes, edges: edgeList };
+		entry.inputs.add(input);
+		if (newer(commit, entry.wrote.get(output))) entry.wrote.set(output, commit);
+		perTable.set(id, entry);
+	}
+	const joined = new Map<string, Draft>();
+	for (const entry of perTable.values()) {
+		// Two writes without a job are not known to be one piece of work.
+		const key =
+			entry.job === null
+				? entry.id
+				: `${entry.namespace}/${entry.job} from ${[...entry.inputs].toSorted().join(' ')}`;
+		const same = joined.get(key);
+		if (same === undefined) joined.set(key, entry);
+		else for (const [output, commit] of entry.wrote) same.wrote.set(output, commit);
+	}
+	return [...joined.values()];
 }
 
-/** Every node `start` reaches over `edges`, in either direction. */
-function connectedTo(start: string, edges: readonly LineageEdgeType[]): Set<string> {
+/** Every table that links join to `start`, whichever way the data flows. */
+function reached(start: string, links: readonly { source: string; target: string }[]): Set<string> {
 	const near = new Map<string, string[]>();
-	for (const e of edges) {
-		(near.get(e.source) ?? near.set(e.source, []).get(e.source))?.push(e.target);
-		(near.get(e.target) ?? near.set(e.target, []).get(e.target))?.push(e.source);
+	for (const { source, target } of links) {
+		near
+			.set(source, near.get(source) ?? [])
+			.get(source)
+			?.push(target);
+		near
+			.set(target, near.get(target) ?? [])
+			.get(target)
+			?.push(source);
 	}
 	const seen = new Set([start]);
-	const frontier = [start];
-	for (let at = frontier.pop(); at !== undefined; at = frontier.pop()) {
-		for (const n of near.get(at) ?? []) {
-			if (!seen.has(n)) {
-				seen.add(n);
-				frontier.push(n);
-			}
+	for (const at of seen) for (const next of near.get(at) ?? []) seen.add(next);
+	return seen;
+}
+
+/** A table's two lineage answers as one; `null` for one that could not be read. */
+export function lineageOf(
+	upstream: TableLineage | null,
+	downstream: TableLineage | null,
+): Lineage | null {
+	const answers = [upstream, downstream].filter((answer) => answer !== null);
+	const [first] = answers;
+	if (first === undefined) return null;
+	const root: LineageTable = { uuid: first.uuid, name: first.table, standing: true };
+	const tables = new Map([[root.uuid, root]]);
+	const links = new Map<string, Link>();
+	const apart: { source: string; target: string }[] = [];
+	for (const { tables: found, links: between, direction } of answers) {
+		const depth = new Map<string, number>([[root.uuid, 0]]);
+		for (const table of found) {
+			if (!tables.has(table.uuid))
+				tables.set(table.uuid, {
+					uuid: table.uuid,
+					name: table.name,
+					standing: table.standing,
+				});
+			if (table.depth !== null) depth.set(table.uuid, table.depth);
+		}
+		for (const { input, output, commit = null } of between) {
+			const nearest = Math.min(depth.get(input) ?? Infinity, depth.get(output) ?? Infinity);
+			const id = `${input}>${output}`;
+			const away = Math.min(nearest + 1, links.get(id)?.away ?? Infinity);
+			links.set(id, { input, output, commit, away });
+		}
+		for (const { uuid, via_hidden } of found) {
+			const leads = between.some(({ input, output }) =>
+				direction === 'upstream' ? input === uuid : output === uuid,
+			);
+			if (via_hidden && !leads)
+				apart.push(
+					direction === 'upstream'
+						? { source: uuid, target: root.uuid }
+						: { source: root.uuid, target: uuid },
+				);
 		}
 	}
-	return seen;
+	const all = [...links.values()];
+	const joins = all.map(({ input, output }) => ({ source: input, target: output }));
+	// Tables that lead only to one another in a ring, behind one that is not shown, are not joined to the rest yet.
+	let joined = reached(root.uuid, [...joins, ...apart]);
+	for (const uuid of tables.keys()) {
+		if (joined.has(uuid)) continue;
+		const above = upstream?.tables.some((table) => table.uuid === uuid) === true;
+		apart.push(above ? { source: uuid, target: root.uuid } : { source: root.uuid, target: uuid });
+		joined = reached(root.uuid, [...joins, ...apart]);
+	}
+	return {
+		root,
+		tables,
+		links: all,
+		jobs: jobsOf(all),
+		apart,
+		steps: Math.max(0, ...all.map(({ away }) => away).filter(Number.isFinite)),
+	};
+}
+
+/** Whether the catalog stopped at one of its limits. */
+export const stoppedShort = ({ tables, depth }: TableLineage): boolean =>
+	tables.length >= LINEAGE_MAX_TABLES || tables.some((table) => (table.depth ?? 0) >= depth);
+
+export type LineageArrow = {
+	id: string;
+	source: string;
+	target: string;
+	/** What it says: the commit that a job made of a table, or in words why no job stands there. */
+	says: { commit: LinkCommit; table: LineageTable } | 'clone' | 'apart' | null;
+	/** From a table to a job that writes it too. */
+	back: boolean;
+};
+
+export type LineageDrawing = {
+	tables: LineageTable[];
+	jobs: LineageJob[];
+	arrows: LineageArrow[];
+};
+
+/** What lies within some steps of the page's table; everything for `Infinity`. */
+export function within(lineage: Lineage, steps: number): LineageDrawing {
+	const { root, tables, links, jobs, apart } = lineage;
+	const arrows = new Map<string, LineageArrow>();
+	const draw = (source: string, target: string, says: LineageArrow['says'], back = false): void => {
+		const id = `${source}>${target}`;
+		arrows.set(id, { id, source, target, says, back });
+	};
+	for (const { input, output, commit, away } of links) {
+		if (away > steps) continue;
+		if (commit === null) {
+			draw(input, output, 'clone');
+			continue;
+		}
+		const job = jobs.find((entry) => entry.inputs.has(input) && isJobOf(entry, commit, output));
+		const table = tables.get(output);
+		const made = job?.wrote.get(output);
+		if (job === undefined || table === undefined || made === undefined) continue;
+		draw(input, job.id, null, job.wrote.has(input));
+		draw(job.id, output, { commit: made, table });
+	}
+	if (steps === Infinity) for (const { source, target } of apart) draw(source, target, 'apart');
+	const ends = new Set([root.uuid, ...[...arrows.values()].flatMap((a) => [a.source, a.target])]);
+	return {
+		tables: [...tables.values()]
+			.filter(({ uuid }) => ends.has(uuid))
+			.toSorted((a, b) => a.name.localeCompare(b.name)),
+		jobs: jobs.filter(({ id }) => ends.has(id)),
+		arrows: [...arrows.values()],
+	};
+}
+
+const isJobOf = (entry: LineageJob, commit: LinkCommit, output: string): boolean =>
+	entry.wrote.has(output) &&
+	entry.job === (commit.job ?? null) &&
+	entry.namespace === (commit.job_namespace ?? null) &&
+	(entry.job !== null || entry.author === (commit.author ?? null));
+
+/** What the sentence above the graph says of the page's own table. */
+export type LineageSummary = {
+	/** How many other tables it was written from. */
+	sources: number;
+	/** Whether a write of it read an earlier version of itself. */
+	readItself: boolean;
+	/** The table that it is a clone of. */
+	cloneOf: LineageTable | null;
+	/** The jobs that wrote it from them, each once. */
+	jobs: string[];
+	/** Whether a write of it from them named no job. */
+	someUnnamed: boolean;
+	/** When the newest of those writes was made. */
+	last: string | null;
+	/** How many other tables were written from it, or are its clones. */
+	written: number;
+};
+
+export function summaryOf({ root, tables, links }: Lineage): LineageSummary {
+	const into = links.filter(({ output }) => output === root.uuid);
+	const commits = into.map(({ commit }) => commit).filter((commit) => commit !== null);
+	const newest = commits.toSorted((a, b) => (newer(a, b) ? -1 : 1))[0];
+	// A clone of a clone reads files of both, so it is linked to both. It was made of the one that the other did not
+	// come from.
+	const cloned = into.filter(({ commit }) => commit === null).map(({ input }) => input);
+	const cloneOf =
+		cloned.find((one) => !links.some((l) => l.input === one && cloned.includes(l.output))) ??
+		cloned[0];
+	return {
+		sources: into.filter(({ input, commit }) => input !== root.uuid && commit !== null).length,
+		readItself: into.some(({ input }) => input === root.uuid),
+		cloneOf: (cloneOf !== undefined && tables.get(cloneOf)) || null,
+		jobs: [...new Set(commits.map(({ job }) => job).filter((job) => job != null))],
+		someUnnamed: commits.some(({ job }) => job == null),
+		last: newest?.committed_at ?? null,
+		written: links.filter(({ input, output }) => input === root.uuid && output !== root.uuid)
+			.length,
+	};
 }

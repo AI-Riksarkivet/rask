@@ -47,7 +47,7 @@
 			if (res.ok) {
 				typed = '';
 				message = { ok: true, text: done };
-			} else message = { ok: false, text: refusedInWords(res.status, res.detail, what) };
+			} else message = { ok: false, text: refusedInWords(res, what) };
 		} finally {
 			busy = false;
 		}

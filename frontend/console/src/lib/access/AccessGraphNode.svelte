@@ -22,7 +22,7 @@
 	// One node of the access graph.
 	import { Handle, Position } from '@xyflow/svelte';
 	import { CHIP } from './graph.ts';
-	import ObjectChip from './ObjectChip.svelte';
+	import ObjectChip from '#lib/ObjectChip.svelte';
 
 	let { data }: NodeProps<AccessNodeType> = $props();
 </script>
@@ -48,8 +48,15 @@
 	data-slot="access-node"
 	data-role={data.role}
 >
-	<!-- Svelte Flow draws an edge only between two handles. Where it runs is the layout's, so they are not shown. -->
-	<Handle type="target" position={Position.Left} isConnectable={false} class="opacity-0" />
+	<!-- Svelte Flow draws an edge only between two handles. Where it runs is the layout's, so they are neither shown nor
+	     read out. -->
+	<Handle
+		type="target"
+		position={Position.Left}
+		isConnectable={false}
+		class="opacity-0"
+		aria-hidden="true"
+	/>
 	{#if data.opens}
 		<!-- Its click reaches the canvas, which opens the node. -->
 		<button
@@ -61,5 +68,11 @@
 	{:else}
 		{@render chip()}
 	{/if}
-	<Handle type="source" position={Position.Right} isConnectable={false} class="opacity-0" />
+	<Handle
+		type="source"
+		position={Position.Right}
+		isConnectable={false}
+		class="opacity-0"
+		aria-hidden="true"
+	/>
 </div>

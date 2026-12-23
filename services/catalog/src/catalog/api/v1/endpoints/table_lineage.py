@@ -311,16 +311,21 @@ async def get_version_provenance(
     table: ResolvedTableDep,
     database: DatabaseDep,
     context: AuthzContextDep,
-    version: Annotated[int, Query(ge=0, le=MAX_INTEGER, description="The version whose commit to answer.")],
+    version: Annotated[
+        int | None, Query(ge=0, le=MAX_INTEGER, description="The version whose commit to answer. Omit for the last commit that changed rows or columns.")
+    ] = None,
     branch: Annotated[str | None, Query(description="The branch the version is on. Omit for main.")] = None,
 ) -> VersionProvenance:
     """Describe the commit that made one version of a table, and the tables it read.
 
+    Without `version`, the answer is the table's last write: the newest recorded commit that changed its rows or columns,
+    passing over index changes, compactions and metadata changes.
+
     Requires `can_get_metadata` on the table. Tables the caller may not see are left out, and `complete` is then false. A
     branch that was deleted and created again under its name answers only for the versions it has had since.
 
-    Refused with 404 when the table has no such branch or no commit of that version is recorded, and with 503 when the
-    table's branches cannot be read.
+    Refused with 404 when the table has no such branch or no such commit is recorded, and with 503 when the table's
+    branches cannot be read.
     """
     table_uuid = UUID(table.require_uuid())
     ref = version_retention.recorded_branch(branch)
@@ -329,8 +334,13 @@ async def get_version_provenance(
         location = table.location or ""
         incarnation = await run_in_threadpool(versions.live_incarnation, location, context.settings.storage_options(plane="data"), table.segments, branch=ref)
     async with database.reading() as session:
-        commit = await provenance.commit_at(session, table_uuid, ref=ref, incarnation=incarnation, version=version)
+        if version is None:
+            commit = await provenance.last_write(session, table_uuid, ref=ref, incarnation=incarnation)
+        else:
+            commit = await provenance.commit_at(session, table_uuid, ref=ref, incarnation=incarnation, version=version)
     if commit is None:
+        if version is None:
+            raise TableVersionNotFoundError(f"no write of {f'branch {ref} of ' if ref else ''}{id} is recorded")
         raise TableVersionNotFoundError(f"no commit of version {version}{f' on branch {ref}' if ref else ''} of {id} is recorded")
     read = [UUID(str(entry["uuid"])) for entry in commit.inputs]
     hidden = await _hidden(context, read)

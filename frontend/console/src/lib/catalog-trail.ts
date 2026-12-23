@@ -3,7 +3,7 @@
  * names its whole path, so a page's breadcrumb is read off its route, with no request.
  */
 import type { ShellCrumb } from '#lib/shell/index.ts';
-import { DELIMITER, childId } from '#lib/api/identifiers.ts';
+import { DELIMITER, childId, leafSegment } from '#lib/api/identifiers.ts';
 import {
 	namespaceHref,
 	PROJECT_LISTS,
@@ -37,6 +37,18 @@ export function catalogPath(id: string): string {
 /** The path below the warehouse: `acme$bronze$corpus` reads `bronze › corpus`. */
 export function pathInWarehouse(id: string): string {
 	return catalogPath(id.split(DELIMITER).slice(1).join(DELIMITER));
+}
+
+/** A short name for each of some tables: its own name, or its path below the warehouse where another of them has that name. */
+export function shortNames(ids: readonly string[]): Map<string, string> {
+	const each = [...new Set(ids)];
+	const leaves = each.map(leafSegment);
+	return new Map(
+		each.map((id) => {
+			const leaf = leafSegment(id);
+			return [id, leaves.filter((l) => l === leaf).length > 1 ? pathInWarehouse(id) : leaf];
+		}),
+	);
 }
 
 /** The route parameter that names the object on each catalog object page, and whether it is a table. */

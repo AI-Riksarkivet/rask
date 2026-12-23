@@ -7,6 +7,7 @@ import { mayDo, SELF_VIEW_PATH, selfViewDoor } from '../mock-permissions';
 import { TABLES_PATH, tablesDoor } from '../mock-tables';
 import { ME_ADMIN, ME_MEMBER, TOKEN } from './session';
 import { MOCK_CATALOG_PORT } from './ports';
+import { warehouse } from '../warehouse';
 
 type ControlEvent = {
 	event_id: string;
@@ -78,14 +79,7 @@ const json = (data: unknown, status = 200): Response =>
 
 /** The warehouses of the project `acme` when a test sets none. The default table's id starts with `db1`, and `(staging)`
  *  has the form of a SvelteKit route group. */
-const DEFAULT_WAREHOUSES = ['db1', 'bronze', 'acme', '(staging)'].map((id) => ({
-	id,
-	project: 'acme',
-	bucket: id,
-	root_uri: `s3://${id}`,
-	status: 'active',
-	created_at: '2026-07-01T00:00:00Z',
-}));
+const DEFAULT_WAREHOUSES = ['db1', 'bronze', 'acme', '(staging)'].map((id) => warehouse(id));
 
 Bun.serve({
 	port: MOCK_CATALOG_PORT,
@@ -237,23 +231,31 @@ Bun.serve({
 				404,
 			);
 		}
-		// The catalog's answer for a version whose commit it did not record.
+		// The catalog's answer for a version whose commit it did not record. Without a version it is asked for the last write,
+		// which every table's page asks, and a table made before the catalog recorded any has none.
 		const provenance = /^\/management\/v1\/table\/([^/]+)\/provenance$/.exec(url.pathname);
 		if (provenance && req.method === 'GET') {
 			const id = decodeURIComponent(provenance[1] ?? '');
+			const version = url.searchParams.get('version');
 			return json(
 				{
 					type: 'https://lance.org/problems/tableversionnotfounderror',
 					title: 'TableVersionNotFoundError',
 					status: 404,
 					code: 11,
-					detail: `no commit of version ${url.searchParams.get('version')} of table '${id}' is recorded`,
+					detail: `no ${version === null ? 'write' : `commit of version ${version}`} of ${id} is recorded`,
 				},
 				404,
 			);
 		}
 		if (/^\/management\/v1\/warehouses\/[^/]+\/trash$/.test(url.pathname) && req.method === 'GET') {
 			return json({ objects: [] });
+		}
+		if (
+			/^\/management\/v1\/table\/[^/]+\/branches\/deleted\/list$/.test(url.pathname) &&
+			req.method === 'POST'
+		) {
+			return json({ branches: [], grace_days: 7 });
 		}
 		// Every namespace exists unless a test says otherwise.
 		if (/^\/v1\/namespace\/[^/]+\/describe$/.test(url.pathname) && req.method === 'POST') {

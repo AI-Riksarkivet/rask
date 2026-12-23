@@ -80,6 +80,7 @@ def _links(answer: dict[str, Any], names: dict[str, str]) -> set[tuple[str, str]
 
 
 def test_a_table_written_from_two_inputs_is_answered_at_all_three_doors(catalog: GovernedCatalog) -> None:
+    """A change of schema metadata is a later commit that writes nothing, so the table's last write stays the one before it."""
     _create(catalog, _RAW)
     _create(catalog, _REF)
     _create(catalog, _DERIVED, _run("clean", _RAW, _REF))
@@ -88,6 +89,8 @@ def test_a_table_written_from_two_inputs_is_answered_at_all_three_doors(catalog:
     upstream = _get(catalog, f"/management/v1/table/{_DERIVED}/upstream")
     downstream = _get(catalog, f"/management/v1/table/{_RAW}/downstream")
     version = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance?version=1")
+    catalog.ok(f"/v1/table/{_DERIVED}/schema_metadata/update", "alice", json={"owner": "alice"})
+    last_write = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance")
 
     assert (sorted(_tables(upstream)), _links(upstream, uuid_of), upstream["complete"]) == (
         [(_RAW, True, 1), (_REF, True, 1)],
@@ -118,6 +121,7 @@ def test_a_table_written_from_two_inputs_is_answered_at_all_three_doors(catalog:
         "clean",
         [(_RAW, 1), (_REF, 1)],
     )
+    assert last_write == version
 
 
 def _declare_the_derived_table(catalog: GovernedCatalog) -> None:
@@ -226,7 +230,7 @@ def test_a_walk_stops_at_the_depth_asked_and_says_more_lies_beyond(catalog: Gove
 
 def test_a_commit_on_a_branch_is_answered_on_that_branch_in_its_newest_incarnation(catalog: GovernedCatalog) -> None:
     """A branch deleted and created again under its name starts its version numbers over. Versions of the deleted branch
-    are never answered."""
+    are never answered, nor is a branch's write as main's last one."""
     _create(catalog, _RAW)
     _create(catalog, _REF)
     _create(catalog, _DERIVED, _run("clean", _RAW))
@@ -243,26 +247,37 @@ def test_a_commit_on_a_branch_is_answered_on_that_branch_in_its_newest_incarnati
 
     # Created again with no commit yet, the branch has no version to answer.
     recut_with_no_commit = [provenance_of(2, "dev"), provenance_of(1, "nowhere")]
+    unwritten = catalog.client.get(f"/management/v1/table/{_DERIVED}/provenance?branch=dev", headers=catalog.bearer("alice"))
     inserted = catalog.ok(f"/v1/table/{_DERIVED}/insert", "alice", **on_dev, headers=_run("recut", _RAW))
 
     newest = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance?version={inserted['version']}&branch=dev")
     earlier = provenance_of(3, "dev")
+    last_on_dev = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance?branch=dev")
+    last_on_main = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance")
     upstream = _get(catalog, f"/management/v1/table/{_DERIVED}/upstream")
     [via_dev] = [link for link in upstream["links"] if link["input"] == catalog.uuid("table", _REF, "alice")]
 
     assert recut_with_no_commit == [(404, 11), (404, 22)]
     assert (inserted["version"], newest["job"], [entry["name"] for entry in newest["inputs"]], newest["branch"]) == (2, "recut", [_RAW], "dev")
     assert earlier == (404, 11)
+    refusal = unwritten.json()
+    assert (unwritten.status_code, refusal.get("code"), refusal.get("detail")) == (404, 11, f"no write of branch dev of {_DERIVED} is recorded")
+    assert last_on_dev == newest
+    assert (last_on_main["version"], last_on_main["job"], last_on_main.get("branch")) == (1, "clean", None)
     assert (via_dev["commit"]["ref"], via_dev["commit"]["version"], via_dev["commit"]["job"]) == ("dev", 3, "patch-again")
 
 
 def test_a_tables_history_names_who_committed_each_version_of_main_and_pages_below_its_bound(catalog: GovernedCatalog) -> None:
-    """A branch has a version of the same number, whose author must not be named for main's."""
+    """A branch has a version of the same number, whose author and operation must not be named for main's.
+
+    Lance calls a merge that only inserts an `Update`, so a version keeps the catalog's name for its operation beside Lance's.
+    """
     on_dev = {"params": {"branch": "dev"}, "content": _rows(3)}
+    merge = {"on": "id", "when_not_matched_insert_all": "true"}
     _create(catalog, _RAW)
     catalog.ok(f"/v1/table/{_RAW}/branches/create", "alice", json={"name": "dev"})
     catalog.ok(f"/v1/table/{_RAW}/insert", "alice", **on_dev, headers=_run("patch"))
-    catalog.ok(f"/v1/table/{_RAW}/insert", "alice", content=_rows(4), headers=_ARROW)
+    catalog.ok(f"/v1/table/{_RAW}/merge_insert", "alice", params=merge, content=_rows(4), headers=_ARROW)
     catalog.ok(f"/v1/table/{_RAW}/insert", "alice", content=_rows(5), headers=_run("clean"))
 
     first = _get(catalog, f"/management/v1/table/{_RAW}/history?limit=2")
@@ -281,6 +296,11 @@ def test_a_tables_history_names_who_committed_each_version_of_main_and_pages_bel
         [(1, "dex~alice", None, None)],
         False,
     )
+    assert [(row["version"], row["operation"], row.get("recorded_operation")) for row in first["versions"] + rest["versions"]] == [
+        (3, "Append", "insert"),
+        (2, "Update", "merge_insert"),
+        (1, "Overwrite", "create_table"),
+    ]
     assert [(answer.status_code, answer.json()["code"]) for answer in refused] == [(400, 13), (400, 13)]
 
 

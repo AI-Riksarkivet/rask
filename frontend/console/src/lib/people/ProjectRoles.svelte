@@ -2,7 +2,7 @@
 	// A project's roles, with the controls the reader may use to create, describe, fill and delete them. A role that git
 	// declares has none.
 	import { ChevronRight, Pencil, Trash2 } from '@lucide/svelte';
-	import ConfirmWrite from '#lib/ConfirmWrite.svelte';
+	import ConfirmByName from '#lib/ConfirmByName.svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as Collapsible from '@ui-kit/core/collapsible';
 	import * as Field from '@ui-kit/core/field';
@@ -67,7 +67,7 @@
 			} else
 				message = {
 					ok: false,
-					text: refusedInWords(res.status, res.detail, `Creating role ${wanted}`),
+					text: refusedInWords(res, `Creating role ${wanted}`),
 				};
 		} finally {
 			busy = false;
@@ -84,37 +84,35 @@
 			name: role.name,
 			description: text || null,
 		});
-		if (!res.ok)
-			return refusedInWords(
-				res.status,
-				res.detail,
-				`Changing the description of role ${role.name}`,
-			);
+		if (!res.ok) return refusedInWords(res, `Changing the description of role ${role.name}`);
 		message = { ok: true, text: `Changed the description of role ${role.name}.` };
 		return null;
 	}
 
 	/** The role whose delete is asked about. */
 	let ending = $state.raw<ProjectRole | null>(null);
+	let endOpen = $state(false);
+	let endError = $state<string | null>(null);
 	function askDelete(role: ProjectRole): void {
 		ending = role;
+		endError = null;
+		endOpen = true;
 		message = null;
 	}
-	async function end(role: ProjectRole): Promise<void> {
-		if (busy) return;
+	async function end(): Promise<void> {
+		if (busy || ending === null) return;
+		const role = ending;
 		busy = true;
+		endError = null;
 		try {
 			const res = await deleteRole({ project, role: role.id, name: role.name });
-			if (res.ok)
+			if (res.ok) {
+				endOpen = false;
 				message = {
 					ok: true,
 					text: `Deleted role ${role.name} (${res.data.tuples_revoked} grants revoked).`,
 				};
-			else
-				message = {
-					ok: false,
-					text: roleRefusedInWords(res.status, res.detail, `Deleting role ${role.name}`),
-				};
+			} else endError = roleRefusedInWords(res, `Deleting role ${role.name}`);
 		} finally {
 			busy = false;
 		}
@@ -238,12 +236,14 @@
 	/>
 {/if}
 
-<ConfirmWrite
-	bind:about={ending}
-	title={({ name }) => `Delete role ${name}?`}
-	actionLabel={() => 'Delete'}
+<ConfirmByName
+	bind:open={endOpen}
+	title="Delete role {ending?.name ?? ''}"
+	name={ending?.name ?? ''}
+	actionLabel="Delete role"
 	{busy}
+	error={endError}
 	onconfirm={end}
 >
 	Whoever is in it leaves it, and every grant made to it is revoked.
-</ConfirmWrite>
+</ConfirmByName>

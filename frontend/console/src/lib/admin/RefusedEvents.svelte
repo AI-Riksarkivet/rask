@@ -8,7 +8,7 @@
 	import { formatRelative, formatZoned } from '@ui-kit/core/utils';
 	import { RefreshCw } from '@lucide/svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { failedInWords } from '#lib/projects.ts';
+	import { failedInWords } from '#lib/failed-in-words.ts';
 	import {
 		fetchRefusedEvents,
 		retryRefusedEvent,

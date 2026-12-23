@@ -53,6 +53,7 @@ from catalog.core.store_endpoint import names_the_estate_store, require_estate_s
 from catalog.core.vending import CredentialVendor, role_session_name
 from catalog.schemas import (
     CreateWarehouseRequest,
+    DeleteProfile,
     DeleteWarehouseResponse,
     ProtectionResponse,
     SetProtectionRequest,
@@ -175,7 +176,7 @@ async def create_warehouse(
     record = await establish_warehouse(
         request, context, body, wanted=wanted, database=database, control=control, vendor=vendor, author=author_of(context.token)
     )
-    return WarehouseResponse.of(record)
+    return WarehouseResponse.of(record, estate=context.settings.trash_grace_days)
 
 
 def wanted_warehouse(settings: Settings, body: CreateWarehouseRequest) -> WantedWarehouse:
@@ -303,8 +304,14 @@ async def _establish(
     return await _write(request, context, wanted, database=database, author=author, judged=held, owe=owe)
 
 
-#: The settings a create may change on a warehouse that stands, as the API names them. Protection has events of its own.
-_SETTINGS: Final = ("delete_profile", "endpoint", "managed_by")
+def _settings(record: WarehouseRecord) -> dict[str, Any]:
+    """The settings a create may change on a warehouse that stands, as the API names them. Protection has events of its own."""
+    own = DeleteProfile.own(record)
+    return {
+        "delete_profile": None if own is None else own.model_dump(mode="json"),
+        "endpoint": record.endpoint,
+        "managed_by": record.managed_by or "self",
+    }
 
 
 def _changed_settings(replaced: WarehouseRecord, record: WarehouseRecord) -> dict[str, dict[str, Any]]:
@@ -312,8 +319,8 @@ def _changed_settings(replaced: WarehouseRecord, record: WarehouseRecord) -> dic
 
     None of them is a secret: an endpoint that carries a credential is refused before the row is written.
     """
-    before, after = (WarehouseResponse.of(each).model_dump(mode="json", include=set(_SETTINGS)) for each in (replaced, record))
-    changed = [name for name in _SETTINGS if before[name] != after[name]]
+    before, after = _settings(replaced), _settings(record)
+    changed = [name for name in before if before[name] != after[name]]
     if not changed:
         return {}
     return {"before": {name: before[name] for name in changed}, "after": {name: after[name] for name in changed}}
@@ -609,7 +616,8 @@ async def list_warehouses(
         after=tokens.read(_LISTING, page_token, ListingKey),
         limit=limit,
     )
-    return WarehouseListing(warehouses=[WarehouseResponse.of(record) for record in page], page_token=tokens.seal(_LISTING, last))
+    estate = context.settings.trash_grace_days
+    return WarehouseListing(warehouses=[WarehouseResponse.of(record, estate=estate) for record in page], page_token=tokens.seal(_LISTING, last))
 
 
 @management_router.get("/{warehouse_id}", response_model_exclude_none=True)
@@ -624,7 +632,7 @@ async def get_warehouse(*, warehouse_id: str, context: AuthzContextDep, database
     await admit_read(context, verb=DECLARES_WAREHOUSES, at_its_door=may_read, standing=standing)
     if (record := await standing()) is None:
         raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
-    return WarehouseResponse.of(record)
+    return WarehouseResponse.of(record, estate=context.settings.trash_grace_days)
 
 
 @management_router.get("/{warehouse_id}/trash", response_model_exclude_none=True)
@@ -700,7 +708,7 @@ async def _set_warehouse_status(
 
     await admit_change(context, manager=record.managed_by, obj=fga_ids.warehouse_object(warehouse_id), verb=DECLARES_WAREHOUSES, at_its_door=may_create)
     updated = await change_warehouse_status(database, control, warehouse_id, status=status, actor=actor_of(context.token), judged=record)
-    return WarehouseResponse.of(updated)
+    return WarehouseResponse.of(updated, estate=context.settings.trash_grace_days)
 
 
 async def change_warehouse_status(
@@ -823,14 +831,14 @@ async def release_warehouse(
     warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
     """
     if record.managed_by is None:
-        return WarehouseResponse.of(record)
+        return WarehouseResponse.of(record, estate=context.settings.trash_grace_days)
     async with database.writing() as session:
         released = await warehouses.release(session, record.id)
         await declaration.forget_grants_on(session, fga_ids.warehouse_object(record.id))
     if released is None:
         raise WarehouseNotFoundError(f"warehouse not found: {record.id}")
     log.info("warehouse_released", extra={"warehouse": record.id, "by": caller_subject(context.token)})
-    return WarehouseResponse.of(released)
+    return WarehouseResponse.of(released, estate=context.settings.trash_grace_days)
 
 
 @management_router.post("/{warehouse_id}/protection", response_model_exclude_none=True)
@@ -965,11 +973,11 @@ async def delete_warehouse(
     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
     first attempt finished: look at the warehouse, then use a new key.
 
-    Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
-    or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-    `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
-    when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
-    changing or deleting it.
+    Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it or something
+    in it is protected, which `protected` in the error names, or when it still holds something, which `holds` lists:
+    namespaces, tables, objects in the trash, or, without `purge_bucket`, data of dropped tables that is still to be
+    deleted. A purge of a bucket that exists is refused with 409 when a clone outside the warehouse reads one of its
+    tables. 409 with code 14 means that another request is creating, changing or deleting it.
 
     A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
     delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,

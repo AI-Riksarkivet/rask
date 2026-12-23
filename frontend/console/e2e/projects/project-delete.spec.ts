@@ -1,9 +1,9 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { calls, seed as seedFor } from '../mock-client';
 
-// Deleting a project. The catalog refuses while the project has warehouses and offers no cascade, so the dialog must link
-// to each warehouse.
+// Deleting a project, for which its name is typed. The catalog refuses while the project has warehouses and offers no
+// cascade, so the page offers no delete then, and the dialog links to each warehouse that the refusal names.
 
 /** The catalog's 409 for a project with warehouses. The links come from `holds`. */
 const HELD_BY_WAREHOUSES = {
@@ -30,6 +30,7 @@ const PROTECTED = {
 		title: 'ProtectedContainerError',
 		status: 409,
 		code: 3,
+		protected: 'acme',
 		detail:
 			"project 'acme' is protected against deletion. Pass force=true to override (protection only " +
 			'— the same authorization is still required), or clear the flag first.',
@@ -47,13 +48,17 @@ const seed = (page: Page, routes: Record<string, unknown>): Promise<void> =>
 const deletePaths = async (page: Page): Promise<string[]> =>
 	(await calls(page, token)).filter((c) => c.method === 'DELETE').map((c) => c.path);
 
-async function openDeleteDialog(page: Page, project: string) {
-	await page.goto(`/projects/${project}`);
+async function openDeleteDialog(page: Page) {
+	await page.goto('/projects/acme');
 	await page.getByRole('button', { name: 'Delete project' }).click();
-	const dialog = page.getByRole('alertdialog');
+	const dialog = page.getByRole('alertdialog', { name: 'Delete the project acme' });
 	await expect(dialog).toBeVisible();
 	return dialog;
 }
+
+const nameField = (dialog: Locator) => dialog.getByLabel('Type acme to confirm');
+const submit = (dialog: Locator) => dialog.getByRole('button', { name: 'Delete project' });
+const FORCE = 'Delete it although it is protected';
 
 test.beforeEach(async ({ context, page }, testInfo) => {
 	token = `${TOKEN.admin}:${testInfo.testId}`;
@@ -61,134 +66,133 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await seed(page, { 'GET /management/v1/me': ME_ADMIN });
 });
 
-test('a 409 names the blocking warehouses and renders each as a link to its catalog page', async ({
+test('a project that still has warehouses is not offered for deletion, and says why', async ({
 	page,
 }) => {
 	await seed(page, {
 		'GET /management/v1/projects/acme': {
-			project: 'acme',
+			...EMPTY_PROJECT,
 			warehouses: [
 				{ id: 'acme-wh', bucket: 'acme-bucket', status: 'active' },
 				{ id: 'acme-gold', bucket: 'gold-bucket', status: 'active' },
 			],
-			admins: ['user:alice'],
 		},
-		'DELETE /management/v1/projects/acme': HELD_BY_WAREHOUSES,
 	});
-	const dialog = await openDeleteDialog(page, 'acme');
-	await dialog.getByRole('button', { name: 'Delete acme' }).click();
-
-	for (const id of ['acme-gold', 'acme-wh']) {
-		const link = dialog.locator(`a[href="/projects/acme/warehouses/${id}"]`);
-		await expect(link).toBeVisible();
-	}
-	await expect(dialog).toContainText('There is deliberately no cascade here');
-	await expect(dialog.getByRole('button', { name: 'Delete acme' })).toBeDisabled();
-	// `force` overrides the protection only, so this refusal must not offer it.
-	await expect(dialog.getByLabel('Override deletion protection')).toHaveCount(0);
-	expect(await deletePaths(page)).toEqual(['/management/v1/projects/acme']);
+	await page.goto('/projects/acme');
+	const del = page.getByRole('button', { name: 'Delete project' });
+	await expect(del).toBeDisabled();
+	await expect(del).toHaveAccessibleDescription(
+		'It still has 2 warehouses. Delete each of them first: a project is deleted only once it has none.',
+	);
 });
 
-test('a successful delete toasts the response’s grant count and lands back on the gallery', async ({
+test('a refusal over warehouses links to each one, and does not outlive the dialog it was made in', async ({
 	page,
 }) => {
+	// The warehouses were made after the page read the project.
+	await seed(page, {
+		'GET /management/v1/projects/acme': EMPTY_PROJECT,
+		'DELETE /management/v1/projects/acme': HELD_BY_WAREHOUSES,
+	});
+	const dialog = await openDeleteDialog(page);
+	await nameField(dialog).fill('acme');
+	await submit(dialog).click();
+
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Not deleted: the project still has warehouses.',
+	);
+	const hold = dialog.getByTestId('delete-hold');
+	await expect(hold).toHaveText('Delete these first: acme-gold and acme-wh.');
+	for (const id of ['acme-gold', 'acme-wh'])
+		await expect(hold.getByRole('link', { name: id })).toHaveAttribute(
+			'href',
+			`/projects/acme/warehouses/${id}`,
+		);
+	// `force` overrides the protection only, so this refusal must not offer it.
+	await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+	expect(await deletePaths(page)).toEqual(['/management/v1/projects/acme']);
+
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(dialog).toBeHidden();
+	await page.getByRole('button', { name: 'Delete project' }).click();
+	await expect(dialog).toBeVisible();
+	await expect(hold).toHaveCount(0);
+	await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
+test('a delete waits for the project’s name, and lands back on the gallery', async ({ page }) => {
 	await seed(page, {
 		'GET /management/v1/projects/acme': EMPTY_PROJECT,
 		'DELETE /management/v1/projects/acme': { project: 'acme', tuples_revoked: 4 },
 		// Read after the delete.
 		'GET /management/v1/projects': { projects: [{ project: 'beta', warehouses: [], admins: [] }] },
 	});
-	const dialog = await openDeleteDialog(page, 'acme');
-	await dialog.getByRole('button', { name: 'Delete acme' }).click();
+	const dialog = await openDeleteDialog(page);
+	await expect(submit(dialog)).toBeDisabled();
+	await nameField(dialog).fill('acm');
+	await expect(submit(dialog)).toBeDisabled();
+	await nameField(dialog).fill('acme');
+	await submit(dialog).click();
 
-	// The number is the answer's `tuples_revoked`.
-	await expect(page.getByText('Project acme retired — 4 grants revoked.')).toBeVisible();
+	await expect(page.getByText('Deleted the project acme', { exact: true })).toBeVisible();
 	await expect(page).toHaveURL(/\/projects$/);
 	await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
 	await expect(page.locator('a[href="/projects/acme"]')).toHaveCount(0);
 });
 
-test('force is offered ONLY for a protected project, and rides the wire as ?force=true', async ({
+test('force is offered only once protection stopped the delete, and is sent as ?force=true', async ({
 	page,
 }) => {
-	// The first delete is refused and the one with `force` succeeds.
 	await seed(page, {
 		'GET /management/v1/projects/acme': EMPTY_PROJECT,
 		'DELETE /management/v1/projects/acme': PROTECTED,
 		'DELETE /management/v1/projects/acme?force=true': { project: 'acme', tuples_revoked: 1 },
 	});
-	const dialog = await openDeleteDialog(page, 'acme');
-	await expect(dialog.getByLabel('Override deletion protection')).toHaveCount(0);
+	const dialog = await openDeleteDialog(page);
+	const force = dialog.getByRole('checkbox', { name: FORCE });
+	await expect(force).toHaveCount(0);
 
-	await dialog.getByRole('button', { name: 'Delete acme' }).click();
-	await expect(dialog).toContainText('is protected against deletion');
-	const override = dialog.getByLabel('Override deletion protection');
-	await expect(override).toBeVisible();
-	await expect(dialog).toContainText('never authorization');
-	await override.check();
+	await nameField(dialog).fill('acme');
+	await submit(dialog).click();
+	await expect(dialog.getByRole('alert')).toHaveText('Not deleted: the project is protected.');
+	await force.check();
 
-	await dialog.getByRole('button', { name: 'Force delete acme' }).click();
-	await expect(page.getByText('Project acme retired — 1 grant revoked.')).toBeVisible();
+	await submit(dialog).click();
+	await expect(page.getByText('Deleted the project acme', { exact: true })).toBeVisible();
 	expect(await deletePaths(page)).toEqual([
 		'/management/v1/projects/acme',
 		'/management/v1/projects/acme?force=true',
 	]);
 });
 
-test('a refusal does not outlive the dialog it was made in', async ({ page }) => {
-	// The refusal disables the button, so if it stayed, the project could not be deleted after its warehouses were.
-	await seed(page, {
-		'GET /management/v1/projects/acme': {
-			project: 'acme',
-			warehouses: [{ id: 'acme-wh', bucket: 'acme-bucket', status: 'active' }],
-			admins: ['user:alice'],
-		},
-		'DELETE /management/v1/projects/acme': HELD_BY_WAREHOUSES,
-	});
-	const dialog = await openDeleteDialog(page, 'acme');
-	await dialog.getByRole('button', { name: 'Delete acme' }).click();
-	await expect(dialog.locator('a[href="/projects/acme/warehouses/acme-wh"]')).toBeVisible();
-
-	await dialog.getByRole('button', { name: 'Close' }).click();
-	await expect(dialog).toBeHidden();
-
-	await page.getByRole('button', { name: 'Delete project' }).click();
-	const reopened = page.getByRole('alertdialog');
-	await expect(reopened).toBeVisible();
-	await expect(reopened.locator('a[href^="/projects/acme/warehouses/"]')).toHaveCount(0);
-	await expect(reopened.getByRole('button', { name: 'Delete acme' })).toBeEnabled();
-});
-
-test('a force opt-in does not survive the dialog it was made in', async ({ page }) => {
+test('a choice to force does not survive the dialog it was made in', async ({ page }) => {
 	await seed(page, {
 		'GET /management/v1/projects/acme': EMPTY_PROJECT,
 		'DELETE /management/v1/projects/acme': PROTECTED,
 		'DELETE /management/v1/projects/acme?force=true': { project: 'acme', tuples_revoked: 1 },
 	});
-	const dialog = await openDeleteDialog(page, 'acme');
-	await dialog.getByRole('button', { name: 'Delete acme' }).click();
-	await expect(dialog).toContainText('is protected against deletion');
-	await dialog.getByLabel('Override deletion protection').check();
-
+	const dialog = await openDeleteDialog(page);
+	await nameField(dialog).fill('acme');
+	await submit(dialog).click();
+	await dialog.getByRole('checkbox', { name: FORCE }).check();
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
 	await expect(dialog).toBeHidden();
 
-	// An override chosen in a dialog that was cancelled must not still be chosen.
 	await page.getByRole('button', { name: 'Delete project' }).click();
-	const reopened = page.getByRole('alertdialog');
-	await expect(reopened).toBeVisible();
-	await expect(reopened.getByLabel('Override deletion protection')).toHaveCount(0);
-	await expect(reopened.getByRole('button', { name: 'Force delete acme' })).toHaveCount(0);
-
-	await reopened.getByRole('button', { name: 'Delete acme' }).click();
-	await expect(reopened).toContainText('is protected against deletion');
+	await expect(submit(dialog)).toBeDisabled();
+	await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+	await nameField(dialog).fill('acme');
+	await submit(dialog).click();
+	await expect(dialog.getByRole('alert')).toBeVisible();
 	expect(await deletePaths(page)).toEqual([
 		'/management/v1/projects/acme',
 		'/management/v1/projects/acme',
 	]);
 });
 
-test('a 404 is rendered as the no-oracle refusal it is, not as "deleted"', async ({ page }) => {
+test('a 404 says that the project is gone or not the reader’s to delete, never that it was deleted', async ({
+	page,
+}) => {
 	// The catalog answers 404 for a project that does not exist and for one that is not the caller's, so that nobody can
 	// find out which projects exist. The page must not guess which of the two it was.
 	await seed(page, {
@@ -198,13 +202,14 @@ test('a 404 is rendered as the no-oracle refusal it is, not as "deleted"', async
 			body: { detail: 'project not found: acme' },
 		},
 	});
-	const dialog = await openDeleteDialog(page, 'acme');
-	await dialog.getByRole('button', { name: 'Delete acme' }).click();
+	const dialog = await openDeleteDialog(page);
+	await nameField(dialog).fill('acme');
+	await submit(dialog).click();
 
-	await expect(dialog).toContainText('either no longer exists or you do not administer it');
-	await expect(dialog).toContainText('project not found: acme');
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Not deleted: the project is gone, or you may not delete it. Only an admin of it may.',
+	);
 	await expect(page).toHaveURL(/\/projects\/acme$/);
-	await expect(page.getByText(/retired —/)).toHaveCount(0);
 });
 
 test('a project git declares says so, and offers neither its delete nor its policy', async ({

@@ -1,10 +1,10 @@
 <script lang="ts">
 	// How a table's schema differs between two versions of its main branch.
-	import * as Alert from '@ui-kit/core/alert';
 	import * as DiffTable from '@ui-kit/core/diff-table';
 	import * as Field from '@ui-kit/core/field';
 	import { Select } from '@ui-kit/core/select';
 	import { Spinner } from '@ui-kit/core/spinner';
+	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { fetchSchemaAt } from '../remote/table-health.api';
 	import { schemaDiff } from './schema-diff';
 
@@ -34,16 +34,21 @@
 	const afterRead = $derived(to === '' ? null : fetchSchemaAt({ table, version: Number(to) }));
 	const before = $derived(beforeRead?.current);
 	const after = $derived(afterRead?.current);
-	const failed = $derived(before && !before.ok ? before : after && !after.ok ? after : null);
+	/** The first of the two that could not be read. */
+	const failed = $derived.by(() => {
+		if (beforeRead !== null && before?.ok === false)
+			return { version: from, failure: before, read: beforeRead };
+		if (afterRead !== null && after?.ok === false)
+			return { version: to, failure: after, read: afterRead };
+		return null;
+	});
 	const rows = $derived(before?.ok && after?.ok ? schemaDiff(before.data, after.data) : null);
 </script>
 
-<section aria-labelledby="schema-diff-heading" class="mt-6 flex flex-col gap-3">
+<section aria-labelledby="schema-diff-heading" class="flex flex-col gap-3">
 	<h3 id="schema-diff-heading" class="text-sm">Schema changes between two versions</h3>
 	{#if versionOptions.length < 2}
-		<p class="text-muted-foreground text-sm">
-			The log has read fewer than two versions, so there is nothing to compare yet.
-		</p>
+		<p class="text-muted-foreground text-sm">There is no second version to compare with yet.</p>
 	{:else}
 		<div class="flex flex-wrap items-end gap-3">
 			<Field.Root label="From version">
@@ -68,13 +73,11 @@
 			</Field.Root>
 		</div>
 		{#if failed}
-			<Alert.Root variant="destructive" size="sm">
-				<Alert.Title>
-					{failed.status === 403
-						? 'You may not read this table’s schema at that version.'
-						: `The schema could not be read (HTTP ${failed.status}${failed.detail ? ` — ${failed.detail}` : ''}).`}
-				</Alert.Title>
-			</Alert.Root>
+			<ReadFailed
+				what="The columns of v{failed.version}"
+				failure={failed.failure}
+				onretry={() => void failed.read.refresh()}
+			/>
 		{:else if rows === null}
 			<Spinner label="Reading the two schemas…" showLabel />
 		{:else}

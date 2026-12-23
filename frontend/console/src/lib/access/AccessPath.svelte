@@ -1,6 +1,6 @@
 <script lang="ts">
 	// The way from a person to an object, one step after the other.
-	import ObjectChip from './ObjectChip.svelte';
+	import ObjectChip from '#lib/ObjectChip.svelte';
 	import type { Step } from './way-words.ts';
 
 	let { steps }: { steps: readonly Step[] } = $props();

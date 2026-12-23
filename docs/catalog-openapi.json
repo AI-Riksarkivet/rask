@@ -8292,6 +8292,28 @@
             ],
             "title": "Author"
           },
+          "files": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files"
+          },
+          "files_changed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files Changed"
+          },
           "job": {
             "anyOf": [
               {
@@ -8335,6 +8357,17 @@
               }
             ],
             "title": "Predicate"
+          },
+          "recorded_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recorded Operation"
           },
           "rows": {
             "anyOf": [
@@ -9044,6 +9077,16 @@
               }
             ]
           },
+          "last_removal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MaintenanceRemoval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "outcome": {
             "enum": [
               "ok",
@@ -9304,10 +9347,15 @@
             },
             "title": "Branches",
             "type": "array"
+          },
+          "grace_days": {
+            "title": "Grace Days",
+            "type": "number"
           }
         },
         "required": [
-          "branches"
+          "branches",
+          "grace_days"
         ],
         "title": "ListDeletedTableBranchesResponse",
         "type": "object"
@@ -9742,6 +9790,33 @@
             "$ref": "#/components/schemas/OptimizeIndicesJob"
           }
         ]
+      },
+      "MaintenanceRemoval": {
+        "description": "What one maintenance pass removed from a table and its branches.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "bytes": {
+            "minimum": 0.0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "versions": {
+            "minimum": 0.0,
+            "title": "Versions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "versions",
+          "bytes"
+        ],
+        "title": "MaintenanceRemoval",
+        "type": "object"
       },
       "ManagedAccessRequest": {
         "additionalProperties": false,
@@ -14767,6 +14842,9 @@
               }
             ]
           },
+          "effective_delete_profile": {
+            "$ref": "#/components/schemas/DeleteProfile"
+          },
           "endpoint": {
             "anyOf": [
               {
@@ -14831,7 +14909,8 @@
           "root_uri",
           "project",
           "status",
-          "created_at"
+          "created_at",
+          "effective_delete_profile"
         ],
         "title": "WarehouseResponse",
         "type": "object"
@@ -22329,7 +22408,7 @@
     },
     "/management/v1/projects/{project_id}": {
       "delete": {
-        "description": "Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.\n\nRequires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with\n`can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.\n\nRefused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which\n`holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with\n`DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.\n\nIf the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only\nthe caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can\nfinish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same\n`Idempotency-Key` is answered as the first was and deletes nothing.",
+        "description": "Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.\n\nRequires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with\n`can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.\n\nRefused with 409 while the project is protected, unless `force=true` (`protected` in the answer is its id), and while\nit still has warehouses, which `holds` names. A deleted warehouse whose bucket still holds its data counts too.\nDelete each with `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the\nproject.\n\nIf the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only\nthe caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can\nfinish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same\n`Idempotency-Key` is answered as the first was and deletes nothing.",
         "operationId": "DeleteProject",
         "parameters": [
           {
@@ -25085,7 +25164,7 @@
     },
     "/management/v1/table/{id}/branches/deleted/list": {
       "post": {
-        "description": "List the deleted branches of the table that can still be restored, each with the time it is deleted for good.\n\nRequires `can_get_metadata`.",
+        "description": "List the deleted branches of the table that can still be restored, each with the time it is deleted for good.\n\n`grace_days` is for how many days a branch deleted now can be restored, 0 when it is deleted for good. While an\nerasure of the table is open, a deleted branch is gone at once whatever `grace_days` says.\n\nRequires `can_get_metadata`.",
         "operationId": "ListDeletedTableBranches",
         "parameters": [
           {
@@ -27426,7 +27505,7 @@
     },
     "/management/v1/table/{id}/provenance": {
       "get": {
-        "description": "Describe the commit that made one version of a table, and the tables it read.\n\nRequires `can_get_metadata` on the table. Tables the caller may not see are left out, and `complete` is then false. A\nbranch that was deleted and created again under its name answers only for the versions it has had since.\n\nRefused with 404 when the table has no such branch or no commit of that version is recorded, and with 503 when the\ntable's branches cannot be read.",
+        "description": "Describe the commit that made one version of a table, and the tables it read.\n\nWithout `version`, the answer is the table's last write: the newest recorded commit that changed its rows or columns,\npassing over index changes, compactions and metadata changes.\n\nRequires `can_get_metadata` on the table. Tables the caller may not see are left out, and `complete` is then false. A\nbranch that was deleted and created again under its name answers only for the versions it has had since.\n\nRefused with 404 when the table has no such branch or no such commit is recorded, and with 503 when the table's\nbranches cannot be read.",
         "operationId": "GetVersionProvenance",
         "parameters": [
           {
@@ -27439,16 +27518,23 @@
             }
           },
           {
-            "description": "The version whose commit to answer.",
+            "description": "The version whose commit to answer. Omit for the last commit that changed rows or columns.",
             "in": "query",
             "name": "version",
-            "required": true,
+            "required": false,
             "schema": {
-              "description": "The version whose commit to answer.",
-              "maximum": 9223372036854775807,
-              "minimum": 0,
-              "title": "Version",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "maximum": 9223372036854775807,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The version whose commit to answer. Omit for the last commit that changed rows or columns.",
+              "title": "Version"
             }
           },
           {
@@ -29740,7 +29826,7 @@
     },
     "/management/v1/warehouses/{warehouse_id}": {
       "delete": {
-        "description": "Delete a warehouse.\n\nRequires `can_administer` on its project. The warehouse must be empty and unprotected, unless the request says otherwise:\n\n- `cascade=true` removes its namespaces and tables with it, and what is in its trash can no longer be restored.\n- `purge_bucket=true` deletes the bucket and all its data for good. Without it the bucket and the data stay, and\n  both the id and the bucket stay reserved: creating the same warehouse again brings it back, and deleting it again\n  with `purge_bucket=true` frees them.\n- `force=true` also deletes a protected warehouse and, with `cascade=true`, the protected namespaces and tables in\n  it.\n\nA warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when\nit is empty: these three options are refused with 400 for it.\n\nWhen the object store says that the warehouse's bucket does not exist, `cascade=true` removes the tables, grants and\ntrash from the catalog's own records, and `bucket_missing` in the answer is true. Data of dropped tables that was still\nto be deleted is gone with the bucket and does not hold the delete. `purge_bucket=true` then finds nothing to delete, and\nfrees the id and the bucket. While the store does not answer, or refuses the catalog, nothing is deleted.\n\nA table that the catalog records and the bucket no longer lists, as when the bucket was deleted and made again, is\nremoved the same way with `cascade=true`. Without it the delete is refused with 409, and `holds` names the table, or\nonly the namespaces that the bucket does list when there are any.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the\nfirst attempt finished: look at the warehouse, then use a new key.\n\nRefused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected\nor still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without\n`purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409\nwhen a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,\nchanging or deleting it.\n\nA refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A\ndelete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,\n`tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send\nthe request again to finish.",
+        "description": "Delete a warehouse.\n\nRequires `can_administer` on its project. The warehouse must be empty and unprotected, unless the request says otherwise:\n\n- `cascade=true` removes its namespaces and tables with it, and what is in its trash can no longer be restored.\n- `purge_bucket=true` deletes the bucket and all its data for good. Without it the bucket and the data stay, and\n  both the id and the bucket stay reserved: creating the same warehouse again brings it back, and deleting it again\n  with `purge_bucket=true` frees them.\n- `force=true` also deletes a protected warehouse and, with `cascade=true`, the protected namespaces and tables in\n  it.\n\nA warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when\nit is empty: these three options are refused with 400 for it.\n\nWhen the object store says that the warehouse's bucket does not exist, `cascade=true` removes the tables, grants and\ntrash from the catalog's own records, and `bucket_missing` in the answer is true. Data of dropped tables that was still\nto be deleted is gone with the bucket and does not hold the delete. `purge_bucket=true` then finds nothing to delete, and\nfrees the id and the bucket. While the store does not answer, or refuses the catalog, nothing is deleted.\n\nA table that the catalog records and the bucket no longer lists, as when the bucket was deleted and made again, is\nremoved the same way with `cascade=true`. Without it the delete is refused with 409, and `holds` names the table, or\nonly the namespaces that the bucket does list when there are any.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the\nfirst attempt finished: look at the warehouse, then use a new key.\n\nRefused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it or something\nin it is protected, which `protected` in the error names, or when it still holds something, which `holds` lists:\nnamespaces, tables, objects in the trash, or, without `purge_bucket`, data of dropped tables that is still to be\ndeleted. A purge of a bucket that exists is refused with 409 when a clone outside the warehouse reads one of its\ntables. 409 with code 14 means that another request is creating, changing or deleting it.\n\nA refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A\ndelete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,\n`tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send\nthe request again to finish.",
         "operationId": "DeleteWarehouse",
         "parameters": [
           {
@@ -31617,7 +31703,7 @@
     },
     "/v1/namespace/{id}/drop": {
       "post": {
-        "description": "Drop a namespace, and with `behavior` `Cascade` everything in it.\n\nRequires `can_delete` on the namespace. `behavior` is `Restrict`, the default, which drops only an empty namespace,\nor `Cascade`.\n\nA caller who can see a namespace or the warehouse above the name is refused with 404 when the namespace does not exist,\nand with `mode` `Skip` is answered success instead, and nothing is dropped. A namespace that exists and that the caller\ncannot see is answered the same, so to learn that a namespace is gone, look for it. A caller who sees nothing above the\nname is refused with 403 either way.\n\nWhere the warehouse has a recovery window, a `Cascade` can be undone until it ends: the namespace and all it held go to\nthe trash, and `transaction_id` names each table's later deletion. `purge=true` deletes them now and needs\n`can_skip_recovery_window` on the namespace. A `Cascade` that fails part way leaves what it had not reached; send it\nagain to finish.\n\nA namespace that is protected, or whose `Cascade` would reach something protected, is refused with 409 unless\n`force=true`, which for what is inside it needs `can_override_descendant_protection` on the namespace.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the\nfirst attempt finished: look at the namespace, then use a new key.\n\nAlso refused with 403 at the root, and with 409 (code 3) when a `Restrict` finds the namespace not empty, or when\ndropped objects could still be restored into a namespace this drop ends for good. `holds` names those objects.\nRestore them first, or hold `can_skip_recovery_window`. Refused with 409 (code 14), to be sent again, while another\nrequest is dropping the namespace, and for about 15 minutes after one that stopped before it was done. A drop that\ncan be undone is refused the same way while a namespace above this one, or one inside it, is being dropped.",
+        "description": "Drop a namespace, and with `behavior` `Cascade` everything in it.\n\nRequires `can_delete` on the namespace. `behavior` is `Restrict`, the default, which drops only an empty namespace,\nor `Cascade`.\n\nA caller who can see a namespace or the warehouse above the name is refused with 404 when the namespace does not exist,\nand with `mode` `Skip` is answered success instead, and nothing is dropped. A namespace that exists and that the caller\ncannot see is answered the same, so to learn that a namespace is gone, look for it. A caller who sees nothing above the\nname is refused with 403 either way.\n\nWhere the warehouse has a recovery window, a `Cascade` can be undone until it ends: the namespace and all it held go to\nthe trash, and `transaction_id` names each table's later deletion. `purge=true` deletes them now and needs\n`can_skip_recovery_window` on the namespace. A `Cascade` that fails part way leaves what it had not reached; send it\nagain to finish.\n\nA namespace that is protected, or whose `Cascade` would reach something protected, is refused with 409, the object\nnamed as `protected`, unless `force=true`, which for what is inside it needs `can_override_descendant_protection` on\nthe namespace.\n\nSend an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with\nthe first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the\nfirst attempt finished: look at the namespace, then use a new key.\n\nAlso refused with 403 at the root, and with 409 (code 3) when a `Restrict` finds the namespace not empty, or when\ndropped objects could still be restored into a namespace this drop ends for good. `holds` names those objects.\nRestore them first, or hold `can_skip_recovery_window`. Refused with 409 (code 14), to be sent again, while another\nrequest is dropping the namespace, and for about 15 minutes after one that stopped before it was done. A drop that\ncan be undone is refused the same way while a namespace above this one, or one inside it, is being dropped.",
         "operationId": "DropNamespace",
         "parameters": [
           {

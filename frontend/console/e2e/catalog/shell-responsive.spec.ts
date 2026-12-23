@@ -1,5 +1,6 @@
 import { test, expect, type Route, type Page } from '@playwright/test';
 import { MOCK_CATALOG } from '../admin/ports';
+import { warehouse } from '../warehouse';
 
 // The parts that `AppShell` gives every page, at several window widths: the page never scrolls sideways, the account
 // button never covers the breadcrumb, and every page has the same sidebar.
@@ -25,14 +26,7 @@ const TABLES = [
 ] as const;
 
 /** The lists find a table's project through its warehouse's record. */
-const WAREHOUSES = ['acme-bronze', 'acme-silver', 'acme-gold'].map((id) => ({
-	id,
-	project: 'acme',
-	bucket: id,
-	root_uri: `s3://${id}`,
-	status: 'active',
-	created_at: '2026-07-01T00:00:00Z',
-}));
+const WAREHOUSES = ['acme-bronze', 'acme-silver', 'acme-gold'].map((id) => warehouse(id));
 
 /** The table's own name, as a list shows it. */
 const leaf = (id: string): string => id.slice(id.lastIndexOf('$') + 1);

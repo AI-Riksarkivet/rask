@@ -10,6 +10,7 @@
 	import { Select } from '@ui-kit/core/select';
 	import { Textarea } from '@ui-kit/core/textarea';
 	import { untrack } from 'svelte';
+	import { writeFailed } from '#lib/write-failed.ts';
 	import type { CatalogResult } from './catalog';
 	import { setFieldMetadata, setTableProperties } from './remote/catalog.api';
 
@@ -63,15 +64,15 @@
 	const mayChange = (key: string): boolean =>
 		key.startsWith(CLASSIFYING) ? mayClassify : mayWrite;
 
-	const WRITER = 'writer access (can_write_data)';
+	const WRITER = 'that needs write access to it';
 	const needs = (key: string): string =>
 		key.startsWith(CLASSIFYING)
-			? 'classifier access (can_classify), and to set a value the right to apply it (can_apply)'
+			? 'that needs the right to classify it, and to set a value the right to apply that value'
 			: WRITER;
 
 	async function run(
 		fn: () => Promise<CatalogResult<unknown>>,
-		access: string,
+		rule: string,
 		ok?: () => void,
 	): Promise<void> {
 		if (busy) return;
@@ -83,9 +84,12 @@
 			if (res.ok) {
 				ok?.();
 				onchange();
-			} else if (res.status === 401) error = 'Sign in to edit properties.';
-			else if (res.status === 403) error = `Denied: this change needs ${access}.`;
-			else error = res.detail;
+			} else
+				error = writeFailed(res, {
+					act: 'change this table’s properties',
+					maybe: 'the properties may have changed',
+					rule,
+				});
 		} finally {
 			busy = false;
 		}

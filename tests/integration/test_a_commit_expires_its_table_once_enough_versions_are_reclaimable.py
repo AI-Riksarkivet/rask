@@ -7,19 +7,23 @@ import uuid
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import boto3
 import lance
+import psycopg
 import pyarrow as pa
 import pytest
 from lance_namespace import ServiceUnavailableError, connect
 from lance_namespace_urllib3_client.models import CreateNamespaceRequest, DescribeTableRequest, RegisterTableRequest
+from psycopg import sql
 from pydantic import SecretStr
 
 from lakehouse.database import Database
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.naming import UUID_PROPERTY
+from lakehouse.records.maintenance_outcomes import read_outcome
 from lakehouse.records.table_rows import TableRow
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
@@ -32,7 +36,7 @@ from maintenance.services.table_pass import TableTask, held_location, run_table_
 from tests import seeding
 from tests.integration.maintenance_vend_doors import CATALOG_URL, maintain_tier_door
 from tests.integration.store_requests import counted
-from tests.postgres_server import PostgresDatabase
+from tests.postgres_server import ROLES, PostgresDatabase
 
 
 WAREHOUSE = "lance_catalog"
@@ -156,10 +160,18 @@ def test_a_commits_pass_expires_its_table_only_at_the_threshold(
     assert (outcome.ended, len(lance.dataset(task.location, storage_options=store.in_clear()).versions())) == (None, kept)
 
 
+def _last_pass(database: Database, table_uuid: str) -> tuple[bool, str | None, int | None]:
+    """Returns whether the table's last pass was well, the step it failed at, and how many versions the last removal took."""
+    held = database.read_blocking(partial(read_outcome, table_uuid=table_uuid))
+    assert held is not None
+    return held.ok, held.failed_at, None if held.last_removal is None else held.last_removal.versions
+
+
 def test_a_pass_expiring_a_table_and_its_branch_asks_the_catalog_for_one_vend(
     *, bucket: str, postgres_database: PostgresDatabase, maintenance_database: Database, store: StorageOptions, settings: Callable[[], MaintenanceSettings]
 ) -> None:
-    """The table's credential covers its branches too, which lie under the same prefix."""
+    """The table's credential covers its branches too, which lie under the same prefix, and the pass records what it removed
+    from both. A second pass fails once it has removed main's versions, and still records them."""
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database)
     dataset = lance.dataset(task.location, storage_options=store.in_clear())
     dataset.create_branch("work")
@@ -173,6 +185,18 @@ def test_a_pass_expiring_a_table_and_its_branch_asks_the_catalog_for_one_vend(
     on_work = lance.dataset(task.location, storage_options=store.in_clear()).checkout_version(("work", None))
     expired = (len(lance.dataset(task.location, storage_options=store.in_clear()).versions()), len(on_work.versions()))
     assert (outcome.ended, expired, vends) == (None, (1, 1), 1)
+    # Of main's versions one stays, and so does one of the branch's, whose first is the branch's own creation.
+    assert _last_pass(maintenance_database, task.uuid) == (True, None, THRESHOLD + THRESHOLD + 1)
+
+    # Main also keeps the version the branch began at, so the newest of these is not the only one that stays.
+    for i in range(THRESHOLD + 1):
+        lance.dataset(task.location, storage_options=store.in_clear()).insert(pa.table({"id": pa.array([20 + i], pa.int64())}))
+    with psycopg.connect(postgres_database.url, autocommit=True) as superuser:
+        superuser.execute(sql.SQL("REVOKE SELECT ON rask.committed_files FROM {}").format(sql.Identifier(ROLES.maintenance)))
+    with maintain_tier_door(lambda _table: task.location):
+        run_table_pass(task, settings(), database=maintenance_database)
+
+    assert _last_pass(maintenance_database, task.uuid) == (False, "committed files", THRESHOLD)
 
 
 def _staged(bucket: str, moto_url: str, location: str, version: int) -> str:
