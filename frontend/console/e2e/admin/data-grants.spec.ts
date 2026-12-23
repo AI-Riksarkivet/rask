@@ -4,7 +4,7 @@ import { MOCK_CATALOG } from './ports';
 import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
 
 import { pasteSubject } from '../principal-field';
-import { tableStats } from '../table-stats';
+import { tableStats } from '../table-figures';
 import { warehouse } from '../warehouse';
 
 // Giving access to a table and taking it back, on its Access page.
@@ -23,7 +23,7 @@ const DESCRIBE = {
 /** Without `describe` the page shows nothing. Its other reads may answer 404. */
 const DETAIL_ROUTES = {
 	[`POST /v1/table/${TABLE}/describe`]: DESCRIBE,
-	[`POST /v1/table/${TABLE}/stats`]: tableStats(1, 10),
+	[`POST /v1/table/${TABLE}/stats`]: tableStats(1),
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: {} },
 	[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },

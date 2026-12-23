@@ -74,15 +74,22 @@ const LANCE: Readonly<Record<string, CommitKind>> = {
 	Restore: 'restored',
 	CreateIndex: 'index-built',
 	Rewrite: 'compacted',
+	// A compaction's own first version, which numbers the files that its `Rewrite` writes.
+	ReserveFragments: 'compacted',
 	UpdateConfig: 'properties',
 };
 
-type Commit = Pick<HistoryRow, 'version' | 'operation' | 'recorded_operation'>;
+type Commit = Pick<HistoryRow, 'version' | 'operation' | 'recorded_operation' | 'data_change'>;
+
+/** Whether a version wrote a column's files again with the values they held. */
+const keepsValues = ({ operation, data_change }: Commit): boolean =>
+	operation === 'DataReplacement' && data_change === false;
 
 export function kindOf(commit: Commit): CommitKind {
 	const recorded = RECORDED[commit.recorded_operation ?? ''];
 	if (recorded !== undefined) return recorded;
 	if (commit.version === 1 && commit.operation === 'Overwrite') return 'created';
+	if (keepsValues(commit)) return 'compacted';
 	return LANCE[commit.operation ?? ''] ?? 'unnamed';
 }
 
@@ -131,6 +138,7 @@ export function didWords(row: HistoryRow): string {
 	const changed = row.rows_changed ?? null;
 	const from = detail(row, 'restored_from');
 	if (kind === 'restored' && from !== null) return `Went back to v${from}`;
+	if (keepsValues(row)) return 'Files written again';
 	if (kind === 'deleted' && changed === 0) return 'No rows deleted';
 	if (kind === 'changed' && FILES_TOUCHED.every((name) => detail(row, name) === 0))
 		return 'No rows changed';
@@ -158,6 +166,9 @@ export function filesMerged(row: HistoryRow): string {
 	const files = row.files ?? null;
 	const changed = row.files_changed ?? null;
 	const same = 'The rows and the columns are the same.';
+	const written = row.replacements ?? null;
+	if (keepsValues(row) && written !== null)
+		return `${plural(written, 'file')} ${written === 1 ? 'was' : 'were'} written again. ${same}`;
 	if (files === null || changed === null)
 		return `Small files were merged into larger ones. ${same}`;
 	if (changed !== 0) return `${plural(files - changed, 'file')} became ${figure(files)}. ${same}`;

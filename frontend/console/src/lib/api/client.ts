@@ -353,6 +353,51 @@ export async function requestBinary(
 	}
 }
 
+/** GET a file from the byte `from` on, up to and with the byte `to` where one is given, and answer the size of the whole.
+ *  Each run of bytes is handed to `onbytes` as it comes, with that size. However long it takes, it is given up only once
+ *  nothing has come for {@link FETCH_TIMEOUT_MS}. */
+export async function requestPart(
+	apiBase: string,
+	path: string,
+	{ from, to }: { from: number; to?: number | undefined },
+	onbytes: (bytes: Uint8Array<ArrayBuffer>, size: number) => void,
+	signal: AbortSignal,
+): Promise<ApiResult<{ size: number }>> {
+	const silence = new AbortController();
+	const listen = () =>
+		setTimeout(() => {
+			silence.abort(new DOMException('nothing came', 'TimeoutError'));
+		}, FETCH_TIMEOUT_MS);
+	const stop = AbortSignal.any([signal, silence.signal]);
+	let timer = listen();
+	try {
+		const res = await send(`${apiBase}/${path}`, {
+			headers: { range: `bytes=${from}-${to ?? ''}` },
+			signal: stop,
+		});
+		const whole = /\/(\d+)$/.exec(res.headers.get('content-range') ?? '')?.[1];
+		const size = Number(whole ?? res.headers.get('content-length') ?? 0);
+		// No range lies in an empty file.
+		if (res.status === 416 && size === 0) return { ok: true, data: { size } };
+		if (!res.ok) {
+			const body: unknown = await res.json().catch(() => ({}));
+			return refusal(res.status, body, `HTTP ${res.status}`);
+		}
+		const reader = res.body?.getReader();
+		for (let run = await reader?.read(); run?.value; run = await reader?.read()) {
+			stop.throwIfAborted();
+			clearTimeout(timer);
+			timer = listen();
+			onbytes(run.value, size);
+		}
+		return { ok: true, data: { size } };
+	} catch (err) {
+		return unanswered(err);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /** POST bytes (an Arrow body) and read a JSON answer, waiting up to {@link WRITE_TIMEOUT_MS}.
  *
  *  A failure with `status: 0` may still have been written. Send it again with the same `idempotencyKey`: the

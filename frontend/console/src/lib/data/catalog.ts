@@ -5,6 +5,7 @@
 // says it is required.
 import { parse } from '#lib/api/index.ts';
 import * as v from 'valibot';
+import { formatBytes } from '@ui-kit/core/utils';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
 import {
@@ -37,6 +38,19 @@ export const TableDescribeSchema = mirrors<
 );
 export type TableDescribe = v.InferOutput<typeof TableDescribeSchema>;
 export type TableStats = components['schemas']['GetTableStatsResponse'];
+/** What a table's newest version takes, its files included. */
+export const TableSizeSchema = mirrors<components['schemas']['TableSize']>()(
+	v.object({
+		bytes: v.number(),
+		blob_bytes: v.number(),
+		/** False where some files' sizes are not known, so that `bytes` may be too low. */
+		complete: v.boolean(),
+	}),
+);
+export type TableSize = v.InferOutput<typeof TableSizeSchema>;
+/** `88.9 MiB`, or `at least 88.9 MiB`. */
+export const sizeInWords = ({ bytes, complete }: TableSize): string =>
+	`${complete ? '' : 'at least '}${formatBytes(bytes)}`;
 export type TableTags = components['schemas']['ListTableTagsResponse'];
 /** A tag's name, and the version, on a branch or on main, that it names. */
 export type TableTag = [name: string, target: { version?: number; branch?: string | null }];
@@ -59,6 +73,7 @@ export type TablePolicy = { own: Policy | null; effective: EffectivePolicy | nul
 export type TableDetail = {
 	describe: TableDescribe;
 	stats: TableStats | PartError | null;
+	size: TableSize | PartError | null;
 	tags: TableTags | PartError | null;
 	branches: TableBranches | PartError | null;
 	indexes: TableIndexes | PartError | null;
@@ -118,6 +133,9 @@ const HistoryRowSchema = v.looseObject({
 	files_changed: v.optional(v.nullable(v.number())),
 	predicate: v.optional(v.nullable(v.string())),
 	schema_set: v.optional(v.nullable(v.boolean())),
+	// Of a column's files written again: how many, and whether any value is another one now.
+	replacements: v.optional(v.nullable(v.number())),
+	data_change: v.optional(v.nullable(v.boolean())),
 	author: v.optional(v.nullable(v.string())),
 	job: v.optional(v.nullable(v.string())),
 	job_namespace: v.optional(v.nullable(v.string())),

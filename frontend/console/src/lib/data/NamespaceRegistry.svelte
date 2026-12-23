@@ -24,7 +24,6 @@
 	import { headActions } from '#lib/list/list-head.svelte.ts';
 	import { listTable } from '#lib/list/list-table.svelte.ts';
 	import { ListView } from '#lib/list/list-view.svelte.ts';
-	import { plainClicksOnly } from '#lib/list/plain-clicks.ts';
 	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { namespaceHref, warehouseHref } from '#lib/scope.ts';
 	import { VisibleProjects } from './project-index.svelte.ts';
@@ -235,7 +234,7 @@
 		{#if labels.state.kind === 'ready'}
 			<LabelIndexNotice failures={labels.state.failures} filtering={wantedLabels.length > 0} />
 		{/if}
-		<div {@attach fadeEdges} {@attach plainClicksOnly}>
+		<div {@attach fadeEdges}>
 			<DataTable
 				{table}
 				loading={reading}

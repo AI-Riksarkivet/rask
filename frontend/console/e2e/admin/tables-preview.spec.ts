@@ -1,5 +1,22 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page, type Route } from '@playwright/test';
-import { Binary, Int32, Table, Utf8, tableToIPC, vectorFromArray } from 'apache-arrow';
+import {
+	Binary,
+	Field,
+	Float64,
+	Int32,
+	RecordBatch,
+	Schema,
+	Struct,
+	Table,
+	Uint32,
+	Uint64,
+	Uint8,
+	Utf8,
+	tableToIPC,
+	vectorFromArray,
+	type Vector,
+} from 'apache-arrow';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 
@@ -46,6 +63,89 @@ function emptyFixture(): Buffer {
 	return Buffer.from(tableToIPC(table, 'file'));
 }
 
+const structOf = (fields: Record<string, Field['type']>) =>
+	new Struct(Object.entries(fields).map(([name, type]) => new Field(name, type, true)));
+
+/** A Lance blob column as the catalog answers a query for it: where each row's file is, and its size, in place of the
+ *  file's bytes. */
+const blobs = (sizes: readonly number[]): Vector =>
+	vectorFromArray(
+		sizes.map((size, i) => ({
+			kind: 0,
+			position: 0n,
+			size: BigInt(size),
+			blob_id: i,
+			blob_uri: null,
+		})),
+		structOf({
+			kind: new Uint8(),
+			position: new Uint64(),
+			size: new Uint64(),
+			blob_id: new Uint32(),
+			blob_uri: new Utf8(),
+		}),
+	);
+
+/** A query's answer, with the mark of a blob column on those named in `blobColumns`. */
+function answerOf(columns: Record<string, Vector>, blobColumns: readonly string[] = []): Buffer {
+	const plain = new Table(columns);
+	const mark = new Map([['lance-encoding:blob', 'true']]);
+	const schema = new Schema(
+		plain.schema.fields.map((field) =>
+			blobColumns.includes(field.name) ? field.clone({ metadata: mark }) : field,
+		),
+	);
+	const batches = plain.batches.map((batch) => new RecordBatch(schema, batch.data));
+	return Buffer.from(tableToIPC(new Table(schema, batches), 'file'));
+}
+
+/** Answers the blobs door with `file`, `size` bytes long in the catalog's words, and returns what is asked of it. */
+async function serveFile(
+	page: Page,
+	file: Buffer,
+	size = file.length,
+): Promise<{ row: string | null; column: string | null; version: string | null; range: string }[]> {
+	const asked: Awaited<ReturnType<typeof serveFile>> = [];
+	await page.route('**/api/catalog/management/v1/table/*/blobs?*', (route) => {
+		const query = new URL(route.request().url()).searchParams;
+		const [row, column, version] = ['row', 'column', 'version'].map((name) => query.get(name));
+		const range = route.request().headers()['range'] ?? '';
+		asked.push({ row: row ?? null, column: column ?? null, version: version ?? null, range });
+		return route.fulfill({
+			status: 206,
+			contentType: 'application/octet-stream',
+			headers: { 'content-range': `bytes 0-${file.length - 1}/${size}` },
+			body: file,
+		});
+	});
+	return asked;
+}
+
+/** A PNG of one pixel. */
+const PIXEL = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+	'base64',
+);
+
+/** A WAV file with a second of silence. */
+function silence(): Buffer {
+	const rate = 8000;
+	const header = Buffer.alloc(44);
+	header.write('RIFF', 0);
+	header.writeUInt32LE(36 + rate, 4);
+	header.write('WAVEfmt ', 8);
+	header.writeUInt32LE(16, 16);
+	header.writeUInt16LE(1, 20);
+	header.writeUInt16LE(1, 22);
+	header.writeUInt32LE(rate, 24);
+	header.writeUInt32LE(rate, 28);
+	header.writeUInt16LE(1, 32);
+	header.writeUInt16LE(8, 34);
+	header.write('data', 36);
+	header.writeUInt32LE(rate, 40);
+	return Buffer.concat([header, Buffer.alloc(rate, 128)]);
+}
+
 let token: string;
 let queryBody: Record<string, unknown> | null;
 let queryResponse: Buffer;
@@ -76,64 +176,149 @@ test('the preview tab posts a k-row query and renders the typed grid from real A
 }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'preview' }).click();
-	// An empty `vector` asks for the first `k` rows.
-	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {} });
+	// An empty `vector` asks for the first `k` rows. The version is named, because the files of a row are asked for later.
+	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {}, version: 1 });
 	const section = page.getByRole('region', { name: 'Preview' });
-	await expect(section.getByRole('columnheader', { name: /id/ })).toContainText('Int32');
-	await expect(section.getByRole('columnheader', { name: /name/ })).toContainText('Utf8');
+	await expect(section.getByRole('columnheader', { name: /id/ })).toContainText('int32');
+	await expect(section.getByRole('columnheader', { name: /name/ })).toContainText('utf8');
 	await expect(section.getByRole('cell', { name: 'alpha' })).toBeVisible();
 	await expect(section.getByRole('cell', { name: 'gamma' })).toBeVisible();
 });
 
-test('blob cells render the honest size chip, never raw bytes (goal cond 5)', async ({ page }) => {
-	await page.goto('/projects/acme/tables/db1%24t');
-	await page.getByRole('tab', { name: 'preview' }).click();
-	const section = page.getByRole('region', { name: 'Preview' });
-	// Bytes are shown by their size alone.
-	await expect(section.getByText('<blob 2 KiB>')).toBeVisible();
-	await expect(section.getByText('<blob 512 B>')).toBeVisible();
-});
-
-test('a picture is offered from a binary column and from a Lance blob column, not from a plain struct', async ({
+test('a picture stands in its cell, from a binary column and from a blob column, whose files are read as they come on the screen', async ({
 	page,
 }) => {
-	const struct = (name: string, metadata?: Record<string, string>) => ({
-		name,
-		nullable: true,
-		type: {
-			type: 'struct',
-			fields: [{ name: 'data', nullable: true, type: { type: 'large_binary' } }],
-		},
-		metadata,
+	const asked = await serveFile(page, PIXEL);
+	let tellOfVersion2 = (): void => undefined;
+	const version2 = new Promise<void>((resolve) => (tellOfVersion2 = resolve));
+	await page.route('**/api/catalog/management/v1/table/*/history?*', async (route) => {
+		await version2;
+		await json(route, {
+			table: 'db1$t',
+			versions: [{ version: 2, timestamp: '2023-11-14T22:15:00+00:00', operation: 'Append' }],
+		});
 	});
-	await seed(page, {
-		[`POST /v1/table/${TABLE}/describe`]: {
-			version: 1,
-			schema: {
-				fields: [
-					{ name: 'thumbnail', type: { type: 'binary' }, nullable: true },
-					struct('film', {
-						'ARROW:extension:name': 'lance.blob.v2',
-						'ARROW:extension:metadata': '',
-					}),
-					struct('caption'),
-				],
-			},
+	const ten = Array.from({ length: 10 }, () => PIXEL);
+	queryResponse = answerOf(
+		{ scan: blobs(ten.map(({ length }) => length)), thumb: vectorFromArray(ten, new Binary()) },
+		['scan'],
+	);
+	await page.goto('/projects/acme/tables/db1%24t?tab=preview');
+	const section = page.getByRole('region', { name: 'Preview' });
+	const cell = (about: string) =>
+		section.getByRole('button', { name: `Open ${about}: PNG picture` });
+	for (const column of ['scan', 'thumb'])
+		await expect(cell(`${column}, row 1`).locator('img')).toHaveJSProperty('naturalWidth', 1);
+	expect(asked[0]).toEqual({ row: '0', column: 'scan', version: '1', range: 'bytes=0-2097151' });
+
+	// In its window the next file is a press away, also once the rows were read again under it, at a newer version. The
+	// focus comes back to the cell of the one shown last.
+	await cell('scan, row 1').click();
+	const opened = page.getByTestId('file-window');
+	await expect(opened.getByRole('img', { name: 'The picture of scan, row 1' })).toBeVisible();
+	await expect(opened.getByTestId('file-facts')).toHaveText('PNG picture · 70 B · 1 × 1');
+	tellOfVersion2();
+	await expect.poll(() => asked.at(-1)?.version).toBe('2');
+	await page.keyboard.press('ArrowRight');
+	await expect(opened.getByRole('img', { name: 'The picture of scan, row 2' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(cell('scan, row 2')).toBeFocused();
+
+	// The last row lies below the screen.
+	expect(asked.map(({ row }) => row)).not.toContain('9');
+	await section.getByRole('row').last().scrollIntoViewIfNeeded();
+	await expect(cell('scan, row 10')).toBeVisible();
+	expect(asked.map(({ row }) => row)).toContain('9');
+});
+
+test('a sound and a film play from the bytes the page has, a large one once it is asked for, and the page’s policy takes media from no other address', async ({
+	page,
+}) => {
+	const film = await readFile(new URL('film.webm', import.meta.url));
+	const large = 60 * 1024 ** 2;
+	await serveFile(page, film);
+	queryResponse = answerOf(
+		{
+			voice: vectorFromArray([silence(), null], new Binary()),
+			film: blobs([film.length, large]),
 		},
+		['film'],
+	);
+	await page.goto('/projects/acme/tables/db1%24t?tab=preview');
+	const section = page.getByRole('region', { name: 'Preview' });
+	const opened = page.getByTestId('file-window');
+	for (const { cell, player, facts } of [
+		{ cell: 'Open voice, row 1: WAV sound', player: 'audio', facts: 'WAV sound · 7.9 KiB · 0:01' },
+		{ cell: 'Open film, row 1: WebM film', player: 'video', facts: '64 × 48 · 0:02' },
+	]) {
+		const file = section.getByRole('button', { name: cell });
+		await expect(file).toBeVisible();
+		await file.click();
+		const played = () =>
+			opened.locator(player).evaluate((element: HTMLMediaElement) => element.currentTime);
+		await expect.poll(played).toBeGreaterThan(0);
+		await expect(opened.getByTestId('file-facts')).toContainText(facts);
+		await page.keyboard.press('Escape');
+		await expect(opened).toHaveCount(0);
+	}
+
+	const asked = await serveFile(page, film, large);
+	await page.reload();
+	await section.getByRole('button', { name: 'Open film, row 2: WebM film' }).click();
+	await expect(opened).toContainText('This film is 60 MiB.');
+	expect(asked.map(({ range }) => range)).toEqual(['bytes=0-2097151', 'bytes=0-2097151']);
+	await opened.getByRole('button', { name: 'Play it' }).click();
+	await expect.poll(() => asked.at(-1)).toMatchObject({ row: '1', range: `bytes=${film.length}-` });
+
+	const refused = await page.evaluate(
+		() =>
+			new Promise<string>((resolve) => {
+				document.addEventListener('securitypolicyviolation', (event) => {
+					resolve(`${event.effectiveDirective} ${event.blockedURI}`);
+				});
+				const elsewhere = document.createElement('video');
+				// Where the policy lets it through, it fails to load, and no violation is told.
+				elsewhere.addEventListener('error', () => setTimeout(resolve, 500, 'admitted'));
+				elsewhere.src = 'https://media.example/film.webm';
+			}),
+	);
+	expect(refused).toBe('media-src https://media.example/film.webm');
+});
+
+test('a value too long for its cell opens in full, and so does its column’s type', async ({
+	page,
+}) => {
+	const note = `${'A sentence of a long note. '.repeat(20)}Its end.`;
+	const place = structOf({ lat: new Float64(), lon: new Float64() });
+	queryResponse = answerOf({
+		note: vectorFromArray([note], new Utf8()),
+		place: vectorFromArray([{ lat: 59.33, lon: 18.07 }], place),
 	});
-	await page.goto('/projects/acme/tables/db1%24t');
-	await page.getByLabel('Blob column').click();
-	await expect(page.getByRole('option')).toHaveText(['thumbnail', 'film']);
+	await page.goto('/projects/acme/tables/db1%24t?tab=preview');
+	const section = page.getByRole('region', { name: 'Preview' });
+	await expect(section.getByRole('cell', { name: '{"lat": 59.33, "lon": 18.07}' })).toBeVisible();
+	const long = section.getByRole('button', { name: /^A sentence .*Show all of it$/ });
+	await expect(long).not.toContainText('Its end.');
+	await long.click();
+	const value = page.getByTestId('value-window');
+	await expect(value.getByRole('heading', { name: 'note, row 1' })).toBeVisible();
+	await expect(value.getByRole('region', { name: 'note, row 1' })).toHaveText(note);
+	await page.keyboard.press('Escape');
+	await expect(long).toBeFocused();
+
+	await section.getByRole('button', { name: 'struct · 2 fields' }).click();
+	const whole = ['struct', '  lat: float64', '  lon: float64'].join('\n');
+	expect(await page.getByTestId('whole-type').textContent()).toBe(whole);
 });
 
 test('a changed row limit reloads with the new budget', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'preview' }).click();
 	const section = page.getByRole('region', { name: 'Preview' });
-	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {} });
-	await section.getByLabel('Preview row limit').fill('5');
-	await section.getByRole('button', { name: 'Load' }).click();
-	await expect.poll(() => queryBody).toEqual({ k: 5, vector: {} });
+	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {}, version: 1 });
+	await section.getByLabel('Rows', { exact: true }).fill('5');
+	await section.getByRole('button', { name: 'Load', exact: true }).click();
+	await expect.poll(() => queryBody).toEqual({ k: 5, vector: {}, version: 1 });
 });
 
 test('a table with large rows is read again with the rows that fit, and any other refusal gives the catalog’s reason', async ({
@@ -167,13 +352,13 @@ test('a table with large rows is read again with the rows that fit, and any othe
 	);
 	expect(asked).toEqual([50, 3]);
 
-	const limit = section.getByLabel('Preview row limit');
+	const limit = section.getByLabel('Rows', { exact: true });
 	await limit.fill('7');
-	await section.getByRole('button', { name: 'Load' }).click();
+	await section.getByRole('button', { name: 'Load', exact: true }).click();
 	await expect(section.getByText('the filter names no column')).toBeVisible();
 	await expect(section.getByText('did not answer')).toHaveCount(0);
 	await limit.fill('8');
-	await section.getByRole('button', { name: 'Load' }).click();
+	await section.getByRole('button', { name: 'Load', exact: true }).click();
 	const failed = section.getByTestId('read-failed');
 	await expect(failed).toContainText(
 		'The rows could not be read: the catalog is unavailable (HTTP 503).',
@@ -298,7 +483,7 @@ test('a version or tag and a choice of columns are asked of the catalog and kept
 	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {}, version: 5, branch: 'exp' });
 	await expect(section.getByText('query_table reads main only')).toBeVisible();
 	await pick('Latest');
-	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {} });
+	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {}, version: 3 });
 	await expect(page).toHaveURL(/\?tab=preview$/);
 
 	// Columns that could not be read are said, and the latest version's are not shown for them.

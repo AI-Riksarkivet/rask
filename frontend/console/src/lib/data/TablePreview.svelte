@@ -1,6 +1,6 @@
 <script lang="ts">
-	// A table's first rows, on its page and in the workbench, at the version and with the columns the address names. Key it by the table,
-	// or the limit typed carries over to the next one.
+	// A table's first rows, on its page and in the workbench, at the version and with the columns the address names. Key it by
+	// the table, or the limit typed carries over to the next one.
 	import {
 		createSvelteTable,
 		DataTable,
@@ -10,38 +10,48 @@
 		type ColumnDef,
 		type PaginationState,
 	} from '@ui-kit/core/data-table';
-	import { ShieldAlert } from '@lucide/svelte';
+	import { Maximize2, ShieldAlert } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
 	import * as Popover from '@ui-kit/core/popover';
 	import { Select } from '@ui-kit/core/select';
 	import * as Alert from '@ui-kit/core/alert';
-	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
-	import { formatBytes } from '@ui-kit/core/utils';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { tableFromIPC } from 'apache-arrow';
+	import { untrack } from 'svelte';
+	import { fadeEdges } from '#lib/list/fade-edges.ts';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { rowsThatFit, unconfirmed } from '#lib/api/client.ts';
+	import { leafSegment } from '#lib/api/identifiers.ts';
 	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { queryTableRows, type TableTag } from './catalog';
+	import FileCell from './cells/FileCell.svelte';
+	import FileWindow, { type OpenedFile } from './cells/FileWindow.svelte';
+	import { previewColumns, type PreviewColumn } from './cells/preview-columns.ts';
+	import { isNumber, valueText } from './cells/value-text.ts';
+	import ValueWindow, { type OpenedValue } from './cells/ValueWindow.svelte';
 	import { choiceIn, pickedValue, versionOptions, versionPicked } from './preview-choice.ts';
 	import { fetchTableLog } from './remote/catalog.api';
 	import { fetchSchemaAt } from './remote/table-health.api';
-	import type { SchemaField } from './table-detail/type-name';
+	import { shortType, type SchemaField } from './table-detail/type-name';
+	import TypeName from './table-detail/TypeName.svelte';
 
 	let {
 		table,
+		latest,
 		tags,
 		fields: latestFields,
 		frame = 'page',
 	}: {
 		table: string;
+		/** The newest version its page has read of; `null` where the catalog told none. */
+		latest: number | null;
 		/** `null` where they could not be read. */
 		tags: TableTag[] | null;
 		/** The columns of the latest version. */
@@ -53,13 +63,13 @@
 	const uid = $props.id();
 	const DEFAULT_LIMIT = 50;
 	const MAX_LIMIT = 500;
-
-	type Column = { name: string; type: string };
-	type Row = Record<string, unknown>;
+	/** A text of more characters is given a width, and takes a second line. */
+	const ONE_LINE = 40;
 
 	let limit = $state<number | null>(DEFAULT_LIMIT);
-	let fields = $state<Column[]>([]);
-	let rows = $state<Row[] | null>(null); // null while loading, and after a failure
+	let shown = $state.raw<PreviewColumn[]>([]);
+	/** Each row by its place in the version, counted from 0; `null` while they are read, and after a failure. */
+	let rows = $state.raw<number[] | null>(null);
 	/** `null` until the first answer. */
 	let lastStatus = $state<number | null>(null);
 	/** The catalog's own reason for refusing the read. */
@@ -83,6 +93,9 @@
 	const versions = $derived(
 		versionOptions(log?.versions.map((row) => row.version) ?? [], tags ?? [], choice),
 	);
+	/** The version whose rows are read. The newest is named too, since a file of a row is asked for by the row's place, and
+	 *  the next commit can move it. */
+	const version = $derived(choice.version ?? log?.versions[0]?.version ?? latest ?? undefined);
 
 	// Columns come and go between versions. The schema door is asked for main's alone.
 	const schemaRead = $derived(
@@ -153,7 +166,7 @@
 
 	async function load(): Promise<void> {
 		const requested = table;
-		const asked = choice;
+		const asked = { ...choice, version };
 		const mine = ++newest;
 		const n = Math.min(Math.max(limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
 		loading = true;
@@ -165,12 +178,11 @@
 		fitted = res.ok ? fit : null;
 		if (res.ok) {
 			try {
-				const arrow = tableFromIPC(new Uint8Array(res.data));
-				fields = arrow.schema.fields.map((f): Column => ({ name: f.name, type: String(f.type) }));
-				const children = arrow.schema.fields.map((f) => arrow.getChild(f.name));
-				rows = Array.from({ length: arrow.numRows }, (_, i): Row =>
-					Object.fromEntries(arrow.schema.fields.map((f, j) => [f.name, children[j]?.get(i)])),
-				);
+				const answer = tableFromIPC(new Uint8Array(res.data));
+				shown = previewColumns(answer, { table: requested, version: asked.version });
+				rows = Array.from({ length: answer.numRows }, (_, row) => row);
+				const lastPage = Math.max(0, Math.ceil(rows.length / pagination.pageSize) - 1);
+				if (pagination.pageIndex > lastPage) pagination = { ...pagination, pageIndex: lastPage };
 				lastStatus = 200;
 			} catch (err) {
 				rows = null;
@@ -184,78 +196,51 @@
 		loading = false;
 	}
 
-	liveRead(
-		commitTick,
-		() => load(),
-		() => JSON.stringify(choice),
-	);
-
-	/** A cell's value as text; a list or vector shows its first elements and its length. */
-	function display(value: unknown): string {
-		if (value == null) return '—';
-		if (typeof value === 'bigint') return value.toString();
-		if (typeof value === 'string') return value;
-		if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-		if (value instanceof Date) return value.toISOString();
-		const arrayLike = toArrayLike(value);
-		if (arrayLike !== null) {
-			const head = Array.from(arrayLike.slice(0, 4), (v) => display(v)).join(', ');
-			return arrayLike.length > 4
-				? `[${head}, …] (${arrayLike.length})`
-				: `[${head}] (${arrayLike.length})`;
-		}
-		try {
-			return JSON.stringify(value, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v));
-		} catch {
-			return String(value);
-		}
-	}
-
-	/** A typed array or an Arrow vector as something to slice; null for any other value. */
-	function toArrayLike(
-		value: unknown,
-	): { length: number; slice(a: number, b: number): unknown[] } | null {
-		if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
-			const typed = value as unknown as {
-				length: number;
-				slice(a: number, b: number): ArrayLike<unknown>;
-			};
-			return { length: typed.length, slice: (a, b) => Array.from(typed.slice(a, b)) };
-		}
-		if (Array.isArray(value)) {
-			return { length: value.length, slice: (a, b) => value.slice(a, b) };
-		}
-		const vec = value as { length?: unknown; toArray?: unknown; get?: unknown };
-		if (
-			typeof vec === 'object' &&
-			typeof vec.length === 'number' &&
-			typeof vec.get === 'function' &&
-			typeof vec.toArray === 'function'
-		) {
-			const v = vec as { length: number; get(i: number): unknown };
-			return {
-				length: v.length,
-				slice: (a, b) => Array.from({ length: Math.min(b, v.length) - a }, (_, i) => v.get(a + i)),
-			};
-		}
-		return null;
-	}
+	// A commit of anyone's shows in the log first, and the rows are then read at the version it made.
+	let mounted = false;
+	liveRead(commitTick, () => {
+		if (mounted) void logRead.refresh();
+		mounted = true;
+	});
+	const wanted = $derived(JSON.stringify({ ...choice, version }));
+	$effect(() => {
+		void wanted;
+		untrack(() => void load());
+	});
 
 	let pagination = $state<PaginationState>({ pageIndex: 0, pageSize: 10 });
+	let openedFile = $state.raw<OpenedFile | null>(null);
+	let openedValue = $state.raw<OpenedValue | null>(null);
 
+	/** Opens a file, and turns to its page of the rows, so that closing the window leaves the reader at its cell. */
+	function openFile(next: OpenedFile | null): void {
+		openedFile = next;
+		if (next !== null)
+			pagination = { ...pagination, pageIndex: Math.floor(next.row / pagination.pageSize) };
+	}
+	/** By the column's name, since the rows may have been read again under an open window. */
+	const cellId = ({ column, row }: OpenedFile): string =>
+		`${uid}-file-${shown.findIndex(({ field }) => field.name === column.field.name)}-${row}`;
+	let section = $state<HTMLElement>();
+	/** In the window that the rows are in, which a panel can have of its own. */
+	const cellOf = (file: OpenedFile): HTMLElement | null =>
+		section?.ownerDocument.getElementById(cellId(file)) ?? null;
+
+	const AT_THE_RIGHT = { headerClass: 'text-right', cellClass: 'text-right tabular-nums' };
 	const columns = $derived(
-		fields.map((f): ColumnDef<Row> => ({
-			id: f.name,
-			accessorFn: (r) => r[f.name],
-			header: () => renderSnippet(headerCell, f),
-			cell: ({ row }) => renderSnippet(valueCell, row.original[f.name]),
+		shown.map((column): ColumnDef<number> => ({
+			id: column.field.name,
+			header: () => renderSnippet(headerCell, column.described),
+			cell: ({ row }) =>
+				renderSnippet(column.files === null ? valueCell : fileCell, { column, row: row.original }),
+			meta: isNumber(column.field.type) ? AT_THE_RIGHT : {},
 		})),
 	);
 
-	// One array for as long as no rows are held: the grid returns to its first page at each new one, and a new one at each
-	// read would never let it settle.
 	const held = $derived(rows ?? []);
 	const grid = createSvelteTable({
+		// Or each commit to the table would take the reader back to the first page.
+		autoResetPageIndex: false,
 		get data() {
 			return held;
 		},
@@ -273,22 +258,75 @@
 	});
 </script>
 
-{#snippet headerCell(f: Column)}
-	<span class="font-mono text-xs">{f.name} <span class="text-muted-foreground">{f.type}</span></span
-	>
+{#snippet headerCell(field: SchemaField)}
+	<span class="flex flex-col gap-0.5 py-1.5">
+		<span class="text-foreground font-mono">{field.name}</span>
+		<span class="text-xs font-normal"><TypeName {field} /></span>
+	</span>
 {/snippet}
-{#snippet valueCell(value: unknown)}
-	{#if value instanceof Uint8Array}
-		<Badge variant="secondary" class="font-mono">&lt;blob {formatBytes(value.byteLength)}&gt;</Badge
-		>
+{#snippet nothing(word: string)}
+	<span class="text-muted-foreground">{word}</span>
+{/snippet}
+{#snippet fileCell({ column, row }: OpenedFile)}
+	{@const file = column.files?.[row] ?? null}
+	{#if file === null}
+		{@render nothing('null')}
 	{:else}
-		<span class="inline-block max-w-[260px] truncate align-bottom font-mono text-sm"
-			>{display(value)}</span
-		>
+		<FileCell
+			id={cellId({ column, row })}
+			{file}
+			about="{column.field.name}, row {row + 1}"
+			onopen={() => openFile({ column, row })}
+		/>
+	{/if}
+{/snippet}
+{#snippet valueCell({ column, row }: OpenedFile)}
+	{@const value = column.values.get(row) as unknown}
+	{#if value === null || value === undefined}
+		{@render nothing('null')}
+	{:else}
+		{@const text = valueText(column.field, value)}
+		{#if text.short === ''}
+			{@render nothing('empty')}
+		{:else if text.cut}
+			<button
+				type="button"
+				class={[
+					'hover:bg-accent focus-visible:outline-ring -m-1 flex items-start gap-2 rounded-md p-1 text-left focus-visible:outline-2',
+					text.short.length > ONE_LINE ? 'w-88' : 'max-w-88 min-w-56',
+				]}
+				onclick={({ currentTarget }) =>
+					(openedValue = {
+						from: currentTarget,
+						about: `${column.field.name}, row ${row + 1}`,
+						type: shortType(column.described),
+						text: text.whole(),
+						code: text.code,
+					})}
+			>
+				<span
+					class={[
+						'line-clamp-2 whitespace-normal [overflow-wrap:anywhere]',
+						{ 'font-mono text-xs': text.code },
+					]}>{text.short}</span
+				>
+				<Maximize2 aria-hidden="true" class="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
+				<span class="sr-only">Show all of it</span>
+			</button>
+		{:else}
+			<span
+				class={[
+					{
+						'font-mono text-xs': text.code,
+						'block w-80 whitespace-normal [overflow-wrap:anywhere]': text.short.length > ONE_LINE,
+					},
+				]}>{text.short}</span
+			>
+		{/if}
 	{/if}
 {/snippet}
 
-<section aria-labelledby="preview-heading">
+<section bind:this={section} aria-labelledby="preview-heading">
 	<h2 id="preview-heading" class={['mb-2 text-base', { 'sr-only': frame === 'panel' }]}>Preview</h2>
 	{#if unauthorized}
 		<Empty.Root size="sm" align="start" layout="horizontal">
@@ -367,7 +405,7 @@
 					>
 				</Popover.Content>
 			</Popover.Root>
-			<Field.Root label="Preview row limit" inline>
+			<Field.Root label="Rows" inline>
 				{#snippet children(control)}
 					<Input
 						{...control}
@@ -417,13 +455,19 @@
 					{fitted === 1 ? 'row fits' : 'rows fit'} in one answer.
 				</p>
 			{/if}
-			<DataTable
-				table={grid}
-				{loading}
-				emptyMessage={choice.version === undefined
-					? 'No rows — the table is empty at its current version.'
-					: `No rows — the table is empty at v${choice.version}.`}
-			/>
+			<div {@attach fadeEdges}>
+				<DataTable
+					table={grid}
+					loading={loading && rows === null}
+					refreshing={loading}
+					emptyMessage={choice.version === undefined
+						? 'No rows — the table is empty at its current version.'
+						: `No rows — the table is empty at v${choice.version}.`}
+				/>
+			</div>
 		{/if}
 	{/if}
 </section>
+
+<FileWindow bind:opened={() => openedFile, openFile} table={leafSegment(table)} {cellOf} />
+<ValueWindow bind:opened={openedValue} />

@@ -4,7 +4,7 @@ import { tableFromIPC, Type } from 'apache-arrow';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { cellUnder } from '../table-cell';
-import { tableStats } from '../table-stats';
+import { tableSize } from '../table-figures';
 import { warehouse } from '../warehouse';
 
 // A project's Tables page: the list with its labels, filters, sizes and sorting, and the form that declares a table or
@@ -283,16 +283,20 @@ test('the declare form is a dialog with labelled fields: it takes the focus, fla
 	await expect(toggle).toBeFocused();
 });
 
-/** Table `t<i>` has `i * 10` rows and `i * 1024` bytes. */
+/** Table `t<i>` has `i * 10` rows and `i * 1024` bytes, and some of the files of `t02` are of no known size. */
 const figureRoutes = (count: number): Record<string, unknown> => {
 	const routes: Record<string, unknown> = {};
 	for (let i = 1; i <= count; i += 1) {
 		const id = `db1%24t${String(i).padStart(2, '0')}`;
-		routes[`POST /v1/table/${id}/stats`] = tableStats(i * 10, i * 1024);
+		routes[`GET /management/v1/table/${id}/size`] = tableSize(i * 1024, { complete: i !== 2 });
 		routes[`GET /management/v1/table/${id}/history?limit=1`] = {
 			table: decodeURIComponent(id),
 			versions: [
-				{ version: i, timestamp: `2023-12-${String(i % 28 || 1).padStart(2, '0')}T10:00:00Z` },
+				{
+					version: i,
+					rows: i * 10,
+					timestamp: `2023-12-${String(i % 28 || 1).padStart(2, '0')}T10:00:00Z`,
+				},
 			],
 		};
 	}
@@ -309,20 +313,22 @@ test('the list shows each table’s rows, size and last change, 25 a page, read 
 	await expect(await cellUnder(page, first, 'Rows')).toHaveText('10');
 	await expect(await cellUnder(page, first, 'Size')).toHaveText('1 KiB');
 	await expect(await cellUnder(page, first, 'Last change')).toHaveText('1 Dec 2023, 10:00');
+	const second = page.getByRole('link', { name: 't02', exact: true });
+	await expect(await cellUnder(page, second, 'Size')).toHaveText('at least 2 KiB');
 	// Only the sizes of the 25 tables on this page are read.
 	await expect(page.locator('tbody tr')).toHaveCount(25);
 	await expect(page.getByText('Page 1 of 2')).toBeVisible();
-	const statsRead = async () =>
-		(await calls(page)).filter((c) => String(c.path).endsWith('/stats')).map((c) => c.path);
-	await expect.poll(async () => (await statsRead()).length).toBe(25);
-	expect(await statsRead()).not.toContain('/v1/table/db1%24t26/stats');
+	const sizesRead = async () =>
+		(await calls(page)).filter((c) => String(c.path).endsWith('/size')).map((c) => c.path);
+	await expect.poll(async () => (await sizesRead()).length).toBe(25);
+	expect(await sizesRead()).not.toContain('/management/v1/table/db1%24t26/size');
 
 	// To sort by size the page must read the sizes of the other tables too.
 	await page.getByRole('button', { name: 'Size', exact: true }).click();
 	await page.getByRole('button', { name: 'Size', exact: true }).click();
 	await expect(page.locator('tbody tr').first()).toContainText('t30');
 	await expect(page.locator('tbody tr').first()).toContainText('30 KiB');
-	expect(new Set(await statsRead()).size).toBe(30);
+	expect(new Set(await sizesRead()).size).toBe(30);
 
 	// The address holds the order and the page.
 	await page.getByRole('button', { name: 'Next page' }).click();
@@ -340,18 +346,18 @@ test('a figure sort over more tables than it reads says so, and the tables it di
 	for (let i = 1; i <= 230; i += 1) {
 		const name = `t${String(i).padStart(3, '0')}`;
 		ids.push(`db1$${name}`);
-		routes[`POST /v1/table/db1%24${name}/stats`] = tableStats(i * 10, i * 1024);
+		routes[`GET /management/v1/table/db1%24${name}/size`] = tableSize(i * 1024);
 		routes[`GET /management/v1/table/db1%24${name}/history?limit=1`] = {
 			table: `db1$${name}`,
-			versions: [{ version: i, timestamp: '2023-12-01T10:00:00Z' }],
+			versions: [{ version: i, rows: i * 10, timestamp: '2023-12-01T10:00:00Z' }],
 		};
 	}
 	await seed(page, { 'GET /management/v1/tables': { tables: ids }, ...routes });
 	// The answers after `t150` are held back, so the reads for the sort are still running while the reader changes page.
 	let release = (): void => {};
 	const held = new Promise<void>((resolve) => (release = resolve));
-	await page.route(/\/v1\/table\/db1%24t(\d{3})\/stats$/, async (route) => {
-		const n = Number(/t(\d{3})\/stats$/.exec(route.request().url())?.[1]);
+	await page.route(/\/v1\/table\/db1%24t(\d{3})\/size$/, async (route) => {
+		const n = Number(/t(\d{3})\/size$/.exec(route.request().url())?.[1]);
 		if (n > 150) await held;
 		await route.continue();
 	});
@@ -371,7 +377,9 @@ test('a figure sort over more tables than it reads says so, and the tables it di
 	const last = page.getByRole('link', { name: 't230', exact: true });
 	await expect(await cellUnder(page, last, 'Size')).toHaveText('Not read');
 	await expect(await cellUnder(page, last, 'Rows')).toHaveText('Not read');
-	expect((await calls(page)).map((c) => c.path)).not.toContain('/v1/table/db1%24t230/stats');
+	expect((await calls(page)).map((c) => c.path)).not.toContain(
+		'/management/v1/table/db1%24t230/size',
+	);
 });
 
 test('a search from a later page shows what it found, on its first page', async ({ page }) => {

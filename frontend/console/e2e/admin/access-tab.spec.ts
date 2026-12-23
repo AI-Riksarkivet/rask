@@ -3,7 +3,7 @@ import { ME_ADMIN, mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
 import { pasteSubject } from '../principal-field';
-import { tableStats } from '../table-stats';
+import { tableStats } from '../table-figures';
 import { warehouse } from '../warehouse';
 
 // The Access page of a table and of a warehouse: who can reach it and why, what the catalog stores behind that, and the
@@ -49,7 +49,7 @@ const DETAIL_ROUTES = {
 		location: `s3://acme-bucket/${TABLE_ID}`,
 		schema: { fields: [{ name: 'id', type: { type: 'int64' }, nullable: false }] },
 	},
-	[`POST /v1/table/${TABLE}/stats`]: tableStats(1, 10),
+	[`POST /v1/table/${TABLE}/stats`]: tableStats(1),
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: {} },
 	[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },

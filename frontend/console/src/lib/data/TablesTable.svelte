@@ -16,7 +16,6 @@
 	import { Badge } from '@ui-kit/core/badge';
 	import { Skeleton } from '@ui-kit/core/skeleton';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import { formatBytes } from '@ui-kit/core/utils';
 
 	import { leafSegment, parentNamespace, warehouseOf } from '#lib/api/identifiers.ts';
 	import { catalogPath, pathInWarehouse } from '#lib/catalog-trail.ts';
@@ -26,11 +25,11 @@
 	import ListBar from '#lib/list/ListBar.svelte';
 	import { listTable } from '#lib/list/list-table.svelte.ts';
 	import type { ListView } from '#lib/list/list-view.svelte.ts';
-	import { plainClicksOnly } from '#lib/list/plain-clicks.ts';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import Moment from '#lib/Moment.svelte';
 	import { figure } from '#lib/plural.ts';
 	import { namespaceHref, tableHref, type Scope } from '#lib/scope.ts';
+	import { sizeInWords } from './catalog.ts';
 	import type { LabelIndexRead } from './label-index.svelte.ts';
 	import { labelFilter, labelsInWords } from './label-filter.ts';
 	import LabelChips from './LabelChips.svelte';
@@ -143,7 +142,7 @@
 			return {
 				...r,
 				rows: known?.rows ?? undefined,
-				bytes: known?.bytes ?? undefined,
+				bytes: known?.size?.bytes ?? undefined,
 				modified: instant(known?.modified ?? null),
 			};
 		}),
@@ -214,7 +213,7 @@
 			accessorKey: 'bytes',
 			...byFigure,
 			header: sortableHeader('Size'),
-			cell: ({ row }) => renderSnippet(figureCell, { row: row.original, of: 'bytes' as const }),
+			cell: ({ row }) => renderSnippet(figureCell, { row: row.original, of: 'size' as const }),
 			meta: { headerClass: FIGURE_HEAD, cellClass: FIGURE_CELL },
 		},
 		{
@@ -300,7 +299,7 @@
 		href={namespaceHref(row.project, row.namespace)}>{namespaceLabel(row.namespace)}</Link
 	>
 {/snippet}
-{#snippet figureCell({ row, of }: { row: Row; of: 'rows' | 'bytes' | 'modified' })}
+{#snippet figureCell({ row, of }: { row: Row; of: 'rows' | 'size' | 'modified' })}
 	{@const known = figures.get(row.id)?.current}
 	{#if known === undefined && !read.has(row.id)}
 		<span class="text-muted-foreground">Not read</span>
@@ -310,8 +309,8 @@
 		<span class="text-muted-foreground">Unavailable</span>
 	{:else if of === 'rows' && typeof known.rows === 'number'}
 		{figure(known.rows)}
-	{:else if of === 'bytes' && typeof known.bytes === 'number'}
-		{formatBytes(known.bytes)}
+	{:else if of === 'size' && known.size}
+		{sizeInWords(known.size)}
 	{:else if of === 'modified' && typeof known.modified === 'string'}
 		{#if row.modified === undefined}{known.modified}{:else}<Moment at={known.modified} />{/if}
 	{:else}
@@ -355,7 +354,7 @@
 		label to find another.
 	</p>
 {/if}
-<div {@attach fadeEdges} {@attach plainClicksOnly}>
+<div {@attach fadeEdges}>
 	<DataTable
 		{table}
 		loading={reading}

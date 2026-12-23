@@ -6,7 +6,7 @@
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
 	import { leafSegment } from '#lib/api/identifiers.ts';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import { failedInWords } from '#lib/failed-in-words.ts';
 	import { plural } from '#lib/plural.ts';
 	import { formInPanel } from '#lib/settings/open-forms.ts';

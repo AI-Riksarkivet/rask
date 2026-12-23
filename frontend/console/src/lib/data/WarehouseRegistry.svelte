@@ -19,7 +19,6 @@
 	import { headActions } from '#lib/list/list-head.svelte.ts';
 	import { listTable } from '#lib/list/list-table.svelte.ts';
 	import { ListView } from '#lib/list/list-view.svelte.ts';
-	import { plainClicksOnly } from '#lib/list/plain-clicks.ts';
 	import ListBar from '#lib/list/ListBar.svelte';
 	import { controlTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import ReadFailed from '#lib/ReadFailed.svelte';
@@ -131,7 +130,7 @@
 			kept={table.getFilteredRowModel().rows.length}
 			total={warehouses === null ? null : rows.length}
 		/>
-		<div {@attach fadeEdges} {@attach plainClicksOnly}>
+		<div {@attach fadeEdges}>
 			<DataTable
 				{table}
 				loading={warehouses === null}

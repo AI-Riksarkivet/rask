@@ -7,7 +7,7 @@
 	import { holdOf, protectedObject, type Protected } from '#lib/api/client.ts';
 	import { leafSegment, parentNamespaceOrNull, warehouseOf } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import Link, { TEXT_LINK } from '#lib/Link.svelte';
 	import { plural } from '#lib/plural.ts';
 	import { namespaceHref, tableHref, warehouseHref, type Scope } from '#lib/scope.ts';

@@ -8,7 +8,7 @@
 	import { Input } from '@ui-kit/core/input';
 	import type { ApiFailure } from '#lib/api/client.ts';
 	import { leafSegment } from '#lib/api/identifiers.ts';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import { plural } from '#lib/plural.ts';
 	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { writeFailed } from '#lib/write-failed.ts';

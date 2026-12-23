@@ -3,7 +3,7 @@
 	// warehouse, so a refusal links to each of those.
 	import { toast } from '@ui-kit/core/toast';
 	import { holdOf, refusedAsProtected } from '#lib/api/client.ts';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import { deleteProject } from '#lib/remote/warehouses.api.ts';
 	import { warehouseHref } from '#lib/scope.ts';
 	import { listed } from '#lib/sentence.ts';

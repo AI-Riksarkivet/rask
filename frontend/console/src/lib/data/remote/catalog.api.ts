@@ -9,6 +9,7 @@ import {
 	DeclareTableResponseSchema,
 	DeregisterTableResponseSchema,
 	TableDescribeSchema,
+	TableSizeSchema,
 	DeleteRowsResponseSchema,
 	RenameTableResponseSchema,
 	TableLifecycleResponseSchema,
@@ -23,6 +24,7 @@ import {
 	type TablePolicy,
 	type TableHistory,
 	type TableLifecycleResult,
+	type TableSize,
 	type UpdateRowsResult,
 } from '../catalog';
 
@@ -292,6 +294,11 @@ export const fetchTableDetail = query(
 			const { effective, ...described } = answer.output;
 			return { own: described.set ? described : null, effective: effective ?? null };
 		};
+		const sizePart = async (res: Response): Promise<TableSize | PartError | null> => {
+			if (!res.ok) return res.status === 404 ? null : { error: res.status };
+			const answer = v.safeParse(TableSizeSchema, await res.json());
+			return answer.success ? answer.output : { error: 502 };
+		};
 		const lastWrite = async (): Promise<VersionProvenance | PartError | null> => {
 			const answer = parsed(
 				await catalogJSON(`/management/v1/table/${enc(table)}/provenance`),
@@ -320,6 +327,7 @@ export const fetchTableDetail = query(
 					data: {
 						describe: described,
 						stats: null,
+						size: null,
 						tags: null,
 						branches: null,
 						indexes: null,
@@ -329,8 +337,9 @@ export const fetchTableDetail = query(
 					},
 				};
 			}
-			const [stats, tags, branches, indexes, policy, written] = await Promise.all([
+			const [stats, size, tags, branches, indexes, policy, written] = await Promise.all([
 				read('stats').then(part),
+				authorizedFetch(`${management}/size`).then(sizePart),
 				listing('tags/list', 'tags'),
 				listing('branches/list', 'branches'),
 				listing('index/list', 'indexes'),
@@ -342,6 +351,7 @@ export const fetchTableDetail = query(
 				data: {
 					describe: described,
 					stats,
+					size,
 					tags,
 					branches,
 					indexes,

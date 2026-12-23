@@ -3,6 +3,7 @@
 	import type { Snippet } from 'svelte';
 	import { AlertDialog } from '@ui-kit/core/alert-dialog';
 	import { buttonVariants } from '@ui-kit/core/button';
+	import { lastOf } from './last-of.svelte.ts';
 	import { unlessBusy } from './unless-busy.ts';
 
 	let {
@@ -23,12 +24,8 @@
 		children: Snippet<[T]>;
 	} = $props();
 
-	let last: T | null = null;
-	/** `about`, or its last value, which the dialog still shows while it closes. */
-	const shown = $derived.by(() => {
-		if (about !== null) last = about;
-		return last;
-	});
+	const held = lastOf(() => about);
+	const shown = $derived(held());
 
 	async function confirm(): Promise<void> {
 		if (busy || about === null) return;

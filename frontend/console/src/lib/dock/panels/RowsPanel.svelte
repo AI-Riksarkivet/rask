@@ -28,6 +28,7 @@
 		{/if}
 		<TablePreview
 			{table}
+			latest={detail.describe.version ?? null}
 			tags={tagsIn(detail)}
 			fields={(detail.describe.schema?.fields ?? []) as SchemaField[]}
 			frame="panel"

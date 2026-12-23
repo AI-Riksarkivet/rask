@@ -21,7 +21,7 @@
         "@dagrejs/dagre": "^3.1.5",
         "@lucide/svelte": "^1.72.0",
         "@tailwindcss/vite": "^4.3.5",
-        "@ui-kit/core": "github:AI-Riksarkivet/ui#b63bd9ab8049ccab360c44878fa6c56dd8e5c18e",
+        "@ui-kit/core": "github:AI-Riksarkivet/ui#0aa5fd53e8e2fc47687ef1092044483ef2e34ea0",
         "@xyflow/svelte": "^1.7.1",
         "apache-arrow": "^21.2.0",
         "bits-ui": "2.18.1",
@@ -403,7 +403,7 @@
 
     "@types/node": ["@types/node@26.6.6", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-MzQj+8Kx3XI40OmUAE6Qoh58ZMNstNNMwn2nfd3qWsfe7nDNSqJNzes4njhz6AHwrSHOffSLwXU6yb474Q4aog=="],
 
-    "@ui-kit/core": ["@ui-kit/core@github:AI-Riksarkivet/ui#b63bd9a", { "dependencies": { "@fontsource/ibm-plex-mono": "^5.2.7", "@fontsource/ibm-plex-sans": "^5.2.8", "@lucide/svelte": "^1.27.0", "@tanstack/table-core": "^8.21.3", "clsx": "^2.1.1", "tailwind-merge": "^3.6.0", "tailwind-variants": "^3.2.2", "tw-animate-css": "^1.4.0" }, "peerDependencies": { "@internationalized/date": "^3.8.1", "bits-ui": "^2.18.1", "gsap": "^3.15.0", "svelte": "^5.56.8", "svelte-sonner": "^1.2.3", "tailwindcss": "^4.3.3", "vite": "^8.3.8" }, "optionalPeers": ["gsap", "svelte-sonner"] }, "AI-Riksarkivet-ui-b63bd9a", "sha512-LjlW14hQNNl15YooDKkNbIE29Mu9s+LoaxdvclFonaRPz/wFGmav2d0MqlsYn8yulHjLFWxyuhMwpYdmDXX0lA=="],
+    "@ui-kit/core": ["@ui-kit/core@github:AI-Riksarkivet/ui#0aa5fd5", { "dependencies": { "@fontsource/ibm-plex-mono": "^5.2.7", "@fontsource/ibm-plex-sans": "^5.2.8", "@lucide/svelte": "^1.27.0", "@tanstack/table-core": "^8.21.3", "clsx": "^2.1.1", "tailwind-merge": "^3.6.0", "tailwind-variants": "^3.2.2", "tw-animate-css": "^1.4.0" }, "peerDependencies": { "@internationalized/date": "^3.8.1", "bits-ui": "^2.18.1", "gsap": "^3.15.0", "svelte": "^5.56.8", "svelte-sonner": "^1.2.3", "tailwindcss": "^4.3.3", "vite": "^8.3.8" }, "optionalPeers": ["gsap", "svelte-sonner"] }, "AI-Riksarkivet-ui-0aa5fd5", "sha512-UR/Nj7dXbl+QzYtUGora5TMCvhWKwILUs6g5JzNET1Uwe7m4HO1922Bm9nm8RtF+fW5NKDcGMFww9ljNquvrLQ=="],
 
     "@vitest/mocker": ["@vitest/mocker@5.1.0", "", { "dependencies": { "@jridgewell/trace-mapping": "0.3.31", "@vitest/spy": "5.1.0", "estree-walker": "^3.0.3", "magic-string": "^1.4.3" }, "peerDependencies": { "msw": "^2.4.9 || ^3.0.0", "vite": "^6.0.0 || ^7.0.0 || ^8.0.0" }, "optionalPeers": ["msw", "vite"] }, "sha512-5umB9/jlWcqVS6fsrFmv5Gdnpu6wAUio/lEOwAmvB7v+lFo/IW2B9FhAD0p19GCULTgMzLCdUmuCDCnAzWgppQ=="],
 

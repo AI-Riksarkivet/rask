@@ -4,7 +4,7 @@ import { MOCK_CATALOG } from './ports';
 import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
 import { openSettings } from '../page-settings';
 import { cellUnder } from '../table-cell';
-import { tableStats } from '../table-stats';
+import { tableSize } from '../table-figures';
 import { warehouse } from '../warehouse';
 
 // A namespace's page: its tables, its maintenance policy and its grants. The writes must reach the namespace's paths and
@@ -92,7 +92,11 @@ test('renders the header, table roster, and policy chips from the mocked list + 
 }) => {
 	await seed(page, {
 		'GET /v1/namespace/gold/list': { namespaces: ['deep'] },
-		'POST /v1/table/gold%24catalog/stats': tableStats(1200, 2048),
+		'GET /management/v1/table/gold%24catalog/size': tableSize(2048),
+		'GET /management/v1/table/gold%24catalog/history?limit=1': {
+			table: 'gold$catalog',
+			versions: [{ version: 1, rows: 1200, timestamp: '2023-12-01T10:00:00Z' }],
+		},
 	});
 	await page.goto('/projects/acme/namespaces/gold');
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();

@@ -15,7 +15,7 @@
 	import { formatBytes } from '@ui-kit/core/utils';
 	import { page } from '$app/state';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
-	import { partErrored, type TableStats, type TableDetail } from './catalog';
+	import { partErrored, sizeInWords, type TableStats, type TableDetail } from './catalog';
 	import { fetchTableDetail } from './remote/catalog.api';
 	import { fetchWarehouse } from './remote/warehouses.api.ts';
 	import ObjectHead from './ObjectHead.svelte';
@@ -28,7 +28,6 @@
 	import ObjectLabels from './ObjectLabels.svelte';
 	import TableContract from './TableContract.svelte';
 	import TablePreview from './TablePreview.svelte';
-	import BlobPreviewSection from './table-detail/BlobPreviewSection.svelte';
 	import DeactivatedWarehouse from '#lib/pages/DeactivatedWarehouse.svelte';
 	import ScopeCheck from '#lib/pages/ScopeCheck.svelte';
 	import ExistingAncestors from '#lib/pages/ExistingAncestors.svelte';
@@ -85,6 +84,7 @@
 	const stats = $derived(
 		partErrored(detail?.stats) ? null : ((detail?.stats ?? null) as TableStats | null),
 	);
+	const size = $derived(detail === null || partErrored(detail.size) ? null : (detail.size ?? null));
 	const policies = $derived(partErrored(detail?.policy) ? null : (detail?.policy ?? null));
 	const policy = $derived(policies?.own ?? null);
 	const effectivePolicy = $derived(policies?.effective ?? null);
@@ -224,7 +224,12 @@
 			<DetailTabs tabs={[...TABS]} active={tab} onselect={address.select} />
 			{#if tab === 'preview'}
 				{#key table}
-					<TablePreview {table} {tags} fields={schemaFields} />
+					<TablePreview
+						{table}
+						latest={detail.describe.version ?? null}
+						{tags}
+						fields={schemaFields}
+					/>
 				{/key}
 			{:else if tab === 'versions'}
 				{#key table}
@@ -254,7 +259,10 @@
 						{:else}
 							<dl class="flex flex-wrap gap-x-8 gap-y-2 text-sm" data-testid="table-stats">
 								<Fact name="Rows">{stats?.num_rows == null ? '—' : figure(stats.num_rows)}</Fact>
-								<Fact name="Size">{formatBytes(stats?.total_bytes)}</Fact>
+								<Fact name="Size"
+									>{size === null ? '—' : sizeInWords(size)}{#if size !== null && size.blob_bytes > 0}, of
+										which {formatBytes(size.blob_bytes)} in files{/if}</Fact
+								>
 								<Fact name="Indexes">{stats?.num_indices ?? 0}</Fact>
 								{#if detail.format}
 									<Fact name="Format"
@@ -273,7 +281,6 @@
 						<TableHealth {table} {effectivePolicy} {policyUnavailable} />
 						<ObjectLabels kind="table" id={table} />
 						<TableContract {table} />
-						<BlobPreviewSection {table} fields={schemaFields} />
 					{/key}
 				</div>
 			{/if}

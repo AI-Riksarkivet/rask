@@ -4,7 +4,7 @@
 	// drop leave the page, because its address no longer names the table.
 	import { refusedAsProtected, type ApiFailure } from '#lib/api/client.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import { onThisPage } from '#lib/this-page.ts';
 	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';
 	import * as Alert from '@ui-kit/core/alert';

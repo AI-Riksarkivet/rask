@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ME_ADMIN, ME_MEMBER, signIn, TOKEN } from '../session';
 import { seed as seedFor } from '../mock-client';
-import { tableStats } from '../table-stats';
+import { tableStats } from '../table-figures';
 import { warehouse } from '../warehouse';
 
 // Finding one's way in a project: Home, the project switcher, the tree of warehouses beside the page,
@@ -469,7 +469,7 @@ test('a reader granted a table in the estate’s own warehouse opens its page th
 			schema: { fields: [{ name: 'id', type: { type: 'int64' }, nullable: false }] },
 			metadata: {},
 		},
-		[`POST /v1/table/${TABLE}/stats`]: tableStats(1, 64),
+		[`POST /v1/table/${TABLE}/stats`]: tableStats(1),
 	});
 	await page.goto(`/estate/tables/${TABLE}`);
 	await expect(page).toHaveURL(new RegExp(`/estate/tables/${TABLE}$`));

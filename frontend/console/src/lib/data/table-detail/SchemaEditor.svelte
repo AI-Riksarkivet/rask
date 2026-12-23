@@ -10,12 +10,13 @@
 	import { Check, Pencil, Replace, Trash2, X } from '@lucide/svelte';
 	import { tick } from 'svelte';
 	import type { ApiFailure, ApiResult } from '#lib/api/client.ts';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
 	import { RETYPE_TYPES } from '../catalog';
 	import { addColumn, dropColumn, renameColumn, retypeColumn } from '../remote/catalog.api';
-	import { typeName, type SchemaField } from './type-name';
+	import type { SchemaField } from './type-name';
+	import TypeName from './TypeName.svelte';
 
 	let {
 		table,
@@ -160,9 +161,7 @@
 							<Table.Cell class="font-mono whitespace-normal [overflow-wrap:anywhere]"
 								>{f.name}</Table.Cell
 							>
-							<Table.Cell class="font-mono whitespace-normal [overflow-wrap:anywhere]"
-								>{typeName(f.type)}</Table.Cell
-							>
+							<Table.Cell><TypeName field={f} /></Table.Cell>
 							<Table.Cell class="text-right">
 								{#if editing?.column === f.name}
 									<form

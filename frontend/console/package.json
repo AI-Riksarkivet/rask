@@ -23,7 +23,7 @@
 		"@dagrejs/dagre": "^3.1.5",
 		"@lucide/svelte": "^1.72.0",
 		"@tailwindcss/vite": "^4.3.5",
-		"@ui-kit/core": "github:AI-Riksarkivet/ui#b63bd9ab8049ccab360c44878fa6c56dd8e5c18e",
+		"@ui-kit/core": "github:AI-Riksarkivet/ui#0aa5fd53e8e2fc47687ef1092044483ef2e34ea0",
 		"@xyflow/svelte": "^1.7.1",
 		"apache-arrow": "^21.2.0",
 		"bits-ui": "2.18.1",

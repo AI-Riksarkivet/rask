@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
-import { tableStats } from '../table-stats';
+import { tableStats } from '../table-figures';
 
 // A table's Versions tab, and the line under its name that says who last wrote it, against the mock catalog.
 
@@ -130,7 +130,7 @@ const DESCRIBE = {
 
 const ROUTES: Record<string, unknown> = {
 	[`POST /v1/table/${TABLE}/describe`]: DESCRIBE,
-	[`POST /v1/table/${TABLE}/stats`]: tableStats(1120, 2048, 1),
+	[`POST /v1/table/${TABLE}/stats`]: tableStats(1120, 1),
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: { blessed: { version: 3, manifestSize: 512 } } },
 	[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },

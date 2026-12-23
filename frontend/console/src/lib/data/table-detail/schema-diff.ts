@@ -1,21 +1,30 @@
 // The catalog answers a schema without Lance's field ids, so fields are matched by name and a rename shows as one field
 // removed and one added.
 import type { DiffRow } from '@ui-kit/core/diff-table';
-import { typeName, type SchemaField } from './type-name';
+import { nestedFields, shortType, type SchemaField } from './type-name';
 
 function describeField(field: SchemaField): string {
-	return `${typeName(field.type)}${field.nullable ? ', nullable' : ''}`;
+	return `${shortType(field)}${field.nullable ? ', nullable' : ''}`;
 }
 
-/** The fields added, removed, or changed in type or nullability: `after`'s in their order, then those removed. */
+/** Each field, followed by those it holds, by their paths: `meta`, `meta.source`. */
+const flat = (fields: readonly SchemaField[], above = ''): SchemaField[] =>
+	fields.flatMap((field) => {
+		const name = `${above}${field.name}`;
+		return [{ ...field, name }, ...flat(nestedFields(field), `${name}.`)];
+	});
+
+/** The fields added, removed, or changed in type or nullability, at any depth: `after`'s in their order, then those
+ *  removed. */
 export function schemaDiff(
 	before: readonly SchemaField[],
 	after: readonly SchemaField[],
 ): DiffRow[] {
-	const old = new Map(before.map((field) => [field.name, field]));
-	const now = new Set(after.map((field) => field.name));
+	const [older, newer] = [flat(before), flat(after)];
+	const old = new Map(older.map((field) => [field.name, field]));
+	const now = new Set(newer.map((field) => field.name));
 	const rows: DiffRow[] = [];
-	for (const field of after) {
+	for (const field of newer) {
 		const was = old.get(field.name);
 		if (was === undefined) {
 			rows.push({
@@ -34,7 +43,7 @@ export function schemaDiff(
 			});
 		}
 	}
-	for (const field of before) {
+	for (const field of older) {
 		if (!now.has(field.name))
 			rows.push({
 				key: field.name,

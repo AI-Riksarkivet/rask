@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { MOCK_CATALOG } from './ports';
 import { mockMe, signIn, TOKEN } from './session';
 import { openSettings } from '../page-settings';
-import { tableStats } from '../table-stats';
+import { tableStats } from '../table-figures';
 import { warehouse } from '../warehouse';
 
 // A page offers a write only to a reader whom the catalog lets make it. The Members and Roles pages and what git
@@ -27,7 +27,7 @@ const TABLE_ROUTES: Record<string, unknown> = {
 			],
 		},
 	},
-	[`POST /v1/table/${ORDERS}/stats`]: tableStats(100, 2048, 1),
+	[`POST /v1/table/${ORDERS}/stats`]: tableStats(100, 1),
 	[`POST /v1/table/${ORDERS}/tags/list`]: { tags: { blessed: { version: 2, manifestSize: 512 } } },
 	[`POST /v1/table/${ORDERS}/branches/list`]: {
 		branches: { dev: { createAt: 1_700_000_100, manifestSize: 1024, parentVersion: 1 } },

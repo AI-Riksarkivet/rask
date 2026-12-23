@@ -4,7 +4,7 @@
 	import * as Field from '@ui-kit/core/field';
 	import { Switch } from '@ui-kit/core/switch';
 	import { Subject } from '#lib/access/identity/index.ts';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import { failedInWords } from '#lib/failed-in-words.ts';
 	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import type { ProtectionOf } from './protection.svelte.ts';

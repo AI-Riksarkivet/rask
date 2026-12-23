@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { catalogDown, catalogUp } from '../outage';
-import { tableStats } from '../table-stats';
+import { tableSize, tableStats } from '../table-figures';
 import { warehouse } from '../warehouse';
 
 // A table's page and its writes, against the mock catalog, which records each bearer's requests for the tests to check.
@@ -35,7 +35,7 @@ const DESCRIBE = {
 /** The reads behind the page. Only `describe` is required. */
 const DETAIL_ROUTES: Record<string, unknown> = {
 	[`POST /v1/table/${TABLE}/describe`]: DESCRIBE,
-	[`POST /v1/table/${TABLE}/stats`]: tableStats(100, 2048, 1),
+	[`POST /v1/table/${TABLE}/stats`]: tableStats(100, 1),
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: { blessed: { version: 2, manifestSize: 512 } } },
 	[`POST /v1/table/${TABLE}/branches/list`]: {
 		branches: { dev: { createAt: 1_700_000_100, manifestSize: 1024, parentVersion: 1 } },
@@ -128,7 +128,7 @@ const WRITE_ROUTES: Record<string, unknown> = {
 
 const RENAMED_ROUTES: Record<string, unknown> = {
 	'POST /v1/table/db1%24t2/describe': { ...DESCRIBE, location: 's3://lance-catalog/db1$t2' },
-	'POST /v1/table/db1%24t2/stats': tableStats(100, 2048),
+	'POST /v1/table/db1%24t2/stats': tableStats(100),
 	'POST /v1/table/db1%24t2/tags/list': { tags: {} },
 	'POST /v1/table/db1%24t2/branches/list': { branches: {} },
 	'POST /v1/table/db1%24t2/index/list': { indexes: [] },
@@ -660,6 +660,37 @@ test('the schema is a plain read table; column edits live behind the Settings me
 	await expect(page.getByRole('button', { name: 'Settings' })).toBeFocused();
 });
 
+test('a column that holds fields opens into them, and a type opens in full', async ({ page }) => {
+	const field = (name: string, type: unknown, more = {}) => ({
+		name,
+		type: typeof type === 'string' ? { type } : type,
+		nullable: true,
+		...more,
+	});
+	const box = { type: 'struct', fields: [field('label', 'utf8'), field('score', 'float32')] };
+	const boxes = { type: 'list', fields: [field('item', box)] };
+	const note = { metadata: { description: 'What was found on the page' } };
+	await seed(page, {
+		[`POST /v1/table/${TABLE}/describe`]: {
+			...DESCRIBE,
+			schema: { fields: [field('id', 'int64'), field('boxes', boxes, note)] },
+		},
+	});
+	await page.goto('/projects/acme/tables/db1%24t');
+	const rows = page.getByRole('region', { name: 'Schema' }).locator('tbody tr');
+	await expect(rows).toHaveCount(2);
+	await expect(rows.nth(1)).toContainText('What was found on the page');
+	const fields = page.getByRole('button', { name: 'Fields of boxes' });
+	await expect(fields).toBeVisible();
+	await fields.click();
+	await expect(rows).toHaveCount(4);
+	await expect(rows.nth(2)).toHaveText(/label\s*utf8\s*Allowed/);
+
+	await rows.nth(1).getByRole('button', { name: 'list<struct · 2 fields>' }).click();
+	const whole = ['list', '  item: struct', '    label: utf8', '    score: float32'];
+	expect(await page.getByTestId('whole-type').textContent()).toBe(whole.join('\n'));
+});
+
 test('a person adds a column computed from an SQL expression', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	const section = await openSetting(page, 'Columns');
@@ -1049,9 +1080,18 @@ test('a deleted branch the catalog keeps is listed with its deadline, and a pers
 	});
 });
 
-test('a table shows the version of its Lance file format', async ({ page }) => {
+test('a table shows its size, with what of it lies in files, and the version of its Lance file format', async ({
+	page,
+}) => {
+	await seed(page, {
+		[`GET /management/v1/table/${TABLE}/size`]: tableSize(3 * 1024 ** 2, {
+			inFiles: 2.5 * 1024 ** 2,
+		}),
+	});
 	await page.goto('/projects/acme/tables/db1%24t');
-	await expect(page.getByTestId('table-stats')).toContainText('Lance, storage version 2.2');
+	const stats = page.getByTestId('table-stats');
+	await expect(stats).toContainText('3 MiB, of which 2.5 MiB in files');
+	await expect(stats).toContainText('Lance, storage version 2.2');
 });
 
 /** Puts warehouse `db1` in project `acme` and gives that project its labels. */

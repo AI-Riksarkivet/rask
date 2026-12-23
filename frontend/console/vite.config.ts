@@ -98,6 +98,8 @@ export default defineConfig({
 					// Svelte and Bits UI set inline `style` attributes (positioning, transitions).
 					'style-src': ['self', 'unsafe-inline'],
 					'img-src': ['self', 'data:', 'blob:'],
+					// Sound and film from a table, which the page fetches itself.
+					'media-src': ['self', 'blob:'],
 					'font-src': ['self', 'data:'],
 					'connect-src': ['self'],
 					'worker-src': ['self', 'blob:'],

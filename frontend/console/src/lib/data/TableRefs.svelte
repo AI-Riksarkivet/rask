@@ -9,7 +9,7 @@
 	import { GitBranchPlus, Tag, Trash2, Undo2, MoveRight } from '@lucide/svelte';
 	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import type { ApiFailure } from '#lib/api/client.ts';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import { shortMoment } from '#lib/moment.ts';
 	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { MODIFIERS_ONLY, writeFailed } from '#lib/write-failed.ts';

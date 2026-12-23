@@ -20,14 +20,18 @@
 	const answer = $derived(read?.current);
 	const hidden = $derived(answer?.ok === false && [403, 404].includes(answer.status));
 
-	/** The body of the window that the panel is in: a menu drawn in another window's could not be seen here. */
-	let body = $state<HTMLElement>();
-	function ownBody(node: HTMLElement): void {
-		body = node.ownerDocument.body;
+	/** What the panel's menus are drawn in, in the window that the panel is in: one drawn in another could not be seen here.
+	 *  The development build of Bits UI 2.18.1 takes that window's own `body` for no element. */
+	let layer = $state<HTMLElement>();
+	function ownLayer(node: HTMLElement): () => void {
+		const made = document.createElement('div');
+		node.ownerDocument.body.append(made);
+		layer = made;
+		return () => made.remove();
 	}
 </script>
 
-<div class="h-full p-4" {@attach ownBody}>
+<div class="h-full p-4" {@attach ownLayer}>
 	{#if table === null}
 		<NothingHere>Choose a table above.</NothingHere>
 	{:else if answer === undefined}
@@ -40,9 +44,9 @@
 		<ReadFailed what="The table" failure={answer} onretry={() => void read?.refresh()} />
 	{:else if answer.data.declared}
 		<NothingHere>Nothing has been written to this table yet.</NothingHere>
-	{:else if body}
+	{:else if layer}
 		{@const detail = answer.data}
-		<BitsConfig defaultPortalTo={body}>
+		<BitsConfig defaultPortalTo={layer}>
 			{#key table}
 				{@render children(table, detail, async () => {
 					await read?.refresh();

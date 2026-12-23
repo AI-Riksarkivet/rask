@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { didWords, filesMerged, versionsInWords } from './commit-words.ts';
+import { didWords, filesMerged, kindOf, versionsInWords } from './commit-words.ts';
 
 const row = (operation: string | null, more: Record<string, unknown>) => ({
 	version: 5,
@@ -20,23 +20,36 @@ describe('didWords', () => {
 		});
 		expect(didWords(update)).toBe(words);
 	});
+
+	it.each([
+		['wrote other values into a column', undefined, 'Rows changed'],
+		['wrote a column’s files again', false, 'Files written again'],
+	])('says of a replacement that %s what it did', (_, data_change, words) => {
+		expect(didWords(row('DataReplacement', { data_change, replacements: 2 }))).toBe(words);
+	});
 });
 
 describe('filesMerged', () => {
 	it.each([
 		[
 			'the version that only reserves numbers',
-			null,
+			{ operation: 'ReserveFragments' },
 			'It has 3 files, as many as v4. A compaction writes two versions, and the first only reserves numbers for the files that the second writes. The rows and the columns are the same.',
 		],
 		[
 			'a rewrite into as many files',
-			'Rewrite',
+			{ operation: 'Rewrite' },
 			'Files were written again. It has 3 files, as many as v4. The rows and the columns are the same.',
 		],
-	])('tells %s', (_, operation, words) => {
-		const compacted = { recorded_operation: 'compact_table', files: 3, files_changed: 0 };
-		expect(filesMerged(row(operation, compacted))).toBe(words);
+		[
+			'a column’s files written again',
+			{ operation: 'DataReplacement', data_change: false, replacements: 1 },
+			'1 file was written again. The rows and the columns are the same.',
+		],
+	])('tells %s', (_, { operation, ...more }, words) => {
+		const version = row(operation, { files: 3, files_changed: 0, ...more });
+		expect(kindOf(version)).toBe('compacted');
+		expect(filesMerged(version)).toBe(words);
 	});
 });
 

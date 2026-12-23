@@ -2,7 +2,7 @@
 	// A project's roles, with the controls the reader may use to create, describe, fill and delete them. A role that git
 	// declares has none.
 	import { ChevronRight, Pencil, Plus, Trash2 } from '@lucide/svelte';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import { Button } from '@ui-kit/core/button';
 	import * as Collapsible from '@ui-kit/core/collapsible';
 	import * as Alert from '@ui-kit/core/alert';

@@ -274,7 +274,18 @@ its search text and label to the catalog. There is no project filter and no `?pr
 **The Preview tab's choice is the address's** (`#lib/data/TablePreview.svelte`, `preview-choice.ts`): `?version=` and
 `?branch=`, shared with the Versions tab, and one `?column=` per chosen column, absent for the latest version and for every
 column. A tag is offered beside the version and branch it names. The catalog's query door reads main alone and answers 406
-for a branch, and 403 for a column the reader may not see; both are shown in its words with the pickers kept.
+for a branch, and 403 for a column the reader may not see; both are shown in its words with the pickers kept. The rows are
+always read at a version by its number, the newest one's too, because a row's files are asked for later, by its place in
+that version (`#lib/data/cells/cell-file.svelte.ts`): a blob column's from the blobs door, up to 2 MiB of each as its cell
+comes on the screen, and the rest once it is opened (above 50 MiB once the reader asks, and of one the page cannot show
+once it is saved); a plain binary column's out of the answer itself.
+
+**A file from a table is what its first bytes say** (`cells/file-kind.ts`), and any other is handed to the browser as
+`application/octet-stream`: an SVG or an HTML document opened from an object URL runs with the console's origin and its
+signed-in reader, and the name and MIME columns beside it are written by whoever may write the table.
+
+**A cell's value is printed to its last digit** (`cells/value-text.ts`), from Arrow's own integers: `String()` of what
+apache-arrow answers rounds a nanosecond timestamp and shows a decimal as its 32-bit words.
 
 **The Namespaces page reads and writes through the catalog's own doors** (`NamespaceRegistry.svelte`,
 `warehouse-lists.ts`). It lists each of the project's warehouses (`GET /v1/namespace/<warehouse>/list`), one request per
@@ -348,7 +359,7 @@ or built from `auth.oidc.audience`), and `federated:id` only under that connecto
 
 **The CSP travels with the app.** The `csp` option of `sveltekit()` in `vite.config.ts` declares it (mode `hash`: `default-src 'self'`,
 `script-src 'self'` plus the bootstrap hash, `connect-src 'self'`, `style-src 'self' 'unsafe-inline'` for Svelte's and
-Bits UI's inline styles). `serve.ts` lifts that policy out of the built `index.html`, removes the meta tag, and sends it
+Bits UI's inline styles, and `blob:` in `img-src` and `media-src` for the files the page fetched itself). `serve.ts` lifts that policy out of the built `index.html`, removes the meta tag, and sends it
 as a HEADER, adding the configured issuer's origin to `connect-src` and `frame-ancestors 'none'`, plus
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security` for its own host (read only over https)
 and `Cross-Origin-Opener-Policy: same-origin` (the workbench's popouts are same-origin and keep their opener). Each file goes out as the
@@ -475,7 +486,7 @@ that decides it.
 
 **A write that takes something away asks first, and says what stops working and what stays.** Access, a service or a policy
 is asked about with `#lib/ConfirmWrite.svelte` (a warehouse's deactivation, a member, a grant, a maintenance policy): set
-its `about` to what the question is about. Every delete waits for the name of what goes, typed (`#lib/ConfirmByName.svelte`,
+its `about` to what the question is about. Every delete waits for the name of what goes, typed (`@ui-kit/core/confirm-by-name`,
 ADR 0236), and so do a deregister, clearing a protection, removing old versions, and a change to every row. A
 warehouse's bucket is a choice of its own and waits for its own name as well. An option that overrides a refusal (a
 warehouse's cascade) is offered only after that refusal. Restoring a version takes nothing away, so it is a plain
@@ -537,7 +548,9 @@ floating groups and no context menu.
    answering.
 2. **A panel reads no context.** A popout mounts the panel in another window, outside the page's component tree, with
    the page's stylesheets copied in; horizon-layout mirrors the page's `<html>` class, `data-theme` and inline custom
-   properties onto that window, so the theme, mode and accent follow. A bits-ui overlay portals to the page's document unless the panel sets another: `TablePanel` gives its window's body through `BitsConfig`.
+   properties onto that window, so the theme, mode and accent follow. A bits-ui overlay portals to the page's document unless the panel
+   sets another: `TablePanel` gives a layer in its own window through `BitsConfig`. Bits UI gives the focus back in the
+   page's own window alone, so an overlay whose focus must come back names its own `onCloseAutoFocus`.
 3. **The layout is one value.** The page binds one `LayoutConfig`; every control writes a new value through
    `#lib/dock/layout.ts`, and a stored layout is read with `parseLayoutConfig` then `validateConfig` (`readStoredLayout`).
    Its three outcomes are `ok` / `absent` / **`unreadable`**, which shows the default with a notice and refuses every

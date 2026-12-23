@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
-import { tableStats } from '../table-stats';
+import { tableStats } from '../table-figures';
 
 // A table's Lineage tab, which draws the catalog's `upstream` and `downstream` answers as one graph.
 
@@ -17,7 +17,7 @@ const ROUTES = {
 		location: 's3://lance-catalog/db1$t',
 		schema: { fields: [{ name: 'id', type: { type: 'int64' }, nullable: false }] },
 	},
-	[`POST /v1/table/${TABLE}/stats`]: tableStats(1, 10),
+	[`POST /v1/table/${TABLE}/stats`]: tableStats(1),
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: {} },
 	[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },

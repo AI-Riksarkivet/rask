@@ -5,7 +5,7 @@
 	 * cannot be deleted (409).
 	 */
 	import { Trash2 } from '@lucide/svelte';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import OneFieldDialog from '#lib/OneFieldDialog.svelte';
 	import type { ApiFailure } from '#lib/api/client.ts';
 	import ReadFailed from '#lib/ReadFailed.svelte';

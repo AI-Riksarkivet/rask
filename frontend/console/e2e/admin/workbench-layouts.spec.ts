@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { Int32, Table, tableToIPC, vectorFromArray } from 'apache-arrow';
 import { MOCK_CATALOG } from './ports';
 import { signIn, TOKEN } from './session';
-import { tableStats } from '../table-stats';
+import { tableStats } from '../table-figures';
 
 // The workbench of somebody signed in: one table from its three sides, and the layout, the named views and the last table
 // that the browser keeps for each person.
@@ -39,7 +39,7 @@ async function seedTable(page: Page): Promise<void> {
 			location: 's3://lance-catalog/db1$t',
 			schema: { fields: [{ name: 'id', type: { type: 'int32' }, nullable: false }] },
 		},
-		[`POST /v1/table/${TABLE}/stats`]: tableStats(2, 64),
+		[`POST /v1/table/${TABLE}/stats`]: tableStats(2),
 		[`POST /v1/table/${TABLE}/tags/list`]: { tags: {} },
 		[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 		[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },

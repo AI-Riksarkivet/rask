@@ -11,7 +11,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { capitalised } from '#lib/capitalised.ts';
-	import ConfirmByName from '#lib/ConfirmByName.svelte';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import Link, { TEXT_LINK } from '#lib/Link.svelte';
 	import PrincipalField from '#lib/people/PrincipalField.svelte';
 	import { plural } from '#lib/plural.ts';
