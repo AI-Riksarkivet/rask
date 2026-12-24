@@ -582,20 +582,39 @@ def _held_rows_said_to_be_older(*metas: str) -> _Forgery:
     return stage
 
 
-def _a_new_row_said_to_be_older(stock: lance_namespace.LanceNamespace) -> None:
-    """The manifest says it, since pylance states the versions of an appended fragment itself (15.0.0)."""
+def _later_fragments_as_the_first(manifest: bytes, field: int, *, unchanged: int = 1) -> bytes:
+    """`manifest` with the `field` of each fragment after the first `unchanged` as the first fragment has it."""
     held: list[bytes] = []
 
     def edited(number: int, value: int | bytes | None) -> bytes | None:
         if number != _FRAGMENTS or not isinstance(value, bytes):
             return None
-        created = next(part for field, part in manifest_wire.fields(value) if field == _CREATED_AT)
-        assert isinstance(created, bytes)
-        held.append(created)
-        return _message_field(number, value.replace(_message_field(_CREATED_AT, created), _message_field(_CREATED_AT, held[0])))
+        stated = next(part for at, part in manifest_wire.fields(value) if at == field)
+        assert isinstance(stated, bytes)
+        held.append(stated)
+        if len(held) <= unchanged:
+            return None
+        return _message_field(number, value.replace(_message_field(field, stated), _message_field(field, held[0])))
 
+    return _with_message_fields(manifest, edited)
+
+
+def _a_new_row_said_to_be_older(stock: lance_namespace.LanceNamespace) -> None:
+    """The manifest says it, since pylance states the versions of an appended fragment itself (15.0.0)."""
     appended = LanceOperation.Append(write_fragments(pa.table({"id": [5, 6]}), _opened(stock)))
-    _staged_by_hand(stock, appended, lambda _, manifest: _with_message_fields(manifest, edited))
+    _staged_by_hand(stock, appended, lambda _, manifest: _later_fragments_as_the_first(manifest, _CREATED_AT))
+
+
+def _an_overwrite_adding_ids_of_a_fragment_it_keeps(stock: lance_namespace.LanceNamespace) -> None:
+    """The new rows say this commit created them, so nothing about them alone shows that they had an id before."""
+    held = _opened(stock)
+
+    def forged(root: Path, manifest: bytes) -> bytes:
+        overwrite = manifest_bytes.transaction_section(_detached(root, LanceOperation.Overwrite(held.lance_schema, []), held.version))
+        assert overwrite is not None
+        return _later_fragments_as_the_first(_carrying(manifest, overwrite), _ROW_IDS, unchanged=len(held.get_fragments()))
+
+    _staged_by_hand(stock, LanceOperation.Append(write_fragments(pa.table({"id": [5, 6]}), held)), forged)
 
 
 #: `repeated DataFragment fragments` of a `Manifest`, and the inline row ids, last-updated versions and created versions of a
@@ -816,6 +835,7 @@ def _changed_values_said_to_be_unchanged(stock: lance_namespace.LanceNamespace) 
         pytest.param(_held_rows_said_to_be_older("created_at_version_meta"), "created at", id="held-rows-created-earlier"),
         pytest.param(_held_rows_said_to_be_older("last_updated_at_version_meta"), "last updated at", id="held-rows-last-updated-earlier"),
         pytest.param(_a_new_row_said_to_be_older, "created at", id="new-rows-created-earlier"),
+        pytest.param(_an_overwrite_adding_ids_of_a_fragment_it_keeps, "keeps fragment(s) [0, 1]", id="an-overwrite-adding-ids-of-a-fragment-it-keeps"),
         pytest.param(_garbled(_ROW_IDS), "cannot be read", id="row-ids-that-do-not-decode"),
         pytest.param(_garbled(_LAST_UPDATED_AT), "cannot be read", id="last-updated-versions-that-do-not-decode"),
         pytest.param(_garbled(_CREATED_AT), "cannot be read", id="created-versions-that-do-not-decode"),
@@ -862,18 +882,26 @@ def _a_restore_of_itself(elsewhere: Path) -> bytes:
     return _detached(elsewhere, LanceOperation.Restore(1), 1)
 
 
-def _with_every_fragment_id_spent(elsewhere: Path) -> bytes:
-    def spent(number: int, _: int | bytes | None) -> bytes | None:
-        return _varint_field(number, (1 << 32) - 1) if number == manifest_bytes.MAX_FRAGMENT_ID_FIELD else None
+def _first_manifest(elsewhere: Path) -> bytes:
+    return (elsewhere / f"_versions/{(1 << 64) - 2}.manifest").read_bytes()
 
-    return _with_message_fields((elsewhere / f"_versions/{(1 << 64) - 2}.manifest").read_bytes(), spent)
+
+def _with_counter(field: int, stated: int) -> Callable[[Path], bytes]:
+    """The first version with its id counter `field` at `stated`."""
+
+    def forged(elsewhere: Path) -> bytes:
+        return _with_message_fields(_first_manifest(elsewhere), lambda number, _: _varint_field(number, stated) if number == field else None)
+
+    return forged
 
 
 @pytest.mark.parametrize(
     ("forge", "said"),
     [
         pytest.param(_a_restore_of_itself, "names version 1, which the table does not have", id="a-restore"),
-        pytest.param(_with_every_fragment_id_spent, "max_fragment_id rises", id="every-fragment-id-spent"),
+        pytest.param(_with_counter(manifest_bytes.MAX_FRAGMENT_ID_FIELD, (1 << 32) - 1), "max_fragment_id rises", id="every-fragment-id-spent"),
+        pytest.param(lambda elsewhere: _later_fragments_as_the_first(_first_manifest(elsewhere), _ROW_IDS), "carry one stable row id", id="two-rows-on-one-id"),
+        pytest.param(_with_counter(manifest_bytes.NEXT_ROW_ID_FIELD, 1), "at or past the version's next_row_id 1", id="a-row-id-past-the-counter"),
     ],
 )
 def test_a_forged_first_version_is_refused_by_the_rule_it_breaks(served: Served, tmp_path: Path, forge: Callable[[Path], bytes], said: str) -> None:
@@ -881,7 +909,7 @@ def test_a_forged_first_version_is_refused_by_the_rule_it_breaks(served: Served,
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=_TABLE[:2]))
     root = Path(str(stock.declare_table(lance_namespace.DeclareTableRequest(id=_TABLE)).location).removeprefix("file://"))
     elsewhere = tmp_path / "elsewhere"
-    lance.write_dataset(_rows_of([1]), str(elsewhere), data_storage_version="2.2", enable_stable_row_ids=True)
+    lance.write_dataset(_rows_of([1, 2]), str(elsewhere), max_rows_per_file=1, data_storage_version="2.2", enable_stable_row_ids=True)
     staged = root / f"_versions/{(1 << 64) - 2}.manifest-{uuid.uuid4()}"
     staged.parent.mkdir(exist_ok=True)
     shutil.copytree(elsewhere / "data", root / "data", dirs_exist_ok=True)

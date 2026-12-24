@@ -943,16 +943,22 @@ def _refuse_false_rows(version: _Judged) -> None:
     operation, proposed = version.staged.operation, version.proposed
     if operation == "Restore" or not proposed.has_stable_row_ids:
         return
-    if version.current is None or version.held is None or operation == "Rewrite":
+    if operation == "Rewrite":
         with _reading_row_metadata(version.new_ids):
             for _ in row_versions.read(proposed, version.new_ids):
                 pass
         return
-    floor = version.held.next_row_id
+    if operation == "Overwrite" and version.split.kept:
+        # Lance gives every fragment of an `Overwrite` a new id. The rows of one that is kept could share their ids with new rows.
+        kept = [metadata.id for metadata, _ in version.split.kept]
+        raise InvalidInputError(f"commit refused: an Overwrite replaces every fragment, and this one keeps fragment(s) {kept[:5]}")
+    floor = version.held.next_row_id if version.held is not None else 0
     with _reading_row_metadata(version.new_ids):
         moved = row_versions.refuse_false_new_rows(
             proposed, version.new_ids, version=version.staged.version, floor=floor, ceiling=version.staged.next_row_id or 0
         )
+    if version.current is None:
+        return
     restated = {after.id for before, after in version.split.kept if row_versions.stated(before) != row_versions.stated(after)}
     # Only rows that moved must be looked for in the fragments they came from.
     sources = version.taken_from if len(moved.row_ids) else version.redeleted

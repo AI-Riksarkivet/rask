@@ -29,7 +29,8 @@ deleted row back), and an external blob naming any object by absolute URI, which
   and a `Rewrite` changes neither. A new row was created and last updated by this commit. The change feed finds new and
   changed rows by these versions.
 - `next_row_id` rises by at most the rows of the fragments the commit adds, and `max_fragment_id` by at most their
-  number, except under a `ReserveFragments`. A counter at its end leaves later writers no id.
+  number, except under a `ReserveFragments`. A counter at its end leaves later writers no id. In a first version as in any other,
+  the new rows share no id and lie below `next_row_id`. An `Overwrite` keeps no fragment, since the kept rows could share ids with new ones.
 - The columns read from held files are judged by field id. A field keeps its type. A field id the commit brings into the
   schema is none that a held file still carries, since that is a dropped column's and its type is no longer known. A field
   turns not nullable only where the held rows have no null in it, as `alter_columns` itself requires; one inside a list or
@@ -43,6 +44,7 @@ deleted row back), and an external blob naming any object by absolute URI, which
 unchanged (a `Rewrite`, a `DataReplacement` with `data_change=False`, a segment that follows its rows), each side is read once and
 summed: a keyed digest of every row, under a random key drawn for that comparison and never told, so the rows need not be held and a
 writer cannot choose rows whose digests cancel. Otherwise the judge holds the ids of the rows the commit moves, and it reads the
-fragments they came from about 100,000 rows at a time, or one larger fragment.
+fragments they came from about 100,000 rows at a time, or one larger fragment. That takes about 40 bytes for each row moved: one commit that
+updates 20 million rows needs 1.1 GiB.
 
 **Not checked:** what a new file's values say, such as a NULL in a non-nullable column.
