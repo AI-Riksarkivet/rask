@@ -286,6 +286,33 @@ test('the tree stands beside the page, is read one level per expand, and moves n
 	expect(readsUnder('cold-wh')).toHaveLength(2);
 });
 
+test('a click counts while the page before it is still fading out', async ({ page }) => {
+	await seed(page, {
+		'GET /management/v1/me': { ...ME_ADMIN, projects: [{ project: 'acme', role: 'admin' }] },
+		'GET /management/v1/projects/acme': PROJECT,
+	});
+	await page.goto('/projects/acme');
+	const menu = page.getByRole('navigation', { name: 'Pages' });
+	const roles = await menu.getByRole('link', { name: 'Roles', exact: true }).boundingBox();
+	// Signing in ends in a page change of its own.
+	await page.waitForFunction(() => !document.documentElement.matches(':active-view-transition'));
+	await page.addStyleTag({
+		content:
+			'::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 60s !important; }',
+	});
+	await menu.getByRole('link', { name: 'Members', exact: true }).click();
+	await page.waitForFunction(() =>
+		document
+			.getAnimations()
+			.some(({ effect }) =>
+				(effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition'),
+			),
+	);
+	// A locator's own click would wait until the fade has ended.
+	await page.mouse.click(roles!.x + roles!.width / 2, roles!.y + roles!.height / 2);
+	await expect(page).toHaveURL(/\/projects\/acme\/roles$/);
+});
+
 test('the tree is resized and hidden without loading the page beside it again, and stays as it was left', async ({
 	page,
 }) => {
@@ -302,6 +329,7 @@ test('the tree is resized and hidden without loading the page beside it again, a
 	// A half-written form shows that the page is still the same one.
 	const draft = page.getByPlaceholder('Search warehouses…');
 	await draft.fill('half-written');
+	await expect(page.getByTestId('list-count')).toHaveText('0 of 1 warehouse');
 
 	const start = await width();
 	const handle = await divider.boundingBox();

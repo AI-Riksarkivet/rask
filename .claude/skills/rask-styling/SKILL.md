@@ -153,7 +153,9 @@ page's stylesheets, which is why both sheets are imported from `app.css` rather 
 
 Cross-document view transitions stay **off** in the tokens: the console is one document, its only cross-document
 navigations are the sign-in round trip (where a whole-viewport crossfade reads as a flicker), and its soft navs animate
-through `onNavigate → startViewTransition` in the root layout (`frontend/console/src/routes/+layout.svelte`).
+through `onNavigate → startViewTransition` in the root layout (`frontend/console/src/routes/+layout.svelte`). Only the
+page that leaves takes part (`view-transition-name` is `none` on the root once the new one is drawn), and the overlay
+lets clicks through (`app.css`): an element that takes part in a transition gets no click until it ends.
 
 ## Checklist
 

@@ -13,7 +13,7 @@
 	import { ChevronLeft, ChevronRight, Download, X } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import { Dialog } from '@ui-kit/core/dialog';
-	import { formatBytes } from '@ui-kit/core/utils';
+	import { cn, formatBytes } from '@ui-kit/core/utils';
 	import { lastOf } from '#lib/last-of.svelte.ts';
 	import FileView from './FileView.svelte';
 	import { save } from './object-url.ts';
@@ -42,6 +42,10 @@
 		files.findLastIndex((held, row) => held !== null && row < (shown?.row ?? 0)),
 	);
 	const after = $derived(files.findIndex((held, row) => held !== null && row > (shown?.row ?? 0)));
+
+	const kind = lastOf(() => file?.kind ?? null);
+	/** Whether there is something to look at. It keeps the last known kind, so the window stays as it is on the way to the next file. */
+	const large = $derived(kind()?.shows !== 'sound' && kind()?.shows !== null);
 
 	let measured = $state.raw<{ row: number; words: string } | null>(null);
 	let stage = $state<PictureStage>();
@@ -87,7 +91,12 @@
 	}
 >
 	<Dialog.Content
-		class="h-[calc(100vh-4rem)] w-[calc(100vw-4rem)] max-w-6xl grid-rows-[auto_minmax(0,1fr)] gap-4 p-5"
+		class={cn(
+			'gap-4 p-5',
+			large
+				? 'h-[calc(100vh-4rem)] w-[calc(100vw-4rem)] max-w-6xl grid-rows-[auto_minmax(0,1fr)]'
+				: 'max-w-2xl grid-rows-[auto_minmax(9rem,auto)]',
+		)}
 		data-testid="file-window"
 		{onkeydown}
 		onCloseAutoFocus={(event) => {

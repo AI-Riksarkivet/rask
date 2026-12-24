@@ -104,12 +104,17 @@
 		principal: activityPrincipal,
 	});
 
+	// The page that leaves fades out over the new one, which is kept out of the transition: a page that takes part in one
+	// gets no click until it ends.
 	onNavigate((navigation) => {
 		if (!document.startViewTransition) return;
+		const { style } = document.documentElement;
+		style.viewTransitionName = 'root';
 		return new Promise((resolve) => {
 			document.startViewTransition(async () => {
 				resolve();
 				await navigation.complete;
+				style.viewTransitionName = 'none';
 			});
 		});
 	});

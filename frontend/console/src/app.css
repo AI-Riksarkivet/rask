@@ -10,3 +10,8 @@
    when it opens, finds them loaded. */
 @import 'horizon-layout/horizon-layout.css' layer(base);
 @import '@ui-kit/core/styles/horizon-layout.css' layer(base);
+
+/* The page that leaves fades out over the new one, and lets its clicks through. */
+::view-transition {
+	pointer-events: none;
+}
