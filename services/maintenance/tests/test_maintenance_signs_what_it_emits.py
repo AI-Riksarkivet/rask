@@ -76,7 +76,6 @@ def boot(  # noqa: PLR0913 — the fixtures a started, signing worker stands on
         "RASK_SIGNING_IDENTITY": IDENTITY,
         "MAINTENANCE_CATALOG_SERVICE_IDENTITY": IDENTITY,
         "MAINTENANCE_LINEAGE_EMIT_ENABLED": "true",
-        "MAINTENANCE_CONTROL_EMIT_ENABLED": "true",
     }
     for name, value in env.items():
         monkeypatch.setenv(name, value)

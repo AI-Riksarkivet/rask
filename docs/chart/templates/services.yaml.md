@@ -101,7 +101,8 @@ Each timer in this file runs once a period on one replica, however many there ar
 ## `{{- with include "lance.doorEnv" (list $root true (list "catalog" "maintenance")) }}{{ . | nindent 12 }}{{- end }}`
 
 The commit feed serves only announcements whose signature it can verify, so it needs the signers' names whether or not
-`controlEmit` is on.
+`controlEmit` is on. `RASK_CONTROL_SIGNER_ROLES` renders without auth too: the relay of owed events verifies in every mode, and
+refuses for good an event whose signer it was not told of.
 
 ## `- { name: LANCE_FGA_MAINTAINERS, value: {{ include "lance.fgaMaintainers" $root | quote }} }`
 

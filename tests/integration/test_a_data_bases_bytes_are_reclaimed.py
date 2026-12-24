@@ -287,6 +287,7 @@ def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(
                 estate.maintenance(trash_purge_enabled=True, catalog_url=CATALOG_URL),
                 database=maintenance_database,
                 report=_clean_report(),
+                control=ControlEmitterDouble(),
                 data_roots={estate.root},
             )
         )
@@ -320,6 +321,7 @@ def test_the_purge_leaves_a_directory_no_row_holds_for_its_table_and_still_purge
                 estate.maintenance(trash_purge_enabled=True, catalog_url=CATALOG_URL),
                 database=maintenance_database,
                 report=_clean_report(),
+                control=ControlEmitterDouble(),
                 data_roots={estate.root},
             )
         )

@@ -42,9 +42,6 @@
 - { name: MAINTENANCE_TOMBSTONE_SWEEP_DRY_RUN, value: {{ hasKey .Values.maintenance "tombstoneSweepDryRun" | ternary .Values.maintenance.tombstoneSweepDryRun true | quote }} }
 - { name: MAINTENANCE_TOMBSTONE_SWEEP_MAX_PER_TICK, value: {{ (hasKey .Values.maintenance "tombstoneSweepMaxPerTick") | ternary .Values.maintenance.tombstoneSweepMaxPerTick 50 | quote }} }
 - { name: MAINTENANCE_DISCOVERY_MAX_DEPTH, value: {{ hasKey .Values.maintenance "discoveryMaxDepth" | ternary .Values.maintenance.discoveryMaxDepth 3 | quote }} }
-{{- if .Values.maintenance.controlEmit }}
-- { name: MAINTENANCE_CONTROL_EMIT_ENABLED, value: "true" }
-{{- end }}
 - { name: MAINTENANCE_OLDER_THAN_DAYS, value: {{ .Values.maintenance.olderThanDays | quote }} }
 - { name: MAINTENANCE_VENDED_CREDENTIAL_SECONDS, value: {{ eq .Values.vending.mode "web_identity" | ternary .Values.vending.ttlSeconds 0 | quote }} }
 {{- $queue := required "maintenance.queue is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.maintenance.queue }}

@@ -132,10 +132,7 @@ async def collaborators(
             author=settings.catalog_service_identity,
             signing=signing,
         )
-        control = make_control_emitter(
-            enabled=settings.control_emit_enabled,
-            sign=_control_sign(signing) if signing is not None else None,
-        )
+        control = make_control_emitter(sign=_control_sign(signing) if signing is not None else None)
         # Started last, so the probes answer while the key is awaited. A worker without its key takes no task and heals
         # in place once the key is published.
         if signing is not None:

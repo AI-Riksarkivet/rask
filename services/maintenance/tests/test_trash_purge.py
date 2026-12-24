@@ -36,6 +36,7 @@ from tests.postgres_server import ROLES, PostgresDatabase
 
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import SCHEMA, Database
+from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.maintenance_doors import TrashEndRequest, TrashRefusalRequest
 from lakehouse.naming import UUID_PROPERTY
@@ -190,6 +191,7 @@ def _run(
             settings or _settings(estate.tmp_path),
             database=estate.database,
             report=report or _clean_report(),
+            control=NoopControlEmitter(),
             data_roots=data_roots if data_roots is not None else {estate.data_root},
         )
     )
@@ -392,7 +394,7 @@ def test_a_deactivated_warehouses_bucket_is_outside_the_maintained_estate(
 
 
 def _purges(estate: _Estate) -> tuple[bool, str | None]:
-    out = asyncio.run(mod.purge_expired_trash(_settings(estate.tmp_path), database=estate.database, report=_clean_report()))
+    out = asyncio.run(mod.purge_expired_trash(_settings(estate.tmp_path), database=estate.database, report=_clean_report(), control=NoopControlEmitter()))
     return out.ran, out.reason
 
 

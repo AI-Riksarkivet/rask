@@ -83,10 +83,9 @@ class _Purger:
         self,
         settings: MaintenanceSettings,
         *,
-        database: Database,
         report: ReconcileReport,
-        control: ControlEmitter | None = None,
-        control_root: str | None = None,
+        database: Database,
+        control: ControlEmitter,
         data_roots: set[str] | None = None,
     ) -> TrashPurgeReport:
         self.reports.append(report)

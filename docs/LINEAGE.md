@@ -128,7 +128,8 @@ refuse an event and cannot forge one (`packages/lakehouse/src/lakehouse/events/s
   `catalog_control_emit_failed_total{lance_catalog_reason="unsigned"}`: the event is lost, not delayed. A purge is not ended in that window: maintenance signs its event
   before it asks the catalog to end the record, so the record waits for the key. The catalog's relay of events owed signs nothing: it publishes an
   owed row as it was written, in the envelope derived from it, only when it verifies as signed by the
-  role its event names (the catalog, or maintenance for its own) against the keys that signer publishes, and marks anything else refused, kept with its reason
+  role its event names (the catalog, or maintenance for its own) against the keys that signer publishes, whatever
+  `signing.doors` says, and marks anything else refused, kept with its reason
   (`catalog_events_owed_refused`, WARN `event_owed_refused`), so a row another writer put there never becomes a
   catalog-signed event. An event the bus can never carry (past the size the publish seam admits) is refused the same way,
   since left owed it would be tried on every tick; the refused events door lists both and asks for one again

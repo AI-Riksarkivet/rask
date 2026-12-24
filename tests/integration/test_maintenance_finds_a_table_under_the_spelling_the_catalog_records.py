@@ -23,6 +23,7 @@ from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
+from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.records import base_registry
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
@@ -208,7 +209,8 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     )
 
     with catalog_doors(estate.client):
-        out = asyncio.run(purge_expired_trash(settings, database=maintenance_database, report=report, data_roots={estate.root}))
+        purging = purge_expired_trash(settings, database=maintenance_database, report=report, control=NoopControlEmitter(), data_roots={estate.root})
+        out = asyncio.run(purging)
 
     assert out.refused == [], out.refused
     assert [(purged.id, purged.bytes_deleted, purged.files_deleted) for purged in out.purged] == [(table, sum(held.values()), len(held))]

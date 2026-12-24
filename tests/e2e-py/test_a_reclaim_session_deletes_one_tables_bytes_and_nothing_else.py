@@ -23,6 +23,7 @@ from throwaway_rustfs import ThrowawayStore, admin, canned_policy, s3_client
 
 from catalog.core.vending import ReclaimScope
 from lakehouse.database import Database
+from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
 from lakehouse.storage.options import StorageOptions
@@ -167,6 +168,7 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(
                 reclaim.settings(),
                 database=maintenance_database,
                 report=_clean_report(),
+                control=NoopControlEmitter(),
                 data_roots={f"s3://{reclaim.data}"},
             )
         )

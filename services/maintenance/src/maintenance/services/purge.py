@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter, NoopControlEmitter
+from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.events.control_events import CatalogControlEvent, ControlAction, ControlObjectType, ControlUuids
 from lakehouse.lancekit.base_refs import decoded_path, decoded_segments, location_within, names_a_location, store_of
 from lakehouse.lancekit.filters import lance_filter
@@ -640,7 +640,7 @@ async def purge_expired_trash(
     *,
     report: ReconcileReport,
     database: Database,
-    control: ControlEmitter | None = None,
+    control: ControlEmitter,
     data_roots: set[str] | None = None,
 ) -> TrashPurgeReport:
     """Purge the released trash records, at most `MAINTENANCE_TRASH_PURGE_MAX_PER_TICK` of them. Never raises.
@@ -651,10 +651,9 @@ async def purge_expired_trash(
         settings: The service's settings.
         report: The drift report of this same scan. An older one certifies an estate that has changed since.
         database: The catalog's database.
-        control: Where each purge is announced.
+        control: Signs each purge's event.
         data_roots: The roots to purge under, for a test on a local root. By default the maintained ones.
     """
-    control = control or NoopControlEmitter()
     dry_run = settings.trash_purge_dry_run
     out = TrashPurgeReport(
         enabled=settings.trash_purge_enabled,

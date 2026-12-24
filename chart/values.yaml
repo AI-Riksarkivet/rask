@@ -430,9 +430,6 @@ maintenance:
   # -- How deep the bucket walk looks for a dataset's `_versions/`. A subtree it stops inside counts as an incomplete scan, which blocks the trash purge.
   discoveryMaxDepth: 3
 
-  # -- Announce each reclamation on the catalog's control topic (`catalog.control.v1`).
-  controlEmit: false
-
 # === Availability ==================================================================================
 podDisruptionBudget:
   # -- Render a PodDisruptionBudget for each service that runs more than one replica, and for OpenFGA.

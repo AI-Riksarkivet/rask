@@ -309,10 +309,6 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     #: releases it at its deadline, so the audit meets only those no task released.
     trash_release_max_per_tick: int = Field(default=200, ge=1, le=5000, alias="MAINTENANCE_TRASH_RELEASE_MAX_PER_TICK")
 
-    #: Whether each purge is announced as a signed control event, published by the catalog's relay. An event that cannot be
-    #: recorded is logged and counted, and never fails a purge.
-    control_emit_enabled: bool = Field(default=False, alias="MAINTENANCE_CONTROL_EMIT_ENABLED")
-
     #: The identity this service signs its events as, and names as their author. It selects the private key in the secret
     #: store. Empty, the service signs nothing.
     signing_identity: str = Field(default="", alias="RASK_SIGNING_IDENTITY")

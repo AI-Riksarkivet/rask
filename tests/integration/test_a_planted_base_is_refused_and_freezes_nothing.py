@@ -41,6 +41,7 @@ from catalog.services import clone_endings as clone_endings_door
 from catalog.services.tables import destroy
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
+from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.lancekit.base_refs import normalise
@@ -1210,7 +1211,7 @@ def _purge_expired(estate: _Estate, table: str, location: str, *, database: Data
     )
     settings = estate.maintenance(trash_purge_enabled=True, catalog_url=CATALOG_URL)
     with catalog_doors(estate.client):
-        out = asyncio.run(purge.purge_expired_trash(settings, database=database, report=report, data_roots={estate.root}))
+        out = asyncio.run(purge.purge_expired_trash(settings, database=database, report=report, control=NoopControlEmitter(), data_roots={estate.root}))
     assert [record.id for record in out.purged] == [table], f"precondition: the purge reclaimed {table}: {out}"
 
 

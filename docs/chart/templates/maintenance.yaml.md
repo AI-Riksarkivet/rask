@@ -71,11 +71,6 @@ also ends the ones beneath it, which it does not list. Every object ended and ev
 Asks the catalog to end a trash record whose bytes are already gone. The catalog refuses while any object is left. The
 limit exists because each record costs a listing of the store.
 
-## `- { name: MAINTENANCE_CONTROL_EMIT_ENABLED, value: "true" }`
-
-Each reclaimed table is announced on the catalog's control topic. The worker signs the event and the catalog verifies the
-signature before it publishes.
-
 ## `- { name: MAINTENANCE_UNREFERENCED_GRACE_SECONDS, value: {{ required "maintenance.orphanCheck.unreferencedGr...`
 
 A commit that lost leaves a transaction file, and perhaps a deletion file, that Lance's own cleanup never lists. The orphan

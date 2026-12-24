@@ -602,10 +602,6 @@
                     "description": "Queue a table's pass on each announced commit. Off, a pass comes only from the table's schedule and the audit.",
                     "type": "boolean"
                 },
-                "controlEmit": {
-                    "description": "Announce each reclamation on the catalog's control topic (`catalog.control.v1`).",
-                    "type": "boolean"
-                },
                 "discoveryMaxDepth": {
                     "description": "How deep the bucket walk looks for a dataset's `_versions/`. A subtree it stops inside counts as an incomplete scan, which blocks the trash purge.",
                     "type": "integer"

@@ -18,6 +18,7 @@ from tests.postgres_fixtures import OpenedPool
 from tests.postgres_server import PostgresDatabase
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.events.control_emit import NoopControlEmitter
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.purge import purge_expired_trash
 from maintenance.services.reconcile import CATEGORIES, ReconcileReport
@@ -62,7 +63,7 @@ def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(
     # Maintenance refuses by itself, so the only request it makes has the catalog note the refusal on the record.
     with respx.mock() as door:
         door.post(url__regex=rf"^{CATALOG}/management/v1/trash/table/[^/]+/refusals").mock(return_value=httpx.Response(200, json={"attempts": 1}))
-        out = opened_maintenance_pool.run(purge_expired_trash, settings, report=report, data_roots={f"file://{data}"})
+        out = opened_maintenance_pool.run(purge_expired_trash, settings, report=report, control=NoopControlEmitter(), data_roots={f"file://{data}"})
 
     assert out.purged == [], f"the purge deleted bytes table lance_catalog$team$renamed resolves to: {out.purged}"
     assert [(refused.id, "still registered" in refused.reason) for refused in out.refused] == [("lance_catalog$team$orders", True)], out.refused

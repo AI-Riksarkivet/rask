@@ -17,6 +17,7 @@ import boto3
 import httpx
 import lance
 import lance_namespace
+import psycopg
 import pyarrow as pa
 import pytest
 from lance_namespace import ErrorCode
@@ -308,7 +309,10 @@ def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Es
 
 
 def test_the_catalog_ends_a_trash_record_whose_place_holds_nothing(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The record goes with the table's row, so the location is free again."""
+    """The record goes with the table's row, so the location is free again.
+
+    This catalog announces no control events. It owes none for the purge either, since no stream would ever take it.
+    """
     uuid, location = _released(estate, monkeypatch)
     for key in [o["Key"] for o in estate.s3.list_objects_v2(Bucket=estate.bucket, Prefix=f"{_within(location, estate.bucket)}/").get("Contents", [])]:
         estate.s3.delete_object(Bucket=estate.bucket, Key=key)
@@ -316,6 +320,8 @@ def test_the_catalog_ends_a_trash_record_whose_place_holds_nothing(estate: _Esta
     ended = estate.client.request("DELETE", f"/management/v1/trash/table/{uuid}", json=_purged(uuid))
 
     assert (ended.status_code, seeding.read_trash(estate.database_url, uuid), seeding.table_at(estate.database_url, location)) == (200, None, None), ended.text
+    with psycopg.connect(estate.database_url) as connection:
+        assert connection.execute("SELECT topic, body FROM rask.events_owed WHERE state = 'owed'").fetchall() == []
 
 
 #: The name of a final manifest, in either of Lance's naming schemes. Only the catalog may write one.

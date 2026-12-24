@@ -204,7 +204,9 @@ async def end_trash(
         if (reason := await run_in_threadpool(judged) or await _standing_refusal(resolver, record, holder, kind=kind, uuid=uuid)) is not None:
             raise await _noted(database, kind=kind, uuid=uuid, reason=reason)
         revoked = await object_grants.revoke_removed_object(context, fga_ids.object_of(kind, uuid))
-        await object_endings.end_trashed(context.settings, database, record, kind=kind, uuid=uuid, announced=announced)
+        # With control events off no stream takes one, so the event would stay owed for good.
+        owed = announced if context.settings.control_emit_enabled else None
+        await object_endings.end_trashed(context.settings, database, record, kind=kind, uuid=uuid, announced=owed)
     except Exception as failed:
         _audited(AuditAction.TRASH_END, AuditOutcome.FAILURE, context.token, kind=kind, uuid=uuid, reason=f"{type(failed).__name__}: {failed}"[:300])
         raise

@@ -47,14 +47,12 @@ class SigningControlEmitter:
         return self._sign(event.model_dump(mode="json"))
 
 
-def make_control_emitter(*, enabled: bool, sign: ControlSign | None) -> ControlEmitter:
-    """The emitter `enabled` selects.
+def make_control_emitter(*, sign: ControlSign | None) -> ControlEmitter:
+    """The emitter that signs with `sign`, or the one that signs nothing.
 
     `sign` has no default, so that every service states whether it signs.
     """
-    if enabled and sign is not None:
-        return SigningControlEmitter(sign)
-    return NoopControlEmitter()
+    return NoopControlEmitter() if sign is None else SigningControlEmitter(sign)
 
 
 __all__ = [

@@ -58,6 +58,12 @@ def _append(client: lance_namespace.LanceNamespace, table_id: list[str], row: in
     lance.write_dataset(pa.table({"id": pa.array([row], pa.int64())}), namespace_client=client, table_id=table_id, mode="append")
 
 
+def _announced(admin: Identity, table_uuid: str) -> set[str]:
+    """What the estate's feed of governance changes tells of the table. It serves only events whose signature it verified."""
+    served = ok(admin.http.get(f"{CATALOG}/management/v1/events", params={"since": 0}, timeout=30))["events"]
+    return {event["action"] for event in served if event["object_id"] == fga_ids.table_object(table_uuid)}
+
+
 def _ids(client: lance_namespace.LanceNamespace, table_id: list[str]) -> list[int]:
     """The ids stock pylance reads from the table's newest version."""
     return sorted(lance.dataset(namespace_client=client, table_id=table_id).to_table(columns=["id"]).column("id").to_pylist())
@@ -137,3 +143,4 @@ def test_a_table_lives_its_whole_lifecycle_under_any_name(tenant: Tenant, name: 
         unchanged=lambda: (_described(admin, renamed).status_code, tuples_on(fga_ids.table_object(table_uuid))),
         foreign={table_uuid, namespace_uuid(CATALOG, tenant.namespace, {"authorization": f"Bearer {admin.bearer}"}), tenant.job.principal},
     )
+    until(lambda: "table_purged" in _announced(admin, table_uuid), "nobody was told the table is gone for good", within=scenario.COMMIT_PASS_SECONDS)

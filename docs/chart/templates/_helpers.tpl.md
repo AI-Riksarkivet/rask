@@ -321,6 +321,9 @@ A secret's name becomes part of a path in a store policy. A wildcard or a `/` in
 Which secrets each app reads (ADR 0169). The store policies, the pods' settings and the network policy follow from this
 table, so a new read is added here.
 
+The catalog reads every signer's public key whatever `signing.doors`, `catalog.controlEmit` and `auth.enabled` say. Its relay
+verifies each owed event before it publishes it, and stops at the first one whose signer's key it cannot read.
+
 A client's entry in `openbao.externalReaders` may name only `nats-user-<app>`, `<app>-<name>` and `signing-public-<name>`.
 The store grants by name, so every refusal below keeps a client from reaching a name that belongs to somebody else.
 

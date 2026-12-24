@@ -35,6 +35,7 @@ from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import ROWS, StoreTuples
 from tests.integration import residue_task
 from tests.integration.catalog_and_maintenance import TwoServices, audited, catalog_and_maintenance
+from tests.integration.live_catalog import catalog_bus
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.integration.openfga_grants import principal_key
 from tests.integration.store_requests import counted
@@ -100,9 +101,15 @@ def estate(
     dex_issuer: Any,  # noqa: ANN401 — the root conftest's fixture
     catalog_database: PostgresDatabase,
 ) -> Iterator[_Estate]:
-    """An estate that keeps a drop for seven days and has its purge off, as the chart does by default."""
+    """An estate that keeps a drop for seven days, announces control events and has its purge off, as the chart does by default."""
     captured = ControlEmitterDouble()
-    env = {"LANCE_TRASH_GRACE_DAYS": "7", "MAINTENANCE_TRASH_PURGE_ENABLED": "false", "MAINTENANCE_CATALOG_URL": CATALOG_URL}
+    catalog_bus(monkeypatch)
+    env = {
+        "LANCE_TRASH_GRACE_DAYS": "7",
+        "LANCE_CONTROL_EMIT_ENABLED": "true",
+        "MAINTENANCE_TRASH_PURGE_ENABLED": "false",
+        "MAINTENANCE_CATALOG_URL": CATALOG_URL,
+    }
     with catalog_and_maintenance(moto_url, monkeypatch, env=env, catalog_control=captured, openfga_store=openfga_store, dex_issuer=dex_issuer) as both:
         answer = both.catalog.post("/management/v1/projects", json={"id": PROJECT})
         assert answer.status_code == 200, answer.text

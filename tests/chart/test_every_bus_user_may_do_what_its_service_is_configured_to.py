@@ -64,7 +64,7 @@ def _configured_to_publish(env: dict[str, str]) -> set[str]:
         topics.add(env["RASK_LINEAGE_TOPIC"])
     if env.get("MAINTENANCE_LINEAGE_EMIT_ENABLED") == "true":
         topics.add(env["RASK_LINEAGE_TOPIC"])
-    if "true" in (env.get("LANCE_CONTROL_EMIT_ENABLED"), env.get("MAINTENANCE_CONTROL_EMIT_ENABLED")):
+    if env.get("LANCE_CONTROL_EMIT_ENABLED") == "true":
         topics.add(CONTROL_TOPIC)
     return topics
 

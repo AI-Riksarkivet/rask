@@ -151,10 +151,11 @@ def test_a_store_nothing_seeds_is_refused_until_the_operator_attests_its_signing
         pytest.param(
             ("--set", "signing.doors=enforce", "--set", "maintenance.enabled=false"), "enforce", _CONTROL_HOSTS, id="the-mode-asked-with-maintenance-off"
         ),
-        pytest.param(("--set", "auth.enabled=false"), None, _ALL_HOSTS, id="not-without-auth"),
+        pytest.param(("--set-string", "signing.doors=off"), "off", _ALL_HOSTS, id="the-doors-off"),
+        pytest.param(("--set", "auth.enabled=false"), None, _ALL_HOSTS, id="no-door-mode-without-auth"),
     ],
 )
-def test_every_bus_door_verifies_against_exactly_the_rendered_signers_wherever_the_store_and_auth_are_on(
+def test_every_verifier_is_told_exactly_the_rendered_signers_and_the_catalog_reads_their_keys_in_every_mode(
     overlay: tuple[str, ...],
     doors: str | None,
     door_hosts: frozenset[str],
@@ -168,17 +169,16 @@ def test_every_bus_door_verifies_against_exactly_the_rendered_signers_wherever_t
         "catalog": _identities_running(docs, "catalog.main:app"),
         "maintenance": _identities_running(docs, "maintenance.worker"),
     }
-    expected: dict[str, dict[str, object]] = {}
-    if doors is not None:
-        assert roles["catalog"], f"a role no rendered pod signs as makes the role map's comparison vacuous: {roles}"
-        expected = {
-            workload: {
-                "RASK_SIGNATURE_DOORS": doors,
-                "RASK_EVENT_SIGNERS": _signers(docs),
-                "RASK_EVENT_DELEGATORS": roles["catalog"],
-            }
-            | ({"RASK_CONTROL_SIGNER_ROLES": roles} if _DOOR_APPS[app] else {})
-            for workload, app in hosts.items()
-        }
+    assert roles["catalog"], f"a role no rendered pod signs as makes the role map's comparison vacuous: {roles}"
     # Only the catalog, which authenticated the person, may sign on a person's behalf.
+    door: dict[str, object] = (
+        {} if doors is None else {"RASK_SIGNATURE_DOORS": doors, "RASK_EVENT_SIGNERS": _signers(docs), "RASK_EVENT_DELEGATORS": roles["catalog"]}
+    )
+    # The catalog's relay verifies each event it publishes, whatever the doors do.
+    relay: dict[str, object] = {"RASK_CONTROL_SIGNER_ROLES": roles}
+    expected = {workload: settings for workload, app in hosts.items() if (settings := door | (relay if _DOOR_APPS[app] else {}))}
     assert _door_env(docs) == expected, "the verifier settings are not the sets the doors admit, in the asked mode, on exactly the pods that verify"
+
+    readable = json.loads(chart_render.store_identities(docs)["policy-rask-catalog.json"])["path"]
+    unreadable = [identity for identity in _signers(docs) if f"secret/data/{signing_public_secret(identity)}" not in readable]
+    assert not unreadable, f"the catalog may not read the public keys of {unreadable}, so its relay stops at the first event they sign"
