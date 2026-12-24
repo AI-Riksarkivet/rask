@@ -54,9 +54,11 @@ measuring on the installed pylance"). Measured examples of the gap:
   `2^14`, and the vend allow-list (`lakehouse.lancekit.table_layout.WRITER_PUT_GLOBS`) names no `_blobs/*`. Serving them needs
   the directory judged there, and in the orphan scan, before a table may opt in.
 - **Repacking a fragment's columns** (`lance/guide/read_and_write.md` § Repack columns: `max_data_files_per_fragment`,
-  `scope`, `dataset.stats.column_layout_stats()`, and a compaction that commits two versions). pylance 14.0.3's
-  `compact_files` takes neither argument and its stats object has no such call (measured 2026-11-17; not measured on
-  15.0.0).
+  `scope`, `dataset.stats.column_layout_stats()`, and a compaction that commits two versions). Holds on pylance 15.0.0:
+  `compact_files(scope="repack_columns", max_data_files_per_fragment=1)` made one data file of two, and the stats call
+  answers each fragment's file count, sizes and dead slots (measured 2026-12-23). pylance 14.0.3 had neither.
+- **Moving a table to stable row ids** (`lance/guide/row_ids.md:66`: `LanceDataset.migrate_to_stable_row_ids`). pylance
+  15.0.0 has no such method (measured 2026-12-23), so a table still gets stable row ids only when it is created.
 - **`packed`.** `lance/format/file/encoding.md` § Compression Configuration says the knob takes any string; pylance
   13.0.0 packs a struct on `true`, `1`, `yes` or `on` in any case and ignores every other value, while a 2.0 file packs
   on any value (measured 2026-10-26, `catalog.core.encoding`).
@@ -78,6 +80,14 @@ measuring on the installed pylance"). Measured examples of the gap:
   measures that.
 - **File format 2.3 is stable** (`lance/format/file/versioning.md`, in v16.0.0-rc.2). rask creates at 2.2
   (`lakehouse.lancekit.features.CREATE_FILE_VERSION`).
+- **The functions a caller's SQL may call change with each release.** The catalog bounds what an expression builds by a
+  rule per function (`catalog.core.expression_bounds`); one with no rule is taken to answer no more than its arguments
+  together and 128 bytes. `services/catalog/tests/test_no_expression_builds_more_than_its_rule_counts.py` builds each of the
+  394 names in `pylance_15_functions.txt` beside it and holds the answer to its rule. At an upgrade that test and list
+  replace reading the names by hand: write the new release's names to the list, run the test, and give a rule to each
+  function it reports. The test does not see a function that parses a text by recursion. The docs already
+  name `filter_elements` and `transform_elements`, which 15.0.0 lacks and the rules cover, and slices (`items[2:4]`,
+  `lance/guide/read_and_write.md`), which 15.0.0 refuses and the catalog refuses too (measured 2026-12-23).
 - **SSE-C is a documented algorithm** (`lance/guide/object_store.md:361`, `:364`). pylance 15.0.0 already accepts it
   with a key and refuses an algorithm outside the four when the store client is built (measured 2026-12-19); rask
   offers the other three (`lakehouse.storage.objectfs`).
@@ -88,8 +98,8 @@ Measured 2026-11-12 on pylance 13.0.0 and lance-namespace 0.11.1, on local datas
 correction, and the correction is what rask relies on. Re-measured on pylance 14.0.3 and lance-namespace 0.13.0,
 2026-11-17: the shallow clone's base paths, a branch's own data files, the error codes, the missing `.proto`, the
 branch ref file's `version_mapping`, cleanup's refusal of a tagged version, the `compaction_mode` spellings,
-`LANCE_FTS_TARGET_SIZE` and the percent-encoded ref file name hold as written. `lance.compaction.index_remap_mode`,
-the copied dataset and the absent fragment tree were not re-measured.
+`LANCE_FTS_TARGET_SIZE` and the percent-encoded ref file name hold as written. The copied dataset and the absent
+fragment tree were not re-measured.
 
 - **A shallow clone's base paths** (`lance/format/table/layout.md` § Shallow Clone gives the clone root at id 0 and the
   source at id 1, named after its tag, with new files at `base_id: 0`). `shallow_clone` writes one base path, id 0, with
@@ -116,12 +126,11 @@ the copied dataset and the absent fragment tree were not re-measured.
   the untagged versions and keeps the tagged one. Every age-bounded reclaim rask runs passes it (maintenance's expiry,
   `maintenance/run`, the erasure's, the namespace index's); `version/delete` names its versions and passes `True`, so a
   tagged one refuses the range whole.
-- **`lance.compaction.index_remap_mode`** (`lance/format/table/table_config.md`: `direct` or `merged`) accepts `direct`
-  and `compact`, and **`lance.compaction.compaction_mode`** takes `reencode`, `try_binary_copy` and `force_binary_copy`
-  where the page spells them with hyphens. A wrong value is refused when a compaction runs, not when it is stored; every
+- **`lance.compaction.compaction_mode`** (`lance/format/table/table_config.md`) takes `reencode`, `try_binary_copy` and
+  `force_binary_copy`, where the page spells them with hyphens. A wrong value is refused when a compaction runs, not when it is stored; every
   door refuses a `lance.compaction.*` key ([[LH-538]]).
-- **The `fmindex` scalar index** (`lance/format/index/scalar/fmindex.md`): pylance 14.0.3's `create_scalar_index` names
-  no such type, so its layout does not appear under `_indices/`. `MINHASHLSH` builds on 14.0.3.
+- **The `fmindex` scalar index** (`lance/format/index/scalar/fmindex.md`) is asked for as `index_type="FM"` and listed as
+  `Fm`: pylance 15.0.0 builds, commits, optimizes and drops one (measured 2026-12-23). `MINHASHLSH` builds on 14.0.3.
 - **The fragment tree** (`_bt/`, flag 4096, listed in `lance/format/table/layout.md` § Basic Layout): pylance 13.0.0
   wrote none, and no write measured on 14.0.3 set the flag, as its own page says of released Lance, so the vend allow-list and the orphan scan name no `_bt/`.
 - **`LANCE_FTS_TARGET_SIZE`** (`lance/format/index/scalar/fts.md` § Configuration) is not read; the other documented
@@ -233,8 +242,8 @@ maintenance index readers (`services/maintenance/tests/test_index_health.py`). `
 cleanup at the same age would remove and leaves a tagged one out (measured: 4 of 6 with one tagged). Flag 64 (data
 overlay files) is set by no release build, so nothing writes it to measure.
 
-Not possible through pylance 14.0.3, so not judged: a BTree over `_rowid` (`KeyError`). `DataReplacement.data_change`,
-which pylance 15.0.0 carries, is not judged yet.
+Not possible through pylance 14.0.3, so not judged: a BTree over `_rowid` (`KeyError`). A client's `DataReplacement`, which
+carries `data_change` on pylance 15.0.0, is judged by comparing the new values with the old ones.
 
 **Not re-measured on 14.0.3 or 15.0.0.** These are still as measured on 12.0.0 or 13.0.0, and each inline comment names its
 release: the timings and thread-pool figures (the retry budgets against a store that drops or never answers, the

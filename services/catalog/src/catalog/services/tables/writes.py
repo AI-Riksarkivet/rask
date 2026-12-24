@@ -31,16 +31,18 @@ from lance_namespace import (
     UpdateTableResponse,
 )
 
-from catalog.core import formats, primary_keys, provenance_guard
+from catalog.core import blobs, formats, primary_keys, provenance_guard
+from catalog.core.expression_bounds import lone_literal_or_column, refuse_unbounded_expressions
+from catalog.core.expression_reads import refuse_a_scan_past_the_budget
 from catalog.core.lance_refusals import caller_sql, write_schema_errors
 from catalog.core.modes import InsertMode
 from catalog.core.namespace import disarm_commit_path_cleanup
-from catalog.core.query_bounds import refuse_an_unbounded_expression
 from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY
 from catalog.core.version_retention import recorded_branch
 from catalog.services import commit_authors, committed_files, table_claims
 from catalog.services.cast_size import bytes_after_cast
 from catalog.services.tables.commits import KeyFence, NothingStaged, captured, commit_stamped
+from catalog.services.tables.rewrite_bounds import refuse_a_merge_past_the_budget, refuse_an_update_past_the_budget
 from catalog.services.tables.versions import commit_ref_key
 from lakehouse.arrow_ipc import ArrowBodyError, ArrowBodyTooLargeError, decode_arrow_body, encode_arrow_stream
 from lakehouse.lancekit import auto_cleanup
@@ -77,7 +79,8 @@ def read_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
         max_bytes: The most bytes it may take once its compressed buffers are inflated.
 
     Raises:
-        InvalidInputError: The body is too large, is not a valid stream, or has a JSON value that Lance cannot store.
+        InvalidInputError: The body is too large, is not a valid stream, names a column twice, or has a JSON value that
+            Lance cannot store.
     """
     try:
         rows = decode_arrow_body(data, max_bytes=max_bytes)
@@ -88,6 +91,8 @@ def read_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
         ) from exc
     except ArrowBodyError as exc:
         raise InvalidInputError(f"the request body is not a valid Arrow IPC stream: {exc}") from exc
+    if repeated := sorted(name for name, count in Counter(rows.schema.names).items() if count > 1):
+        raise InvalidInputError(f"the rows name a column more than once: {', '.join(map(repr, repeated))}; give each column a name of its own")
     _refuse_values_that_are_not_json(rows)
     return rows
 
@@ -112,12 +117,52 @@ def _require_json(path: str, values: pa.ExtensionArray, *, first: int) -> None:
         if value is None:
             continue
         try:
-            # Counting the brackets is cheap, and most values have too few to nest that deep.
-            if value.count("[") + value.count("{") > MAX_JSON_NESTING and (depth := _nesting(value)) > MAX_JSON_NESTING:
-                raise ValueError(f"it nests {depth} deep, over the {MAX_JSON_NESTING} levels a value may")
-            _JSON.decode(value)
+            _decode_json(value)
         except ValueError as exc:
             raise InvalidInputError(f"column {path!r} holds a value that is not JSON at position {position}: {exc}") from exc
+
+
+def _decode_json(value: str) -> None:
+    """Raise `ValueError` for a text that Lance could not store as JSON."""
+    # Counting the brackets is cheap, and most values have too few to nest that deep.
+    if value.count("[") + value.count("{") > MAX_JSON_NESTING and (depth := _nesting(value)) > MAX_JSON_NESTING:
+        raise ValueError(f"it nests {depth} deep, over the {MAX_JSON_NESTING} levels a value may")
+    _JSON.decode(value)
+
+
+def _refuse_computed_json(schema: pa.Schema, updates: dict[str, str]) -> None:
+    """Refuse to set a JSON column to a text that only Lance would read.
+
+    Lance parses the text by recursion as it writes the row, and a text computed from a column can hold anything (pylance
+    15.0.0).
+
+    Raises:
+        InvalidInputError: The expression is not one quoted JSON text, `null` or a column of the same type.
+    """
+    types = {field.name: field.type for field in schema}
+    for path, expression in updates.items():
+        # Lance also takes the column's name in backticks (pylance 15.0.0).
+        kind = types.get(path.strip("`"))
+        if kind is None or not _holds_json(kind):
+            continue
+        given = lone_literal_or_column(expression)
+        if given is not None and given.column is not None and (given.column.lower() == "null" or types.get(given.column) == kind):
+            continue
+        if given is None or given.text is None or not isinstance(kind, pa.JsonType):
+            raise InvalidInputError(
+                f"updates computes a value for column {path!r}, which holds JSON; set it to one quoted JSON text, to null or to another JSON column, "
+                "or write computed values with merge_insert"
+            )
+        try:
+            _decode_json(given.text)
+        except ValueError as exc:
+            raise InvalidInputError(f"updates sets column {path!r} to a value that is not JSON: {exc}") from exc
+
+
+def _holds_json(kind: pa.DataType) -> bool:
+    if isinstance(kind, pa.JsonType):
+        return True
+    return any(_holds_json(kind.field(index).type) for index in range(kind.num_fields))
 
 
 #: Matches a whole JSON string, so that the brackets in it are skipped, or a single bracket.
@@ -186,7 +231,9 @@ def update_table(
 
     Raises:
         CommittedUnderKey: An earlier request with the same idempotency key has made this update.
-        InvalidInputError: No column is named, one is named twice, or an expression or the predicate is invalid.
+        InvalidInputError: No column is named, one is named twice, an expression or the predicate is invalid, or a JSON
+            column is set to a computed text.
+        TooManyRowsError: One request cannot hold the rows that match.
 
     What `commit_stamped` raises passes through.
     """
@@ -196,11 +243,18 @@ def update_table(
     if twice := sorted(path for path, count in named.items() if count > 1):
         raise InvalidInputError(f"update names each column once, but names {twice} more than once")
     updates = dict(req.updates)
-    refuse_an_unbounded_expression(req.predicate, field="predicate")
     where = req.predicate
+    condition, *values = refuse_unbounded_expressions([("predicate", where), *(("updates", expression) for expression in updates.values())])
+
+    def set_columns(handle: lance.LanceDataset) -> object:
+        _refuse_computed_json(handle.schema, updates)
+        return handle.update(updates, where=where)
 
     def matched(handle: lance.LanceDataset) -> int:
-        return int(handle.count_rows(filter=where) if where else handle.count_rows())
+        refuse_a_scan_past_the_budget(handle, "predicate", condition)
+        rows = int(handle.count_rows(filter=where) if where else handle.count_rows())
+        refuse_an_update_past_the_budget(handle, rows, values)
+        return rows
 
     try:
         with caller_sql("invalid update expression or predicate"):
@@ -210,7 +264,7 @@ def update_table(
                 transaction_properties,
                 plan=_answering(
                     transaction_properties,
-                    captured(table, so, lambda handle: handle.update(updates, where=where), branch=req.branch, measure=matched),
+                    captured(table, so, set_columns, branch=req.branch, measure=matched),
                     lambda matched_rows: {"updated_rows": matched_rows or 0},
                 ),
                 branch=req.branch,
@@ -230,18 +284,22 @@ def delete_from_table(
 
     Raises:
         CommittedUnderKey: An earlier request with the same idempotency key has made this delete.
-        InvalidInputError: The predicate is invalid.
+        InvalidInputError: The predicate is invalid, or one request cannot hold the values it reads.
 
     What `commit_stamped` raises passes through.
     """
-    refuse_an_unbounded_expression(req.predicate, field="predicate")
     predicate = req.predicate
+    [condition] = refuse_unbounded_expressions([("predicate", predicate)])
+
+    def within_the_budget(handle: lance.LanceDataset) -> None:
+        refuse_a_scan_past_the_budget(handle, "predicate", condition)
+
     with caller_sql("invalid delete predicate"):
         version, _ = commit_stamped(
             table,
             so,
             _with_answer(transaction_properties, {}),
-            plan=captured(table, so, lambda handle: handle.delete(predicate), branch=req.branch),
+            plan=captured(table, so, lambda handle: handle.delete(predicate), branch=req.branch, measure=within_the_budget),
             branch=req.branch,
             fence=fence,
         )
@@ -392,16 +450,22 @@ def merge_insert_into_table(
     Raises:
         CommittedUnderKey: An earlier request with the same idempotency key has made this merge.
         InvalidInputError: The rows, the columns to merge on or a filter are invalid, or the rows repeat a primary key.
+        TooManyRowsError: One request cannot hold the merge.
 
     What `commit_stamped` raises passes through.
     """
-    refuse_an_unbounded_expression(req.when_matched_update_all_filt, field="when_matched_update_all_filt")
-    refuse_an_unbounded_expression(req.when_not_matched_by_source_delete_filt, field="when_not_matched_by_source_delete_filt")
+    update_filter, delete_filter = refuse_unbounded_expressions(
+        [
+            ("when_matched_update_all_filt", req.when_matched_update_all_filt),
+            ("when_not_matched_by_source_delete_filt", req.when_not_matched_by_source_delete_filt),
+        ]
+    )
     rows = read_arrow_body(data, max_bytes=max_bytes)
     dataset = disarm_commit_path_cleanup(table.open(so, branch=req.branch), table.segments)
     primary_keys.refuse_repeats_within(rows, primary_keys.key_columns(dataset.lance_schema), door="merge_insert")
+    refuse_a_merge_past_the_budget(dataset, rows, req, update_filter=update_filter, delete_filter=delete_filter)
     # Build the merge inside `caller_sql`: Lance refuses a column that does not exist already then.
-    with write_schema_errors(), caller_sql("invalid merge_insert key or filter"):
+    with write_schema_errors(), caller_sql("invalid merge_insert key, filter or rows"):
         version, stats = commit_stamped(
             table,
             so,
@@ -556,13 +620,38 @@ def _aligned(incoming: pa.Table, target: pa.Schema, *, mode: InsertMode, max_byt
     unexpected = sorted(present - {f.name for f in target})
     if unexpected:
         raise InvalidInputError(f"insert rows carry column(s) the table does not have: {', '.join(unexpected)}")
-    selected = pa.table({f.name: incoming.column(f.name) for f in target})
+    selected = pa.table({f.name: _with_blobs(incoming.column(f.name), incoming.schema.field(f.name), f) for f in target})
     # Before the cast: a small dictionary column can grow far beyond the limit in it.
     _refuse_over_the_cap(sum(bytes_after_cast(selected.column(f.name), f.type) for f in target), max_bytes)
     try:
         return selected.cast(target if overwrite else pa.schema([pa.field(f.name, f.type, f.nullable) for f in target]))
     except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as exc:
         raise InvalidInputError(f"insert rows don't match the table schema: {exc}") from exc
+
+
+def _with_blobs(column: pa.ChunkedArray, sent: pa.Field, target: pa.Field) -> pa.ChunkedArray:
+    """`column` with the bytes marked `lance-encoding:blob` made blobs where `target` has them, in structs too.
+
+    pyarrow cannot cast bytes to a blob. Lance makes blobs of marked bytes itself, whatever the mark's value (pylance
+    15.0.0), but a body is cast before Lance has it. Unmarked bytes are left for the cast to refuse, as Lance refuses them.
+    """
+    made = [_made_blobs(chunk, sent, target) for chunk in column.chunks]
+    return pa.chunked_array(made, type=made[0].type) if made else column
+
+
+def _made_blobs(values: pa.Array, sent: pa.Field, target: pa.Field) -> pa.Array:
+    if pa.types.is_struct(sent.type) and pa.types.is_struct(target.type) and blobs.holds_blob(target):
+        struct = cast("pa.StructArray", values)
+        held = {field.name: field for field in target.type}
+        children = [_made_blobs(struct.field(i), field, held.get(field.name, field)) for i, field in enumerate(sent.type)]
+        fields = [field.with_type(child.type) for field, child in zip(sent.type, children, strict=True)]
+        return pa.StructArray.from_arrays(children, fields=fields, mask=values.is_null())
+    is_bytes = pa.types.is_binary(sent.type) or pa.types.is_large_binary(sent.type) or pa.types.is_binary_view(sent.type)
+    if not is_bytes or blobs.LEGACY_MARK.encode() not in (sent.metadata or {}) or not blobs.is_blob_field(target):
+        return values
+    storage = target.type.storage_type
+    stored = [values.cast(field.type) if field.name == "data" else pa.nulls(len(values), field.type) for field in storage]
+    return pa.ExtensionArray.from_storage(target.type, pa.StructArray.from_arrays(stored, fields=list(storage), mask=values.is_null()))
 
 
 def _refuse_over_the_cap(size: int, max_bytes: int) -> None:

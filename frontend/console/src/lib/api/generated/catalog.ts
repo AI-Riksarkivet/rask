@@ -2279,15 +2279,17 @@ export interface paths {
          * Read Table Blob
          * @description Return the bytes of one blob, without needing storage credentials.
          *
-         *     Requires `can_read_data` on the table. `row` is the row's position in the version read, counted from 0. Positions change
-         *     between versions, so name a `version` to read the same row again; without one the latest is read.
+         *     Requires `can_read_data` on the table. `column` names a blob column, or a blob inside a struct by its path, such as
+         *     `shot.raw`; a name that holds a dot is written in backticks. `row` is the row's position in the version read, counted
+         *     from 0. Positions change between versions, so name a `version` to read the same row again; without one the latest is
+         *     read.
          *
          *     `Range` takes one range of bytes. To resume a download, send the response's `ETag` back as `If-Range`: if the table has
          *     changed, the whole blob is sent. To read many blobs, get storage credentials for the table and read them with Lance,
          *     which plans them together.
          *
-         *     Refused with 400 when the column holds no blobs or the row does not exist, and with 404 when the table, version or
-         *     column does not exist.
+         *     Refused with 400 when the column holds no blobs, when it holds them in a list or when the row does not exist, and with
+         *     404 when the table, version or column does not exist.
          */
         get: operations["ReadTableBlob"];
         put?: never;
@@ -2881,9 +2883,9 @@ export interface paths {
          *     small blob lies inside its data file and counts in `bytes` only. An external blob is a pointer, and the object it
          *     points at is not counted. Older versions, other branches and indexes are not counted either.
          *
-         *     `complete` is false when the catalog has no record of one of the data files, as for a table registered with files it
-         *     already had. That file counts at the size the table gives for it and its blob files are left out, so `bytes` may be too
-         *     low.
+         *     The catalog has no record of a data file it did not commit, as for a table registered with files it already had. That
+         *     file counts at the size the table gives for it, and its blob files are left out. `complete` is false when `bytes` may be
+         *     too low for that reason: there is such a file, and the table has a blob column or gives no size for the file.
          */
         get: operations["GetTableSize"];
         put?: never;
@@ -4003,9 +4005,11 @@ export interface paths {
          * Analyze Table Query Plan
          * @description Run a query and return its plan with the measured cost of each step, as a JSON string.
          *
-         *     Requires `can_read_data` on the table. The query is held to the same size limit as one that returns rows. Refused with
-         *     400 when it exceeds the limit or is not valid, 404 when the table or version does not exist, and 406 for a branch other
-         *     than main. The problem body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
+         *     Requires `can_read_data` on the table. The query is held to the same size limits as one that returns rows. Refused with
+         *     400 when it exceeds one, is not valid, holds a field the operation does not define, or is a vector search with an
+         *     `offset` and a `filter` but without `prefilter: true`, with 404 when the table, the version or a column the query names
+         *     does not exist, and with 406 for a text query, which Lance leaves out of a plan, and for a branch other than main. The
+         *     problem body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
          */
         post: operations["AnalyzeTableQueryPlan"];
         delete?: never;
@@ -4122,8 +4126,9 @@ export interface paths {
          * @description Count the rows of a table, answered as a bare number.
          *
          *     Requires `can_read_data` on the table. `predicate` counts only the rows matching a SQL condition, and `version` and
-         *     `branch` choose what is counted. Refused with 400 when the condition is not valid, and with 404 when the table, version
-         *     or branch does not exist.
+         *     `branch` choose what is counted. Refused with 400 when the condition is not valid or the body holds a field the
+         *     operation does not define, with 404 when the table, the version, the branch or a column of the condition does not
+         *     exist, and with 406 for a condition Lance does not run.
          */
         post: operations["CountTableRows"];
         delete?: never;
@@ -4264,8 +4269,9 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response and writes nothing. The key is refused with 400 for any other request.
          *
-         *     Refused with 400 when the condition is not valid, and with 404 when the branch does not exist, and when the table does
-         *     not or the caller cannot see it (403 where the caller sees nothing above it).
+         *     Refused with 400 when the condition is not valid or reads a column of values too large for one request, and with 404 when
+         *     the branch does not exist, and when the table does not or the caller cannot see it (403 where the caller sees nothing
+         *     above it).
          */
         post: operations["DeleteFromTable"];
         delete?: never;
@@ -4427,8 +4433,11 @@ export interface paths {
          * Explain Table Query Plan
          * @description Return the plan of a query without running it, as a JSON string.
          *
-         *     Requires `can_read_data` on the table. Refused with 400 when the query is not valid, 404 when the table or version does
-         *     not exist, and 406 for a branch other than main.
+         *     Requires `can_read_data` on the table. Refused with 400 when the query is not valid, holds a field the operation does
+         *     not define, has a filter or an alias that the query door would refuse for the size of the values it reads, or is a
+         *     vector search with an `offset` and a `filter` but without `prefilter: true`, with 404 when the table, the version or a
+         *     column the query names does not exist, and with 406 for a text query, which Lance leaves out of a plan, and for a branch
+         *     other than main.
          */
         post: operations["ExplainTableQueryPlan"];
         delete?: never;
@@ -4561,9 +4570,14 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response and writes nothing. The key is refused with 400 for any other request.
          *
-         *     Refused with 400 when the body is not an Arrow IPC stream or a parameter is not valid, 404 when the branch does not
-         *     exist, and when the table does not or the caller cannot see it (403 where the caller sees nothing above it), and 406
-         *     when `timeout` is sent, which is not supported.
+         *     A merge that updates rows and leaves columns of the table out reads those columns, unless an index on the `on` column
+         *     finds the rows. Send every column to have it read none. `when_not_matched_by_source_delete_filt` reads the columns it
+         *     names for the whole table.
+         *
+         *     Refused with 400 when the body is not an Arrow IPC stream, a parameter is not valid, or the merge would take more memory
+         *     than one request may, 404 when the branch does not exist, and when the table does not or the caller cannot see it (403
+         *     where the caller sees nothing above it), and 406 when `timeout` is sent, which is not supported. The problem body of a
+         *     merge refused for its size gives the most rows that fit as `rows_that_fit`, when any do.
          */
         post: operations["MergeInsertIntoTable"];
         delete?: never;
@@ -4586,11 +4600,16 @@ export interface paths {
          * @description Run a query on a table and return the matching rows as an Arrow IPC file.
          *
          *     Requires `can_read_data` on the table. The answer is built in memory, so its size is limited: page with `k` and
-         *     `offset`, or read a whole table through its changes or with storage credentials.
+         *     `offset`, or read a whole table through its changes or with storage credentials. A vector search counts the rows it
+         *     skips against the limit too, and one with several query vectors counts `k` rows for each and takes no `offset`. A vector
+         *     search with a `filter` takes an `offset` only with `prefilter: true`: a filter that runs after the search leaves some of
+         *     the rows found, and the offset would skip rows that no page has held.
          *
-         *     Refused with 400 when `k` is 0 or its rows would exceed the limit, and when the query is not valid; with 404 when the
-         *     table or version does not exist; and with 406 for a branch other than main, which queries do not support. The problem
-         *     body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
+         *     Refused with 400 when `k` is 0 or its rows would exceed the limit, when the filter or an alias reads a column of values
+         *     too large for one request, when the query is not valid, and when it holds a field the operation does not define or two
+         *     options that exclude each other; with 404 when the table, the version or a column the query names does not exist; and
+         *     with 406 for what Lance does not run, and for a branch other than main, which queries do not support. The problem body
+         *     of a query refused for the size of its answer gives the largest `k` that fits as `rows_that_fit`.
          */
         post: operations["QueryTable"];
         delete?: never;
@@ -4879,9 +4898,11 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response and writes nothing. The key is refused with 400 for any other request.
          *
-         *     Refused with 400 when an expression is not valid, 404 when the branch does not exist, and when the table does not or
-         *     the caller cannot see it (403 where the caller sees nothing above it), and 406 when `properties` are sent, which an
-         *     update cannot keep.
+         *     Refused with 400 when an expression is not valid, the condition reads a column of values too large for one request, or
+         *     the rows that match would take more memory than one request may, 404 when the branch does not exist, and when the table
+         *     does not or the caller cannot see it (403 where the caller sees nothing above it), and 406 when `properties` are sent,
+         *     which an update cannot keep. An update writes every column of a row again. The problem body of one refused for the rows
+         *     that match gives the most that fit as `rows_that_fit`, when any do.
          */
         post: operations["UpdateTable"];
         delete?: never;
@@ -4905,7 +4926,8 @@ export interface paths {
          *
          *     A body that changes only `rask.*` keys needs `can_classify` on the table. Any other change needs `can_write_data`, and
          *     `can_classify` too when the body also changes a `rask.*` key or sets `replace`. Each `rask.*` value set needs
-         *     `can_apply` on that classification. A field the table does not have is refused with 404.
+         *     `can_apply` on that classification. A field the table does not have is refused with 404. A key that changes how Lance
+         *     reads a column, such as `lance-encoding:packed`, is refused with 400 once the table holds rows.
          */
         post: operations["UpdateFieldMetadata"];
         delete?: never;
@@ -8632,6 +8654,8 @@ export interface components {
         HistoryRow: {
             /** Author */
             author?: string | null;
+            /** Data Change */
+            data_change?: boolean | null;
             /** Files */
             files?: number | null;
             /** Files Changed */
@@ -8646,6 +8670,8 @@ export interface components {
             predicate?: string | null;
             /** Recorded Operation */
             recorded_operation?: string | null;
+            /** Replacements */
+            replacements?: number | null;
             /** Rows */
             rows?: number | null;
             /** Rows Changed */
@@ -10950,7 +10976,10 @@ export interface components {
         };
         /**
          * TableSize
-         * @description What the latest version takes. `complete` is false when a file's recorded size is missing, so `bytes` may be too low.
+         * @description What the latest version takes.
+         *
+         *     `complete` is false when `bytes` may be too low: the catalog has no record of a data file, and the version has a blob
+         *     column or its manifest gives no size for the file.
          */
         TableSize: {
             /** Blob Bytes */

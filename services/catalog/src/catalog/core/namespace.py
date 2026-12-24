@@ -35,6 +35,7 @@ from lakehouse.lancekit import auto_cleanup, branch_layout
 from lakehouse.lancekit.absence import reads_as_absent
 from lakehouse.lancekit.features import (
     BasePathRef,
+    describe_gc_unsupported_flags,
     flags_from_open_error,
     manifest_base_path_refs,
     manifest_feature_flags,
@@ -302,7 +303,8 @@ def _open_main(location: str, storage_options: StorageOptions, table_id: list[st
         message = str(exc).lower()
         if version is not None and "_versions/" in message and ".manifest" in message:
             raise TableVersionNotFoundError(f"table version {version} was not found") from exc
-        raise TableNotFoundError(f"table has no readable dataset at its declared location ({location!r})") from exc
+        log.warning("table_has_no_readable_dataset", extra={"table": ".".join(table_id), "location": location})
+        raise TableNotFoundError("table has no readable dataset at its declared location") from exc
 
 
 class SegmentOverlap(BaseModel):
@@ -360,6 +362,8 @@ class RegisteredDataset(BaseModel):
     mem_wal: bool = False
     #: The keys it holds that lock a table to a feature flag (`formats.FLAG_LOCKING_KEYS`).
     flag_locking: list[str] = Field(default_factory=list)
+    #: Why maintenance would refuse the dataset for its feature flags; `None` when it would not.
+    unmaintained: str | None = None
     index_overlap: SegmentOverlap | None = None
 
 
@@ -382,7 +386,7 @@ def registered_dataset_facts(location: str, storage_options: StorageOptions) -> 
         if reads_as_absent(exc):
             return None
         raise
-    reader, _writer = manifest_feature_flags(dataset)
+    reader, writer = manifest_feature_flags(dataset)
     bases = manifest_base_path_refs(dataset)
     return RegisteredDataset(
         mixed=mixes_data_file_versions(reader),
@@ -392,6 +396,7 @@ def registered_dataset_facts(location: str, storage_options: StorageOptions) -> 
         clone=clone_reference(dataset) if any(ref.is_dataset_root for ref in bases) else None,
         mem_wal=dataset.mem_wal_index_details() is not None,
         flag_locking=formats.flag_locking_keys([*dataset.config(), *(dataset.schema.metadata or {})]),
+        unmaintained=describe_gc_unsupported_flags(reader, writer),
         index_overlap=overlapping_segments(dataset.describe_indices()),
     )
 

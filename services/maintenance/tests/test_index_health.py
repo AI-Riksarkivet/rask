@@ -50,22 +50,34 @@ def _vectors(rows: int, *, seed: int) -> pa.FixedSizeListArray:
     return pa.FixedSizeListArray.from_arrays(pa.array(np.random.default_rng(seed).random(rows * 8, dtype=np.float32)), 8)
 
 
-def test_a_vector_index_a_plain_optimize_only_appends_to_is_due_naming_the_merge(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("index_type", "indexed", "optimized", "appended", "due"),
+    [
+        pytest.param("IVF_FLAT", 512, [64] * 5, 0, {"index_names": ["v_ivf"], "num_indices_to_merge": 6}, id="six-segments"),
+        pytest.param("IVF_PQ", 0, [255], 0, None, id="too-few-rows-to-train"),
+        pytest.param("IVF_PQ", 0, [255], 1, {"index_names": ["v_ivf"]}, id="enough-rows-to-train"),
+    ],
+)
+def test_a_vector_index_is_due_only_the_optimize_that_clears_it(
+    tmp_path: Path, index_type: str, indexed: int, optimized: list[int], appended: int, due: dict[str, object] | None
+) -> None:
     """Each plain `optimize_indices()` after an append gives a vector index one more segment (pylance 15.0.0). The listed job
-    names the parameter that merges them, or a user who runs it would leave the index due."""
+    names the parameter that merges them, or a user who runs it would leave the index due. No optimize clears a PQ index
+    with too few rows to train it, so listing one would have a job commit an empty version at every run."""
     uri = str(tmp_path / "t.lance")
-    lance.write_dataset(pa.table({"v": _vectors(512, seed=0)}), uri)
-    lance.dataset(uri).create_index("v", "IVF_FLAT", name="v_ivf", num_partitions=4)
-    for round_ in range(1, 6):
-        lance.write_dataset(pa.table({"v": _vectors(64, seed=round_)}), uri, mode="append")
+    lance.write_dataset(pa.table({"v": _vectors(indexed, seed=0)}), uri)
+    lance.dataset(uri).create_index("v", index_type, name="v_ivf", num_partitions=4, num_sub_vectors=2)
+    for seed, rows in enumerate(optimized, start=1):
+        lance.write_dataset(pa.table({"v": _vectors(rows, seed=seed)}), uri, mode="append")
         lance.dataset(uri).optimize.optimize_indices()
+    if appended:
+        lance.write_dataset(pa.table({"v": _vectors(appended, seed=99)}), uri, mode="append")
 
     question = DueQuestion(table="db$t", uuid="5c1f9e3a-7b2d-4e6f-8a0c-1d3b5e7f9a2c", location=uri, compact_enabled=False)
     record = evaluate_due(question, StorageOptions(), now=datetime.now(UTC))
 
-    assert record is not None and [job.model_dump(mode="json") for job in record.jobs] == [
-        {"table": "db$t", "operation": "optimize_indices", "options": {"index_names": ["v_ivf"], "num_indices_to_merge": 6}}
-    ]
+    jobs = [job.model_dump(mode="json") for job in record.jobs] if record is not None else []
+    assert jobs == ([] if due is None else [{"table": "db$t", "operation": "optimize_indices", "options": due}])
 
 
 def test_an_index_whose_describe_fails_decides_nothing_and_its_due_record_stays(

@@ -9,8 +9,10 @@ import struct
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final
+from uuid import UUID
 
 from lance_namespace import InvalidInputError
+from pydantic import BaseModel, ConfigDict
 
 from lakehouse.lancekit import manifest_wire
 from lakehouse.naming import is_canonical_uuid
@@ -39,6 +41,10 @@ _LENGTH: Final = struct.Struct("<I")
 #: `uint64 version` of `message Manifest`.
 VERSION_FIELD: Final = 3
 
+#: `optional uint64 index_section` of `message Manifest`: the file offset of the indices, stored as
+#: `<u32 length><IndexSection>`.
+INDEX_SECTION_FIELD: Final = 6
+
 #: `string transaction_file` of `message Manifest`: the name of the version's file under `_transactions/`. The number is
 #: measured on pylance 15.0.0; `lance_docs/` does not give it.
 TRANSACTION_FILE_FIELD: Final = 12
@@ -56,8 +62,9 @@ TRANSACTION_SECTION_FIELD: Final = 23
 #: The older field for the same offset, which pylance 13 writes in place of field 23.
 DEPRECATED_TRANSACTION_SECTION_FIELD: Final = 21
 
-#: The operations of a `Transaction` pylance models no class for, by field number.
-UNMODELLED_OPERATIONS: Final = frozendict({107: "ReserveFragments"})
+#: The operations of a `Transaction` pylance models no class for, by field number. `CompositeOperation` (116) is not one of
+#: them: pylance 15.0.0 refuses to open its manifest, in an error that names it.
+UNMODELLED_OPERATIONS: Final = frozendict({107: "ReserveFragments", 114: "UpdateBases"})
 
 #: The field numbers of a transaction's operation; its other fields lie below.
 _OPERATION_FIELDS: Final = range(100, 200)
@@ -174,6 +181,97 @@ def transaction_section(manifest: bytes) -> bytes | None:
     if offset is None:
         return None
     return _length_prefixed(manifest, offset, section="transaction section")
+
+
+def index_section(manifest: bytes) -> bytes | None:
+    """The section of `manifest` that lists the version's indices, or `None` when it has none.
+
+    Raises:
+        InvalidInputError: `manifest` is not a Lance manifest, or the section lies outside it.
+    """
+    offset = varint_field(manifest_message(manifest), INDEX_SECTION_FIELD)
+    return None if offset is None else _length_prefixed(manifest, offset, section="index section")
+
+
+class IndexEntry(BaseModel):
+    """One index segment as an index section lists it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    uuid: str
+    name: str = ""
+    #: The type of its details, `""` when an older Lance wrote none.
+    type_url: str = ""
+    #: 0 when the entry states none.
+    index_version: int = 0
+    #: `None` for a segment under the table's own `_indices/`.
+    base_id: int | None = None
+    #: Its files by name with their sizes. Empty when an older Lance wrote none.
+    files: dict[str, int] = {}
+    fragment_bitmap: bytes | None = None
+    #: Every field but the version, the files and the bitmap, as the entry has it.
+    rest: bytes
+
+
+#: The fields of `message IndexMetadata`, and of the messages in it, measured on pylance 15.0.0.
+_UUID_FIELD: Final = 1
+_NAME_FIELD: Final = 3
+_BITMAP_FIELD: Final = 5
+_DETAILS_FIELD: Final = 6
+_INDEX_VERSION_FIELD: Final = 7
+_BASE_ID_FIELD: Final = 9
+_FILES_FIELD: Final = 10
+_COMPARED_APART: Final = frozenset({_BITMAP_FIELD, _INDEX_VERSION_FIELD, _FILES_FIELD})
+
+#: What a `UUID` message opens with: its one field, of 16 bytes.
+_UUID_VALUE: Final = b"\x0a\x10"
+
+
+def index_entries(section: bytes) -> list[IndexEntry]:
+    """The segments that an index section lists.
+
+    Raises:
+        InvalidInputError: The section does not parse, or a segment has no uuid or more than one.
+    """
+    return [_index_entry(entry) for number, entry in _fields(section) if number == 1 and isinstance(entry, bytes)]
+
+
+def _index_entry(entry: bytes) -> IndexEntry:
+    fields = _fields(entry)
+    uuids = [value for number, value in fields if number == _UUID_FIELD]
+    if len(uuids) != 1 or not isinstance(uuids[0], bytes) or len(uuids[0]) != 18 or not uuids[0].startswith(_UUID_VALUE):
+        raise InvalidInputError("the manifest lists an index segment that does not have one uuid")
+    bitmaps = [value for number, value in fields if number == _BITMAP_FIELD and isinstance(value, bytes)]
+    details = [value for number, value in fields if number == _DETAILS_FIELD and isinstance(value, bytes)]
+    files = [value for number, value in fields if number == _FILES_FIELD and isinstance(value, bytes)]
+    return IndexEntry(
+        uuid=str(UUID(bytes=uuids[0][len(_UUID_VALUE) :])),
+        name=_text(entry, _NAME_FIELD),
+        type_url=_text(details[-1], 1) if details else "",
+        index_version=varint_field(entry, _INDEX_VERSION_FIELD) or 0,
+        base_id=varint_field(entry, _BASE_ID_FIELD),
+        files={_text(file, 1): varint_field(file, 2) or 0 for file in files},
+        fragment_bitmap=bitmaps[-1] if bitmaps else None,
+        rest=_without(entry, _COMPARED_APART),
+    )
+
+
+def _text(message: bytes, number: int) -> str:
+    """The value of the top-level string field `number`, `""` when it is absent."""
+    found = [value for field, value in _fields(message) if field == number and isinstance(value, bytes)]
+    return found[-1].decode(errors="replace") if found else ""
+
+
+def _without(message: bytes, numbers: frozenset[int]) -> bytes:
+    """The bytes of every top-level field of `message` but those of `numbers`."""
+    at, kept = 0, bytearray()
+    while at < len(message):
+        start = at
+        with _parsed():
+            number, _, at = manifest_wire.next_field(message, at)
+        if number not in numbers:
+            kept += message[start:at]
+    return kept.take_bytes()
 
 
 def operation_name(transaction: bytes) -> str | None:

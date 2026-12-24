@@ -22,8 +22,23 @@ a catalog pod puts column-sized memory on the pod that serves every request, and
      `max_fragment_id`. A `Rewrite` keeps every row, by stable row id where the table has them and by count otherwise,
      and passes the compaction gate (`lakehouse.compaction_gate`).
    - A `CreateIndex` changes no data. Each new segment lives under the table's own `_indices/<uuid>/`, through no base,
-     with every file it declares present at its declared size, and the index must open. A JSON index is not opened:
-     Lance has no statistics for it and panics.
+     with every file it declares present at its declared size, and the index must open. Only a vector index that covers no
+     fragment may have no files: Lance writes it so where there are too few vectors to train on, answers queries by
+     scanning, and trains it in a later `optimize_indices` (pylance 15.0.0). The due list leaves out a PQ index
+     that covers nothing until the table holds the 256 rows that train an 8-bit codebook. An index covers fragments the
+     table held at the version it was built on, or that a segment of the same index already covers: Lance leaves a
+     deleted fragment in a segment's bitmap.
+   - A segment the table holds is described as it was: name, fields, type, base and files. Its bitmap may lose fragments.
+     It gains only a new fragment whose rows it covered, with the indexed values unchanged, and only where it stores
+     stable row ids. Lance itself does that to an INVERTED or IVF segment in a `Rewrite` and in an `update` of other
+     columns (pylance 15.0.0).
+   - No segment covers a fragment where the commit writes the indexed column to another data file, since Lance would answer
+     with the old values (`lance_docs/lance/format/index/index.md` § Creating and Updating Index Segments). Every path of
+     pylance 15.0.0 takes the fragment out, except an `Update` committed by hand without `fields_modified`. A
+     `DataReplacement` with `data_change=False` keeps it, and its values are compared.
+   - What a new index's files hold is not judged: whoever may commit an index can leave rows out of it, and queries that
+     use it then miss them.
+   - A `Restore` adds no index: its index section is, byte for byte, that of the version it names, as Lance writes it.
    - A new index needs the writer rung. An update of an existing one needs `can_create_version`, which a maintainer also
      holds: every index it adds keeps the name, fields and type of one the table has, and every segment it removes is
      one of those indices'. Without this a job holding the maintainer rung could not run the index update its own

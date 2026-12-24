@@ -10,8 +10,10 @@ import pyarrow as pa
 from lance_namespace import CountTableRowsRequest, InvalidInputError, InvalidTableStateError, UnsupportedOperationError
 from pydantic import BaseModel
 
+from catalog.core.expression_bounds import refuse_unbounded_expressions
+from catalog.core.expression_reads import rows_a_batch_building
 from catalog.core.lance_refusals import caller_query, caller_sql, raise_if_store_outage
-from catalog.core.query_bounds import refuse_an_unbounded_expression
+from catalog.core.scan_bounds import row_width, rows_a_batch
 from catalog.core.version_retention import recorded_branch
 from catalog.schemas import ChangeKind
 from catalog.services import changes, table_claims
@@ -57,10 +59,13 @@ def count_rows(table: table_claims.DoorTable, so: StorageOptions, req: CountTabl
 
     Counted on the dataset itself, because the namespace backend's `count_table_rows` ignores `branch` and counts main.
     """
-    refuse_an_unbounded_expression(req.predicate, field="predicate")
+    [condition] = refuse_unbounded_expressions([("predicate", req.predicate)])
     dataset = table.open(so, version=req.version, branch=req.branch)
-    with caller_query("invalid count predicate"):
-        counted = dataset.count_rows(filter=req.predicate)
+    with caller_query("invalid count predicate", dataset):
+        if req.predicate is None:
+            counted = dataset.count_rows()
+        else:
+            counted = dataset.scanner(filter=req.predicate, batch_size=rows_a_batch_building(dataset, "predicate", [condition])).count_rows()
     return RowCount(count=int(counted), version=int(dataset.version))
 
 
@@ -119,8 +124,8 @@ def read_changes(
     Every row is read from one snapshot, the version the window ends at, so a closed window answers the same rows however
     far the table has moved on. The version columns are always in the answer. `deleted` answers row ids alone.
 
-    The file is yielded a batch at a time because one version can hold the whole table. What Lance buffers for the scan
-    is bounded by the process defaults the catalog sets at start, so no scanner option is passed here.
+    The file is yielded a batch at a time because one version can hold the whole table. A batch holds fewer rows where a
+    row is wide.
 
     Raises:
         InvalidInputError: The window is invalid or wider than `MOST_VERSIONS_IN_A_CHANGE_WINDOW`, or Lance rejects the
@@ -148,7 +153,7 @@ def read_changes(
     predicate = changes.change_filter(begin_version=begin_version, end_version=end, kind=kind)
     projection = changes.feed_projection(columns, data_columns=dataset.schema.names)
     with caller_sql("invalid change-feed predicate"):
-        scanner = dataset.scanner(filter=predicate, columns=projection)
+        scanner = dataset.scanner(filter=predicate, columns=projection, batch_size=rows_a_batch(row_width(dataset, projection).plain))
         # `to_batches()` is lazy. Pulling the first batch here makes a bad scan a 400; raised later, it would cut off a
         # 200 that is already streaming.
         batches = scanner.to_batches()

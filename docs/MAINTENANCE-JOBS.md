@@ -55,7 +55,7 @@ ones before it ran. The order is the one Lance needs, measured on pylance 15.0.0
    `num_indices_to_merge`. An IVF_FLAT index in 2 segments kept the compaction at 2 fragments until its segments were
    merged.
 2. **The compaction.**
-3. **An update of each index a compaction leaves behind.** A compaction leaves a ZoneMap, BloomFilter, Fm (and,
+3. **An update of each index a compaction leaves behind.** A compaction leaves a ZoneMap, BloomFilter, Fm, Json (and,
    per Lance's skill, RTree) index uncovering every row it rewrote. The list names these indices in a last
    `optimize_indices`. BTree, Inverted and NGram indices follow the rows and are not named.
 

@@ -17,6 +17,7 @@ from lance_namespace import (
     connect,
 )
 
+from catalog.core.expression_bounds import refuse_unbounded_expressions
 from catalog.services import table_claims
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import creation, schema, writes
@@ -76,6 +77,7 @@ def _ops(table: DoorTable) -> dict[str, Any]:
             table,
             StorageOptions(),
             AlterTableAddColumnsRequest(id=["db", "t"], new_columns=[{"name": "doubled", "expression": "id * 2"}]),
+            built=refuse_unbounded_expressions([("new_columns", "id * 2")]),
             transaction_properties=STAMP,
         ),
         "drop_columns": lambda: schema.drop_columns(

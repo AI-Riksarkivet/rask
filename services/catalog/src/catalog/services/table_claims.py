@@ -9,7 +9,7 @@ import logging
 from collections.abc import Awaitable, Callable, Collection, Generator
 from contextlib import contextmanager
 from functools import partial
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 from uuid import UUID, uuid4
 
 import lance
@@ -18,6 +18,7 @@ from lance_namespace import (
     CreateTableVersionRequest,
     DescribeTableRequest,
     DescribeTableResponse,
+    InternalError,
     InvalidTableStateError,
     LanceNamespace,
     LanceNamespaceError,
@@ -40,11 +41,13 @@ from catalog.services.table_governance import TableGovernance, read_governance
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CATALOG_DELIMITER
+from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
 from lakehouse.records import committed_files, history_holds
 from lakehouse.records import table_rows as rows
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.table_rows import TableRow
 from lakehouse.storage.options import StorageOptions
+from lakehouse.storage.outage import reads_as_store_outage
 
 
 log = logging.getLogger(__name__)
@@ -291,16 +294,17 @@ class DoorTable:
         The step is cleared even when the call fails, since the declared table stands either way.
 
         Raises:
+            CommitOutcomeUnknownError: The store stopped answering once the version may have been written.
             TableChangedError: The table changed since it was resolved, or its create is being withdrawn.
         """
         now = self._named_now()
         if now is None or now.owed_step != "create":
-            return native.call(self._ns, "create_table_version", request)
+            return _written_final(self._ns, request)
         taken = _taken_over(self._database, now.uuid)
         if taken is None:
             self._refuse(self.location)
         try:
-            return native.call(self._ns, "create_table_version", request)
+            return _written_final(self._ns, request)
         finally:
             settle_the_create(self._database, taken)
 
@@ -985,6 +989,19 @@ def take_declared(database: Database, location: str, *, table: str) -> Marked:
         log.warning("door_refused_changed_table", extra={"table": table, "verb": "create"})
         raise ConcurrentModificationError(f"cannot create {table}: it changed while this request was being served; describe it and retry")
     return taken
+
+
+#: How the backend begins what it says once it may have sent the version to the store (pylance 15.0.0).
+_MAY_BE_WRITTEN: Final = ("Internal error: Failed to create version ", "Internal error: Failed to stat created version ")
+
+
+def _written_final(ns: LanceNamespace, request: CreateTableVersionRequest) -> Any:  # noqa: ANN401 — the backend's own answer, as `native.call` types it
+    try:
+        return native.call(ns, "create_table_version", request)
+    except InternalError as exc:
+        if str(exc).startswith(_MAY_BE_WRITTEN) and reads_as_store_outage(exc):
+            raise CommitOutcomeUnknownError(f"the store did not confirm version {request.version}, which may be the table's now") from exc
+        raise
 
 
 def _taken_over(database: Database, table_uuid: str) -> Marked | None:

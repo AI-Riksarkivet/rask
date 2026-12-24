@@ -93,10 +93,29 @@ def _opted_into_managed_blobs(uri: Path) -> None:
     lance.write_dataset(pa.table({"id": pa.array([1, 2], pa.int64())}, schema=schema), str(uri), data_storage_version="2.2", enable_stable_row_ids=True)
 
 
+def _opted_into_inline_deletions(uri: Path) -> None:
+    """Config under which the next delete stamps a flag the catalog does not serve."""
+    _write(uri, [1, 2], version="2.2")
+    lance.dataset(str(uri)).update_config({"lance.deletions.inline_max_bytes": "4096"})
+
+
 def _carrying_a_mem_wal(uri: Path) -> None:
     """Initialise a MemWAL, whose shards write under a directory no credential the catalog vends may write."""
     _write(uri, [1, 2], version="2.2")
     lance.dataset(str(uri)).initialize_mem_wal(unsharded=True)
+
+
+def _keeping_its_deletions_in_the_manifest(uri: Path) -> None:
+    """Move a deletion file into the manifest. That sets reader flag 524288, which maintenance does not support.
+
+    The flag stays when the setting that led to it is taken away.
+    """
+    _write(uri, [1, 2], version="2.2")
+    lance.dataset(str(uri)).delete("id = 1")
+    dataset = lance.dataset(str(uri))
+    dataset.update_config({"lance.deletions.inline_max_bytes": "65536"})
+    assert dataset.optimize.inline_deletions() == 1, "precondition: the deletion must have moved"
+    dataset.update_config({"lance.deletions.inline_max_bytes": None})
 
 
 def _indexed_twice_on_one_fragment(uri: Path) -> None:
@@ -134,7 +153,9 @@ class TestThePublicDoor:
             # The spec's Unsupported code: a feature the catalog does not serve.
             pytest.param(_carrying_a_mem_wal, 406, 0, ("MemWAL", "MemWAL directory"), id="a-mem-wal"),
             pytest.param(_carrying_a_flag_lance_does_not_know, 406, 0, ("1073741824 (unknown)",), id="a-flag-lance-does-not-know"),
-            pytest.param(_opted_into_managed_blobs, 400, 13, ("lance.blob.managed", "no later commit"), id="a-flag-locking-key"),
+            pytest.param(_keeping_its_deletions_in_the_manifest, 406, 0, ("524288 (inline deletions)", "maintenance"), id="a-flag-maintenance-refuses"),
+            pytest.param(_opted_into_managed_blobs, 400, 13, ("lance.blob.managed", "without them"), id="a-flag-locking-key"),
+            pytest.param(_opted_into_inline_deletions, 400, 13, ("lance.deletions.inline_max_bytes", "without them"), id="a-flag-locking-config-key"),
             pytest.param(_indexed_twice_on_one_fragment, 400, 13, ("'id_idx'", "more than one of its segments"), id="overlapping-index-segments"),
         ],
     )
@@ -146,7 +167,7 @@ class TestThePublicDoor:
 
         resp = catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "refused"})
 
-        assert (resp.status_code, resp.headers["content-type"], resp.json()["code"]) == (status, "application/problem+json", code), resp.text
+        assert (resp.status_code, resp.headers["content-type"], resp.json().get("code")) == (status, "application/problem+json", code), resp.text
         assert all(word.lower() in resp.json()["detail"].lower() for word in named), resp.json()["detail"]
         assert not _is_registered(catalog, "lance_catalog$db$t"), "a refused registration must leave nothing attached"
         listed = catalog.get("/v1/namespace/lance_catalog$db/table/list")

@@ -10,6 +10,7 @@ import pyarrow as pa
 __all__ = [
     "BLOB_V2_EXTENSION_NAME",
     "EXTERNAL_KIND",
+    "LEGACY_MARK",
     "blob_descriptors",
     "holds_blob",
     "is_blob_field",
@@ -22,6 +23,8 @@ log = logging.getLogger(__name__)
 
 #: The Arrow extension name Lance stamps on a blob-v2 column (`lance_docs/lance/guide/blob.md`).
 BLOB_V2_EXTENSION_NAME = "lance.blob.v2"
+#: The metadata key that marks a plain binary column as blobs (`lance_docs/lance/guide/data_types.md`).
+LEGACY_MARK = "lance-encoding:blob"
 
 
 def is_blob_field(field: pa.Field) -> bool:

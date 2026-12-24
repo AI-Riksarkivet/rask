@@ -182,3 +182,29 @@ version = commit_once(staged, TOTALS)
 If `commit_once` raises, the commit was not in the table when it looked. Fix what the warning names, or call it again
 with the same transaction. Do not write the rows again: a second write is a new transaction, while the catalog refuses
 an append of files the table already holds, so the same transaction cannot add its rows twice.
+
+## Write one table from several workers
+
+Open the table in each worker, through a client the worker made itself. The storage credential the catalog hands out
+lasts 15 minutes by default, and only a dataset opened through a client renews it. A dataset sent to a worker by pickle
+arrives without its client, and so stops writing when the credential ends. Each worker writes its files and returns their
+description as JSON, and one process commits them all as one version:
+
+```python
+def write_part(rows: pa.Table) -> list[str]:
+    """Runs in a worker. Nothing it writes is in the table until the commit."""
+    client = RestNamespace(uri=CATALOG_URL, context_provider=TokenFromFile())
+    table = lance.dataset(namespace_client=client, table_id=ORDERS, storage_options={"timeout": "120s"})
+    return [json.dumps(fragment.to_json()) for fragment in lance.fragment.write_fragments(rows, table, mode="append")]
+
+
+parts = [pa.table({"id": [3], "amount": [30]}), pa.table({"id": [4], "amount": [40]})]
+written = [fragment for part in parts for fragment in write_part(part)]  # each call in a worker of its own
+
+orders = lance.dataset(namespace_client=catalog, table_id=ORDERS)
+append = lance.LanceOperation.Append([lance.FragmentMetadata.from_json(fragment) for fragment in written])
+commit_once(lance.Transaction(read_version=orders.version, operation=append), ORDERS)
+```
+
+`storage_options={"timeout": "120s"}` is for a slow link: it is the longest one request to the store may take, and a
+large file is sent in large parts. The catalog's own storage options are added to yours.

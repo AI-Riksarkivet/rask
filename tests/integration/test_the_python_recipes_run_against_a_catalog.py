@@ -69,4 +69,5 @@ def test_the_python_recipes_run_as_published(
         with pytest.raises(UnauthenticatedError):
             catalog.describe_table(DescribeTableRequest(id=orders))
         sign_in()
-        assert lance.dataset(namespace_client=catalog, table_id=orders).count_rows() == 2
+        gathered = lance.dataset(namespace_client=catalog, table_id=orders)
+        assert (gathered.version, sorted(gathered.to_table()["id"].to_pylist())) == (2, [1, 2, 3, 4]), "the workers' rows are one version"

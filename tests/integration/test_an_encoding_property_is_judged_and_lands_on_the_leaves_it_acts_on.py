@@ -142,8 +142,20 @@ def client(real_ns_client: TestClient) -> TestClient:
             "lance-encoding:compresion is not an encoding knob Lance defines; the knobs are ['lance-encoding:bss', 'lance-encoding:compression', "
             "'lance-encoding:compression-level', 'lance-encoding:dict-divisor', 'lance-encoding:dict-size-ratio', "
             "'lance-encoding:dict-values-compression', 'lance-encoding:dict-values-compression-level', 'lance-encoding:general', "
-            "'lance-encoding:packed', 'lance-encoding:rle-threshold']",
+            "'lance-encoding:minichunk-size', 'lance-encoding:packed', 'lance-encoding:rle-threshold']",
             id="a-knob-lance-does-not-define",
+        ),
+        pytest.param(
+            {"lance-encoding:minichunk-size": "0"},
+            SCHEMA,
+            "lance-encoding:minichunk-size='0' is not accepted: Lance takes a number of bytes from 1 to 9223372036854775807",
+            id="a-chunk-of-no-bytes",
+        ),
+        pytest.param(
+            {"lance-encoding:minichunk-size": str(2**63)},
+            SCHEMA,
+            "lance-encoding:minichunk-size='9223372036854775808' is not accepted: Lance takes a number of bytes from 1 to 9223372036854775807",
+            id="a-chunk-size-lance-skips",
         ),
         pytest.param(
             {},
@@ -174,6 +186,7 @@ def test_an_encoding_value_lance_cannot_honour_is_refused_at_create(client: Test
         pytest.param({"lance-encoding:rle-threshold": "0.2"}, LEAVES - {"flag"}, id="rle-on-every-leaf-but-boolean"),
         pytest.param({"lance-encoding:bss": "on"}, {"id", "score", "point.x"}, id="bss-on-the-32-and-64-bit-numeric-leaves"),
         pytest.param({"lance-encoding:packed": "true"}, {"point"}, id="packing-on-the-struct"),
+        pytest.param({"lance-encoding:minichunk-size": "4096"}, {"name", "tags.item", "point.label"}, id="chunk-size-on-the-leaves-of-varying-length"),
     ],
 )
 def test_each_encoding_knob_lands_on_the_fields_it_acts_on(client: TestClient, properties: dict[str, str], lands_on: set[str]) -> None:
@@ -224,3 +237,41 @@ def test_a_door_that_changes_field_metadata_judges_only_the_knobs_it_adds(
 
     assert answer.status_code == status, answer.text
     assert _encoding_on_each_field(client) == after
+
+
+_POINTS = pa.table({"point": pa.array([{"x": 1.0, "label": "a"}], SCHEMA.field("point").type), "raw": pa.array([b"r"], pa.large_binary())})
+
+
+@pytest.mark.parametrize(
+    ("outside", "path", "metadata", "status"),
+    [
+        pytest.param({}, "point", {"lance-encoding:packed": "true"}, 400, id="a-packing-the-files-do-not-have"),
+        pytest.param({"lance-encoding:packed": "1"}, "point", {"lance-encoding:packed": None}, 200, id="a-packing-set-outside-the-catalog-is-taken-away"),
+        pytest.param({}, "raw", {"ARROW:extension:name": "lance.blob.v2"}, 400, id="a-type-the-files-do-not-hold"),
+        pytest.param({}, "raw", {"ARROW:extension:name": "acme.photo"}, 200, id="an-extension-name-lance-does-not-read"),
+    ],
+)
+def test_a_setting_lance_reads_written_rows_by_is_not_given_to_them(
+    client: TestClient, outside: dict[str, str | None], path: str, metadata: dict[str, str | None], status: int
+) -> None:
+    """Lance takes the change and then answers null for the rows it wrote before, or fails to read them (pylance 15.0.0)."""
+    created = client.post(f"{TABLE}/create", content=encode_arrow_stream(_POINTS), headers=ARROW_STREAM)
+    assert created.status_code == 200, created.text
+    lance.dataset(_table_uri(client)).update_field_metadata({path: outside})
+
+    answer = client.post(f"{TABLE}/update_field_metadata", json={"updates": [{"path": path, "metadata": metadata}]})
+
+    assert answer.status_code == status, answer.text
+    assert status == 200 or f"cannot change on column {path!r} once the table holds rows" in answer.json()["detail"]
+    assert lance.dataset(_table_uri(client)).to_table()["point"].to_pylist() == [{"x": 1.0, "label": "a"}]
+
+
+def test_an_overwrite_may_change_how_the_rows_are_laid_out(client: TestClient) -> None:
+    assert client.post(f"{TABLE}/create", content=encode_arrow_stream(_POINTS), headers=ARROW_STREAM).status_code == 200
+    packed = _POINTS.schema.field("point").with_metadata({"lance-encoding:packed": "true"})
+    rows = _POINTS.cast(_POINTS.schema.set(0, packed))
+
+    overwritten = client.post(f"{TABLE}/create?mode=Overwrite", content=encode_arrow_stream(rows), headers=ARROW_STREAM)
+
+    assert overwritten.status_code == 200, overwritten.text
+    assert lance.dataset(_table_uri(client)).to_table()["point"].to_pylist() == [{"x": 1.0, "label": "a"}]

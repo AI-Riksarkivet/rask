@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable
 from typing import Annotated, Final
 
+import lance
 from fastapi import APIRouter, Body, Header, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -15,7 +16,6 @@ from lance_namespace import (
     CreateTableResponse,
     DeleteFromTableRequest,
     DeleteFromTableResponse,
-    ExplainTableQueryPlanRequest,
     InsertIntoTableRequest,
     InsertIntoTableResponse,
     InvalidInputError,
@@ -48,9 +48,10 @@ from catalog.api.dependencies import (
     SettingsDep,
     StorageOptionsDep,
 )
+from catalog.api.query_bodies import AnalyzeBody, CountBody, ExplainBody, QueryBody, columns_named
 from catalog.api.rask_params import RaskDataBase, RaskExternalBlobBase
 from catalog.api.security import Caller, CurrentToken
-from catalog.core import encoding, formats, lance_refusals, provenance_guard, query_bounds, version_retention
+from catalog.core import encoding, expression_bounds, expression_reads, formats, lance_refusals, provenance_guard, query_bounds, version_retention
 from catalog.core.formats import reject_unsupported_properties
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
 from catalog.core.lineage_emit import DELETE, INSERT, MERGE_INSERT, OVERWRITE_TABLE, UPDATE
@@ -352,9 +353,14 @@ async def merge_insert_into_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response and writes nothing. The key is refused with 400 for any other request.
 
-    Refused with 400 when the body is not an Arrow IPC stream or a parameter is not valid, 404 when the branch does not
-    exist, and when the table does not or the caller cannot see it (403 where the caller sees nothing above it), and 406
-    when `timeout` is sent, which is not supported.
+    A merge that updates rows and leaves columns of the table out reads those columns, unless an index on the `on` column
+    finds the rows. Send every column to have it read none. `when_not_matched_by_source_delete_filt` reads the columns it
+    names for the whole table.
+
+    Refused with 400 when the body is not an Arrow IPC stream, a parameter is not valid, or the merge would take more memory
+    than one request may, 404 when the branch does not exist, and when the table does not or the caller cannot see it (403
+    where the caller sees nothing above it), and 406 when `timeout` is sent, which is not supported. The problem body of a
+    merge refused for its size gives the most rows that fit as `rows_that_fit`, when any do.
     """
     segments = parse_identifier(id)
     if timeout is not None:
@@ -426,9 +432,11 @@ async def update_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response and writes nothing. The key is refused with 400 for any other request.
 
-    Refused with 400 when an expression is not valid, 404 when the branch does not exist, and when the table does not or
-    the caller cannot see it (403 where the caller sees nothing above it), and 406 when `properties` are sent, which an
-    update cannot keep.
+    Refused with 400 when an expression is not valid, the condition reads a column of values too large for one request, or
+    the rows that match would take more memory than one request may, 404 when the branch does not exist, and when the table
+    does not or the caller cannot see it (403 where the caller sees nothing above it), and 406 when `properties` are sent,
+    which an update cannot keep. An update writes every column of a row again. The problem body of one refused for the rows
+    that match gives the most that fit as `rows_that_fit`, when any do.
     """
     reject_unsupported_properties(body.properties)
     formats.refuse_properties_kept_nowhere(body.properties, door="update")
@@ -436,8 +444,9 @@ async def update_table(
     body.id = reconcile_body_id(segments, body.id)
     expressions = [expression for _, expression in body.updates or []]
     # Before the classification check, which has Lance plan each expression.
-    for expression in expressions:
-        await run_in_threadpool(query_bounds.refuse_an_unbounded_expression, expression, field="updates")
+    await run_in_threadpool(
+        expression_bounds.refuse_unbounded_expressions, [("predicate", body.predicate), *(("updates", expression) for expression in expressions)]
+    )
     await door_gates.require_classifier_to_copy_a_label(context, table=table, so=so, branch=body.branch, expressions=expressions)
     converge, answered = await _keyed_table_write(keyed, segments=segments, branch=body.branch, answer=UpdateTableResponse)
     if answered is not None:
@@ -485,8 +494,9 @@ async def delete_from_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response and writes nothing. The key is refused with 400 for any other request.
 
-    Refused with 400 when the condition is not valid, and with 404 when the branch does not exist, and when the table does
-    not or the caller cannot see it (403 where the caller sees nothing above it).
+    Refused with 400 when the condition is not valid or reads a column of values too large for one request, and with 404 when
+    the branch does not exist, and when the table does not or the caller cannot see it (403 where the caller sees nothing
+    above it).
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
@@ -573,15 +583,17 @@ async def read_table_blob(
 ) -> Response:
     """Return the bytes of one blob, without needing storage credentials.
 
-    Requires `can_read_data` on the table. `row` is the row's position in the version read, counted from 0. Positions change
-    between versions, so name a `version` to read the same row again; without one the latest is read.
+    Requires `can_read_data` on the table. `column` names a blob column, or a blob inside a struct by its path, such as
+    `shot.raw`; a name that holds a dot is written in backticks. `row` is the row's position in the version read, counted
+    from 0. Positions change between versions, so name a `version` to read the same row again; without one the latest is
+    read.
 
     `Range` takes one range of bytes. To resume a download, send the response's `ETag` back as `If-Range`: if the table has
     changed, the whole blob is sent. To read many blobs, get storage credentials for the table and read them with Lance,
     which plans them together.
 
-    Refused with 400 when the column holds no blobs or the row does not exist, and with 404 when the table, version or
-    column does not exist.
+    Refused with 400 when the column holds no blobs, when it holds them in a list or when the row does not exist, and with
+    404 when the table, version or column does not exist.
     """
     blob = await run_in_threadpool(
         blob_serving.read_blob,
@@ -631,14 +643,45 @@ def _column_names(columns: QueryTableRequestColumns | None) -> list[str] | None:
     return None
 
 
-def _refuse_unbounded_expressions(query: QueryTableRequest | AnalyzeTableQueryPlanRequest, *, within: str = "") -> None:
-    """Refuse a query whose filter or aliases are too deep an expression, naming the field under `within`.
+def _refuse_unbounded_expressions(query: QueryTableRequest | AnalyzeTableQueryPlanRequest, *, within: str = "") -> list[expression_bounds.Built]:
+    """Refuse a query whose filter or aliases could exhaust the process, naming the field under `within`.
 
     `column_names` needs no check: Lance reads each as a field path (pylance 15.0.0).
+
+    Returns:
+        What the filter builds, then what each alias builds.
     """
-    query_bounds.refuse_an_unbounded_expression(query.filter, field=f"{within}filter")
-    for expression in ((query.columns.column_aliases if query.columns else None) or {}).values():
-        query_bounds.refuse_an_unbounded_expression(expression, field=f"{within}columns.column_aliases")
+    aliases = (query.columns.column_aliases if query.columns else None) or {}
+    return expression_bounds.refuse_unbounded_expressions(
+        [(f"{within}filter", query.filter), *((f"{within}columns.column_aliases", expression) for expression in aliases.values())]
+    )
+
+
+def _refuse_large_values(
+    dataset: lance.LanceDataset, query: QueryTableRequest | AnalyzeTableQueryPlanRequest, built: list[expression_bounds.Built], *, within: str = ""
+) -> None:
+    """Refuse a query whose filter or aliases read more of a table's large values at once than one request may hold.
+
+    Lance evaluates an alias over the rows it answers and skips, not over the table (pylance 15.0.0). Call this before
+    `find_the_skipped_rows_too`, which adds the skipped rows to `k`.
+    """
+    condition, *aliases = built
+    answered = (query.k + (query.offset or 0)) * max(1, len(query.vector.multi_vector or []))
+    with lance_refusals.caller_query("invalid query", dataset):
+        expression_reads.refuse_a_scan_past_the_budget(dataset, f"{within}filter", condition)
+        for alias in aliases:
+            expression_reads.refuse_a_scan_past_the_budget(dataset, f"{within}columns.column_aliases", alias, rows=answered)
+
+
+def _refuse_a_text_query_no_plan_shows(query: QueryTableRequest | AnalyzeTableQueryPlanRequest) -> None:
+    """Refuse the plan of a text query. Lance plans a scan of the table in its place (pylance 15.0.0).
+
+    Raises:
+        UnsupportedOperationError: The query holds a text query.
+    """
+    text = query.full_text_query
+    if text is not None and (text.string_query is not None or text.structured_query is not None):
+        raise UnsupportedOperationError("Lance leaves a full_text_query out of the plan it answers, so this door has no plan of it; send the query itself")
 
 
 def _reader(token: Caller | None) -> str:
@@ -654,7 +697,7 @@ def _reader(token: Caller | None) -> str:
 def query_table(
     *,
     id: str,
-    body: QueryTableRequest,
+    body: QueryBody,
     table: DoorTableDep,
     data_ns: DataNamespaceDep,
     settings: SettingsDep,
@@ -664,21 +707,28 @@ def query_table(
     """Run a query on a table and return the matching rows as an Arrow IPC file.
 
     Requires `can_read_data` on the table. The answer is built in memory, so its size is limited: page with `k` and
-    `offset`, or read a whole table through its changes or with storage credentials.
+    `offset`, or read a whole table through its changes or with storage credentials. A vector search counts the rows it
+    skips against the limit too, and one with several query vectors counts `k` rows for each and takes no `offset`. A vector
+    search with a `filter` takes an `offset` only with `prefilter: true`: a filter that runs after the search leaves some of
+    the rows found, and the offset would skip rows that no page has held.
 
-    Refused with 400 when `k` is 0 or its rows would exceed the limit, and when the query is not valid; with 404 when the
-    table or version does not exist; and with 406 for a branch other than main, which queries do not support. The problem
-    body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
+    Refused with 400 when `k` is 0 or its rows would exceed the limit, when the filter or an alias reads a column of values
+    too large for one request, when the query is not valid, and when it holds a field the operation does not define or two
+    options that exclude each other; with 404 when the table, the version or a column the query names does not exist; and
+    with 406 for what Lance does not run, and for a branch other than main, which queries do not support. The problem body
+    of a query refused for the size of its answer gives the largest `k` that fits as `rows_that_fit`.
     """
     body.id = reconcile_body_id(parse_identifier(id), body.id)
     reads.refuse_a_branch_this_door_cannot_honour(body.branch, door="query_table")
-    _refuse_unbounded_expressions(body)
+    built = _refuse_unbounded_expressions(body)
     # Opening the table checks the storage locations its version names. The native query opens it again unchecked, so it is
     # held to that version: a location added since could otherwise answer another table's rows.
     judged = table.open(so, version=body.version)
-    query_bounds.refuse_an_unbounded_result(judged, k=body.k, offset=body.offset, columns=body.columns, max_bytes=settings.query_max_response_mb << 20)
+    query_bounds.refuse_an_unbounded_result(judged, body, max_bytes=settings.query_max_response_mb << 20)
+    _refuse_large_values(judged, body, built)
+    query_bounds.find_the_skipped_rows_too(body)
     body.version = int(judged.version)
-    with lance_refusals.caller_query("invalid query"):
+    with lance_refusals.caller_query("invalid query", judged, columns=columns_named(body)):
         response = table.read_natively("query_table", body, via=data_ns)
     if not isinstance(response, QueryTableResponse) or not isinstance(response.data, bytes):
         raise TypeError(f"query_table must answer a QueryTableResponse carrying Arrow bytes, got {type(response).__name__}: {response!r:.200}")
@@ -725,14 +775,15 @@ def count_table_rows(
     id: str,
     table: DoorTableDep,
     so: StorageOptionsDep,
-    body: CountTableRowsRequest | None = None,
+    body: CountBody = None,
     token: CurrentToken = None,
 ) -> int:
     """Count the rows of a table, answered as a bare number.
 
     Requires `can_read_data` on the table. `predicate` counts only the rows matching a SQL condition, and `version` and
-    `branch` choose what is counted. Refused with 400 when the condition is not valid, and with 404 when the table, version
-    or branch does not exist.
+    `branch` choose what is counted. Refused with 400 when the condition is not valid or the body holds a field the
+    operation does not define, with 404 when the table, the version, the branch or a column of the condition does not
+    exist, and with 406 for a condition Lance does not run.
     """
     req = body or CountTableRowsRequest()
     req.id = reconcile_body_id(parse_identifier(id), req.id)
@@ -742,29 +793,33 @@ def count_table_rows(
 
 
 @spec_router.post("/{id}/explain_plan")
-def explain_table_query_plan(
-    *, id: str, body: ExplainTableQueryPlanRequest, table: DoorTableDep, so: StorageOptionsDep, token: CurrentToken = None
-) -> Response:
+def explain_table_query_plan(*, id: str, body: ExplainBody, table: DoorTableDep, so: StorageOptionsDep, token: CurrentToken = None) -> Response:
     """Return the plan of a query without running it, as a JSON string.
 
-    Requires `can_read_data` on the table. Refused with 400 when the query is not valid, 404 when the table or version does
-    not exist, and 406 for a branch other than main.
+    Requires `can_read_data` on the table. Refused with 400 when the query is not valid, holds a field the operation does
+    not define, has a filter or an alias that the query door would refuse for the size of the values it reads, or is a
+    vector search with an `offset` and a `filter` but without `prefilter: true`, with 404 when the table, the version or a
+    column the query names does not exist, and with 406 for a text query, which Lance leaves out of a plan, and for a branch
+    other than main.
     """
     body.id = reconcile_body_id(parse_identifier(id), body.id)
     # The request can name a branch in two places.
     reads.refuse_a_branch_this_door_cannot_honour(body.branch, door="explain_table_query_plan")
     reads.refuse_a_branch_this_door_cannot_honour(body.query.branch, door="explain_table_query_plan")
-    _refuse_unbounded_expressions(body.query, within="query.")
-    judged = int(table.open(so, version=body.query.version).version)
-    body.query.version = judged
-    with lance_refusals.caller_query("invalid query"):
+    _refuse_a_text_query_no_plan_shows(body.query)
+    built = _refuse_unbounded_expressions(body.query, within="query.")
+    judged = table.open(so, version=body.query.version)
+    _refuse_large_values(judged, body.query, built, within="query.")
+    query_bounds.find_the_skipped_rows_too(body.query)
+    body.query.version = int(judged.version)
+    with lance_refusals.caller_query("invalid query", judged, columns=columns_named(body.query)):
         result = table.read_natively("explain_table_query_plan", body)
     # The specification answers a JSON string, and its Rust client refuses `text/plain`.
     plan = result if isinstance(result, str) else json.dumps(dump(result))
     audit_read(
         subject=_reader(token),
         **about_table(fga_ids.canonical_object_id(table.segments), table.resolved.uuid),
-        version=judged,
+        version=body.query.version,
         columns=_column_names(body.query.columns),
     )
     return JSONResponse(content=plan)
@@ -774,7 +829,7 @@ def explain_table_query_plan(
 def analyze_table_query_plan(
     *,
     id: str,
-    body: AnalyzeTableQueryPlanRequest,
+    body: AnalyzeBody,
     table: DoorTableDep,
     data_ns: DataNamespaceDep,
     settings: SettingsDep,
@@ -783,17 +838,22 @@ def analyze_table_query_plan(
 ) -> Response:
     """Run a query and return its plan with the measured cost of each step, as a JSON string.
 
-    Requires `can_read_data` on the table. The query is held to the same size limit as one that returns rows. Refused with
-    400 when it exceeds the limit or is not valid, 404 when the table or version does not exist, and 406 for a branch other
-    than main. The problem body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
+    Requires `can_read_data` on the table. The query is held to the same size limits as one that returns rows. Refused with
+    400 when it exceeds one, is not valid, holds a field the operation does not define, or is a vector search with an
+    `offset` and a `filter` but without `prefilter: true`, with 404 when the table, the version or a column the query names
+    does not exist, and with 406 for a text query, which Lance leaves out of a plan, and for a branch other than main. The
+    problem body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
     """
     body.id = reconcile_body_id(parse_identifier(id), body.id)
     reads.refuse_a_branch_this_door_cannot_honour(body.branch, door="analyze_table_query_plan")
-    _refuse_unbounded_expressions(body)
+    _refuse_a_text_query_no_plan_shows(body)
+    built = _refuse_unbounded_expressions(body)
     judged = table.open(so, version=body.version)
-    query_bounds.refuse_an_unbounded_result(judged, k=body.k, offset=body.offset, columns=body.columns, max_bytes=settings.query_max_response_mb << 20)
+    query_bounds.refuse_an_unbounded_result(judged, body, max_bytes=settings.query_max_response_mb << 20)
+    _refuse_large_values(judged, body, built)
+    query_bounds.find_the_skipped_rows_too(body)
     body.version = int(judged.version)
-    with lance_refusals.caller_query("invalid query"):
+    with lance_refusals.caller_query("invalid query", judged, columns=columns_named(body)):
         result = table.read_natively("analyze_table_query_plan", body, via=data_ns)
     plan = result if isinstance(result, str) else json.dumps(dump(result))
     audit_read(

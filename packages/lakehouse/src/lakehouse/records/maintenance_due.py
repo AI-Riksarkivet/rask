@@ -70,7 +70,7 @@ class IndexDue(BaseModel):
 
 #: The index types that no longer cover the rows a compaction rewrote, until an `optimize_indices` after it. Measured on
 #: pylance 15.0.0, except RTree, which Lance's maintenance guide names.
-LEFT_BEHIND_BY_COMPACTION: Final = frozenset({"ZoneMap", "BloomFilter", "RTree", "Fm"})
+LEFT_BEHIND_BY_COMPACTION: Final = frozenset({"ZoneMap", "BloomFilter", "RTree", "Fm", "Json"})
 
 
 def _absent_when_unset(value: object) -> bool:

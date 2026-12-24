@@ -53,6 +53,39 @@ The lakehouse runs no compute and submits no job ([ADR 0155](adr/0155-the-medall
 KubeRay, Kueue, GPU operators and whatever orchestrates a pipeline belong to the user who runs that pipeline, and no
 lakehouse service imports `ray` (the import contract `the-lakehouse-knows-no-client`).
 
+### Which Lance log answers which question
+
+`observability.lanceLog` is the services' `LANCE_LOG`. By default it logs each file Lance creates or deletes and each
+dataset it opens or commits. Add one of these to the value while you look for a cause, and keep `lance::error=off`:
+
+- **Why is a query slow?** `lance::events::execution=info` logs one line for each plan: its rows, requests, bytes read
+  and peak memory. `lance::events::io_events=info` adds each index and index part it loaded from the store.
+- **Does the store slow Lance down?** `lance::events::object_store::throttle=debug` logs each request the store
+  throttled, and each change Lance made to its request rate.
+- **What uses the memory?** `lance::events::memory=info` logs the peak memory of each write, update and index build, step
+  by step. It logs nothing unless the process runs with `LANCE_MEMORY_OBSERVE=1`, which the chart does not set.
+
+### How much memory a request takes
+
+The catalog runs reads, updates and merges in its own process, so the size of a row decides what one request can do. An
+`update`, a `merge_insert` or a condition may take a third of the catalog's memory limit
+(`resources.catalog.limits.memory`), or of 1 GiB where there is no limit, so a higher limit admits larger ones. A query's
+answer may take `catalog.queryMaxResponseMb`. A request over either is refused 400, with the number of rows that fit where
+fewer would.
+
+- **Keep images, audio and other large values in a blob column.** An update or a merge rewrites whole rows and reads a plain
+  column in batches of 128 rows, up to six at once, so with 1 MB in each row an update of 300 rows takes about 770 MB. Of a
+  blob column it reads only the rows it changes.
+- **A condition on a plain column reads the whole column**, in the same batches. With 1 MB in each row that is about 770 MB at
+  once, so a filter on it is refused, in a query and its plans, an update, a delete and a merge, and so is an alias over it
+  for more rows than fit. A condition on a blob column, such as `image is not null`, reads none of its bytes, and `count_rows`
+  answers either, since it reads fewer rows at a time.
+- **A merge holds the rows it is sent about five times**, so one of more than about a fifteenth of the memory limit is refused,
+  whatever the size of a row.
+- **Work that does not fit runs on the caller's own compute**, with the credential the catalog vends.
+- **The budget is one request's.** Several heavy requests at once can still exceed the pod, and Kubernetes then ends it. Set
+  the limit for as many of them as you expect together.
+
 ## 2 · What git declares: the estate in the chart, the tenants as resources
 
 An estate is declared in git in two parts (ADR 0235), so an install from git holds its tenants with no call to any

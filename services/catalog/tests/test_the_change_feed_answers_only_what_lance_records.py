@@ -229,6 +229,19 @@ def test_every_answer_carries_the_version_columns_a_consumer_advances_by(
     assert pyarrow.ipc.open_file(pa.py_buffer(resp.content)).schema.names == answered
 
 
+def test_the_feed_of_a_table_of_large_values_reads_few_rows_at_a_time(catalog: TestClient, root: Path) -> None:
+    """The catalog holds each record batch of the answer whole. Two rows of 3 MB fit the bytes it reads at a time."""
+    large = pa.table({"id": pa.array(range(4), pa.int64()), "film": pa.array([b"f" * 3_000_000] * 4, pa.large_binary())})
+    lance.write_dataset(large, str(root / "t"), data_storage_version="2.2", enable_stable_row_ids=True)
+    assert catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "t"}).status_code == 200
+
+    resp = catalog.post("/management/v1/table/lance_catalog$db$t/changes", json={"begin_version": 0, "kind": "inserted"})
+
+    assert resp.status_code == 200, resp.text[:300]
+    answer = pyarrow.ipc.open_file(pa.py_buffer(resp.content))
+    assert [answer.get_batch(position).num_rows for position in range(answer.num_record_batches)] == [2, 2]
+
+
 def test_a_window_wider_than_the_feed_reads_in_one_request_is_refused_naming_the_next_window(
     catalog: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

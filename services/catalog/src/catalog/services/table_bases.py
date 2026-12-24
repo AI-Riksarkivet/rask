@@ -589,6 +589,13 @@ def _refuse_an_unservable_dataset(facts: RegisteredDataset, *, table: str, locat
     if facts.mem_wal:
         log.warning("register_refused_mem_wal", extra={"table": table, "location": location})
         raise UnsupportedOperationError(f"the dataset at {location!r} cannot be registered: {formats.MEM_WAL_NOT_SERVED}")
+    # After the checks above, whose refusals name what set a flag.
+    if facts.unmaintained is not None:
+        log.warning("register_refused_unmaintained_flags", extra={"table": table, "location": location, "reason": facts.unmaintained})
+        raise UnsupportedOperationError(
+            f"the dataset at {location!r} cannot be registered: {facts.unmaintained}. The catalog's maintenance refuses such a table, so its "
+            "old versions would never be removed. Copy its rows to a new dataset without the feature, then register that."
+        )
     if facts.index_overlap is not None:
         log.warning("register_refused_overlapping_index_segments", extra={"table": table, "location": location, "index": facts.index_overlap.index})
         raise InvalidInputError(f"the dataset at {location!r} cannot be registered: {facts.index_overlap.describe()}")

@@ -1,4 +1,4 @@
-"""Every lakehouse container bounds glibc's arenas and has Arrow allocate through glibc.
+"""Every lakehouse container bounds glibc's arenas, has it give freed large blocks back, and has Arrow allocate through it.
 
 glibc sizes its arena count by the host's cores, which a CPU quota does not hide, and memory freed in one arena is not
 reused by another, so a pod's memory climbs until it is killed. `MALLOC_ARENA_MAX` bounds glibc alone, so pyarrow, whose
@@ -34,6 +34,16 @@ def test_the_container_bounds_its_arena_count(service: str) -> None:
         value = env["MALLOC_ARENA_MAX"]
         assert value.isdigit(), f"{where}/{service} sets MALLOC_ARENA_MAX={value!r}, which glibc cannot parse as a count"
         assert 1 <= int(value) <= MAX_ARENAS, f"{where}/{service} sets MALLOC_ARENA_MAX={value}, outside the stated budget of 1..{MAX_ARENAS}"
+
+
+def test_every_container_gives_a_freed_large_block_back() -> None:
+    """glibc raises both thresholds as a process frees large blocks, unless they are set."""
+    set_to = {
+        f"{where}/{name}": [env_of(c).get(key) for key in ("MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_")] for where, name, c in _lakehouse_containers()
+    }
+
+    assert set_to, "no lakehouse container rendered"
+    assert {where: values for where, values in set_to.items() if values != ["1048576", "1048576"]} == {}
 
 
 def test_every_container_routes_arrow_through_the_allocator_the_arena_bound_governs() -> None:

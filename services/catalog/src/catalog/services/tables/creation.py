@@ -42,7 +42,7 @@ from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.core import encoding, manifest_bytes, native, primary_keys, provenance_guard
 from catalog.core.config import shared_lance_session
-from catalog.core.lance_refusals import clean_lance_message, write_schema_errors
+from catalog.core.lance_refusals import write_schema_errors
 from catalog.core.modes import CreateMode
 from catalog.core.namespace import disarm_commit_path_cleanup
 from catalog.core.provenance_stamp import declare_dataset_id
@@ -793,7 +793,7 @@ def _write_blob_into(
     Raises:
         TableAlreadyExistsError: Another write of the table committed first.
         ConcurrentModificationError: The table was dropped, renamed or ended while its rows were uploaded.
-        InvalidInputError: The schema holds a type Lance does not store.
+        InvalidInputError: Lance does not store a column's name, its type or its values.
         InternalError: Lance panicked. The create was undone and can be retried.
     """
     claim: base_registry.BaseClaim | None = None
@@ -828,9 +828,8 @@ def _write_blob_into(
         # `BaseException`, because a Rust panic is one and must be rolled back too.
         _roll_back_the_write(ns, segments, location=location, so=so, claim=claim, claims=claims, owed=owed)
         if isinstance(exc, Exception | KeyboardInterrupt | SystemExit | GeneratorExit):
-            if isinstance(exc, OSError) and _UNSUPPORTED_TYPE_MARKER in str(exc):
-                raise InvalidInputError(f"the table's schema holds a type Lance does not store: {clean_lance_message(str(exc))}") from exc
-            raise
+            with write_schema_errors():
+                raise
         raise InternalError("the table's first write panicked in Lance; the create was rolled back and may be retried") from exc
     _record_written(claims, location, so, written=dataset, table_uuid=table_uuid)
     if claims is not None:
@@ -979,9 +978,6 @@ def _release_the_base_record(database: Database, *, location: str, claim: base_r
 #: reads version 1 back. The second is a create with data bases that was overtaken while it uploaded, which Lance refuses
 #: before it asks for a version (measured on pylance 15.0.0).
 _ALREADY_WRITTEN = ("dataset already exists", "overwrite mode cannot register new bases")
-
-#: In the message of the plain `OSError` Lance raises for an Arrow type it does not store.
-_UNSUPPORTED_TYPE_MARKER = "Unsupported data type:"
 
 
 def kept_table(ns: LanceNamespace, so: StorageOptions, segments: list[str]) -> CreateTableResponse | None:

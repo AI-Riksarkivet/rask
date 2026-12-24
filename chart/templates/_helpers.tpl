@@ -1392,6 +1392,8 @@ activeDeadlineSeconds: {{ include "lance.bootstrapJobDeadlineSeconds" . }}
 {{- $root := index . 0 -}}
 - { name: MALLOC_ARENA_MAX, value: {{ $root.Values.allocator.arenaMax | quote }} }
 - { name: ARROW_DEFAULT_MEMORY_POOL, value: {{ $root.Values.allocator.arrowMemoryPool | quote }} }
+- { name: MALLOC_MMAP_THRESHOLD_, value: {{ $root.Values.allocator.returnBytes | int64 | quote }} }
+- { name: MALLOC_TRIM_THRESHOLD_, value: {{ $root.Values.allocator.returnBytes | int64 | quote }} }
 {{- end -}}
 
 {{- define "lance.logLevelEnv" -}}

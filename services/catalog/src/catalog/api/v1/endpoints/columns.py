@@ -34,7 +34,7 @@ from catalog.api.dependencies import (
     StorageOptionsDep,
 )
 from catalog.api.security import CurrentToken
-from catalog.core import formats, provenance_guard, query_bounds
+from catalog.core import expression_bounds, formats, provenance_guard
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
 from catalog.core.lineage_emit import (
     ADD_COLUMNS,
@@ -112,10 +112,10 @@ async def alter_table_add_columns(
     body.id = reconcile_body_id(segments, body.id)
     expressions = [column.expression for column in body.new_columns or [] if column.expression]
     # Before the classification check, which has Lance plan each one.
-    for expression in expressions:
-        await run_in_threadpool(query_bounds.refuse_an_unbounded_expression, expression, field="new_columns")
+    built = await run_in_threadpool(expression_bounds.refuse_unbounded_expressions, [("new_columns", expression) for expression in expressions])
     await door_gates.require_classifier_to_copy_a_label(context, table=table, so=so, branch=body.branch, expressions=expressions)
-    response = await run_in_threadpool(partial(schema.add_columns, table, so, body, transaction_properties=lineage_deps.door_stamp(context.token, ADD_COLUMNS)))
+    stamp = lineage_deps.door_stamp(context.token, ADD_COLUMNS)
+    response = await run_in_threadpool(partial(schema.add_columns, table, so, body, built=built, transaction_properties=stamp))
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
@@ -215,7 +215,8 @@ async def update_field_metadata(
 
     A body that changes only `rask.*` keys needs `can_classify` on the table. Any other change needs `can_write_data`, and
     `can_classify` too when the body also changes a `rask.*` key or sets `replace`. Each `rask.*` value set needs
-    `can_apply` on that classification. A field the table does not have is refused with 404.
+    `can_apply` on that classification. A field the table does not have is refused with 404. A key that changes how Lance
+    reads a column, such as `lance-encoding:packed`, is refused with 400 once the table holds rows.
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)

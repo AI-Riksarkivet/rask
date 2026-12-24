@@ -499,10 +499,14 @@ def _forget_committed_files(table: table_claims.DoorTable, transaction: Transact
 def _read_attempt_files(
     table: table_claims.DoorTable, so: StorageOptions, before: lance.LanceDataset, *, after: lance.LanceDataset, transaction: Transaction, branch: str | None
 ) -> CommittedFiles | None:
-    """List the files that a refused attempt added, or return `None` where the store does not answer."""
+    """List the files that a refused attempt added, or return `None` where they cannot be read.
+
+    That is a store that does not answer, or a schema pyarrow cannot make, such as a blob type on bytes. An error here
+    would hide why the attempt was refused.
+    """
     try:
         return committed_files.added(before, after, table_location=table.location, branch=branch, so=so, transaction=transaction)
-    except OSError as exc:
+    except (OSError, TypeError) as exc:
         log.warning("commit_attempt_files_unread", extra={"table": table.segments, "transaction": transaction.uuid, "error": str(exc)[:300]})
         return None
 

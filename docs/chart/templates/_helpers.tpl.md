@@ -360,6 +360,10 @@ glibc allows a number of memory arenas based on the host's cores and does not se
 host a one-CPU pod grew dozens of them and stayed at its memory limit. Two arenas, because a single one would make every
 thread wait for one lock.
 
+Both thresholds are set, because glibc raises them itself as a process frees larger blocks: to 32 MB for the block it asks
+the system for, and to twice that for the free memory it keeps at the top of a heap. A request over large values would then
+leave its memory with the process, and the next one would be added to it. Setting either one stops glibc from raising them.
+
 ## `{{- define "lance.signers" -}}`
 
 Who signs events: the identity, the name of its key, the app and the kind of control event it may sign. The key is named

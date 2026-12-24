@@ -33,6 +33,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 |-----|------|---------|-------------|
 | allocator.arenaMax | int | `2` | MALLOC_ARENA_MAX of the catalog and maintenance. |
 | allocator.arrowMemoryPool | string | `"system"` | ARROW_DEFAULT_MEMORY_POOL of the catalog and maintenance; `system` puts Arrow under `arenaMax`. |
+| allocator.returnBytes | int | `1048576` | Bytes from which a freed block goes back to the system at once, as MALLOC_MMAP_THRESHOLD_ and MALLOC_TRIM_THRESHOLD_ of the catalog and maintenance; unset, glibc raises both to 32 and 64 MB and keeps what a request over large values freed. |
 | auth.audit | bool | `true` | Write the audit records: each sign-in, each authorization decision and each credential vended (RASK_AUDIT_ENABLED). Only with `auth.enabled`. |
 | auth.bootstrapAdmin | string | `""` | The estate's administrator, as a person's principal (`<idp-id>~<user id>`, e.g. `dex~<userID>`): the catalog grants them `owner` on the estate's own warehouse and `admin` on `estate:rask`, moves both when this changes and revokes them when it is emptied. Anything but a person's principal fails the render, and a real deployment refuses it empty. |
 | auth.enabled | bool | `true` | Authenticate every request and authorize it with OpenFGA. Needs `oidc.issuer`. A real deployment refuses it off. |

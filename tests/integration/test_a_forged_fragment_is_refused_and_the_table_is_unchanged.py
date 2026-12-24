@@ -416,6 +416,8 @@ def test_a_forged_fragment_is_refused_and_the_table_is_unchanged(
     assert resp is not None, "the forged commit was finalized"
     assert (resp.status_code, resp.json().get("code")) == (400, _INVALID_INPUT), resp.text
     assert refusal in resp.json()["detail"], resp.text
+    assert "_versions/" not in resp.text, "the refusal quotes a path of the catalog's own copy"
+    assert ".rs:" not in resp.text, "the refusal quotes Lance's source"
     assert estate.open(staged.location).version == before, "the refused commit still minted a version"
     assert estate.ids(staged.location) == rows
     assert estate.version_residue(staged.location) == []

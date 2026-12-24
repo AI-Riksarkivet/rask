@@ -15,11 +15,14 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Final, cast
 
 import numpy as np
+import numpy.typing as npt
 import pyarrow as pa
 import pyarrow.compute as pc
 from lance.schema import LanceSchema
 from lance_namespace import InvalidInputError
 
+from catalog.core.lance_refusals import shortened
+from catalog.core.scan_bounds import row_width, rows_a_batch
 from catalog.core.value_bytes import encoded_rows, kernel
 
 
@@ -36,6 +39,17 @@ _SAMPLE: Final = 5
 #: it the scan reads every carried key: the filter costs 1.5 KB a key as Lance plans it (measured on pylance 15.0.0, 1.5 GB
 #: for a million).
 _MOST_KEYS_IN_A_FILTER: Final = 10_000
+
+#: The most rows a table may hold when a key is named over them. Comparing 8M keys takes 105 MiB for integers and 155 MiB for
+#: strings of 36 characters, in about a second, and 20M take 210 and 270 MiB (pylance 15.0.0, a local disk).
+MOST_ROWS_A_KEY_IS_NAMED_OVER: Final = 8_000_000
+
+#: The most rows a batch of that comparison holds, and the scan's read-ahead, which Lance otherwise sets by the host's cores.
+_MOST_ROWS_A_BATCH: Final = 4_096
+_IO_BUFFER_BYTES: Final = 16 * 1024 * 1024
+
+#: How many hashes that meet are compared by value in one pass over the table. A table with a repeat is refused in the first.
+_HASHES_A_PASS: Final = 1_000
 
 #: Lance's refusal of a matched row under `when_matched_fail` (pylance 12), ending in a Rust source location:
 #: `Merge insert failed: found matching row with key values: id = 3, /...rs:1:2`.
@@ -133,7 +147,7 @@ def _refusing_held_keys(door: str) -> Generator[None]:
     try:
         yield
     except OSError as exc:
-        held = _HELD_KEY.search(str(exc))
+        held = _HELD_KEY.search(shortened(str(exc)))
         if held is None:
             raise
         raise InvalidInputError(
@@ -152,24 +166,17 @@ def plan_new_keys(dataset: lance.LanceDataset, rows: pa.Table, keys: Sequence[st
         return dataset.merge_insert(list(keys)).when_matched_fail().when_not_matched_insert_all().execute_uncommitted(rows)
 
 
-def fragments_since(proposed: lance.LanceDataset, followed: lance.LanceDataset | None) -> tuple[list[LanceFragment], list[LanceFragment]]:
-    """The fragments `proposed` adds to `followed`, the version before it, and the ones it carries over.
-
-    `followed` is `None` for a table's first version.
-    """
-    held = {fragment.fragment_id for fragment in followed.get_fragments()} if followed is not None else set()
-    fragments = proposed.get_fragments()
-    return [fragment for fragment in fragments if fragment.fragment_id not in held], [fragment for fragment in fragments if fragment.fragment_id in held]
+def _key_ids(dataset: lance.LanceDataset) -> set[int]:
+    return {field.id() for field in dataset.lance_schema.unenforced_primary_key()}
 
 
-def _keys_written_since(
-    proposed: lance.LanceDataset, followed: lance.LanceDataset | None, key_ids: set[int]
-) -> tuple[list[LanceFragment], list[LanceFragment]]:
+def _keys_written_since(proposed: lance.LanceDataset, followed: lance.LanceDataset | None) -> tuple[list[LanceFragment], list[LanceFragment]]:
     """`proposed`'s fragments whose key values were written since `followed`, and the ones whose keys are as they were.
 
     A fragment that is not new still counts as written when it has a new data file holding a key field: Lance's
     `DataReplacement` swaps a fragment's file and adds no fragment.
     """
+    key_ids = _key_ids(proposed)
     held = {fragment.fragment_id: {data_file.path for data_file in fragment.metadata.files} for fragment in followed.get_fragments()} if followed else {}
     written: list[LanceFragment] = []
     carried: list[LanceFragment] = []
@@ -180,6 +187,66 @@ def _keys_written_since(
     return written, carried
 
 
+def _names_another_key(proposed: lance.LanceDataset, followed: lance.LanceDataset) -> bool:
+    """Whether `proposed` declares another key than `followed` over rows that `followed` holds. A new table's own files are not."""
+    if _key_ids(proposed) == _key_ids(followed):
+        return False
+    held = {data_file.path for fragment in followed.get_fragments() for data_file in fragment.metadata.files}
+    return any(data_file.path in held for fragment in proposed.get_fragments() for data_file in fragment.metadata.files)
+
+
+def _held_keys(dataset: lance.LanceDataset, keys: Sequence[str]) -> Generator[tuple[pa.Table, pa.Array]]:
+    """The key of every row, a small batch at a time, and the same as bytes."""
+    columns = _top_columns(keys)
+    batch_rows = rows_a_batch(row_width(dataset, columns).plain, most=_MOST_ROWS_A_BATCH)
+    scanner = dataset.scanner(columns=columns, batch_size=batch_rows, batch_readahead=2, fragment_readahead=1, io_buffer_size=_IO_BUFFER_BYTES)
+    for batch in scanner.to_batches():
+        held = _key_rows(pa.Table.from_batches([batch]), keys)
+        yield held, encoded_rows(held.columns, held.num_rows)
+
+
+def _hashes(keyed: pa.Array) -> npt.NDArray[np.int64]:
+    return np.fromiter(map(hash, keyed.to_pylist()), np.int64, len(keyed))
+
+
+def _refuse_a_key_the_rows_repeat(dataset: lance.LanceDataset, keys: Sequence[str], *, door: str) -> None:
+    """Refuse to name the key when two rows of `dataset` carry one value of it, or when it has too many rows to compare.
+
+    It keeps a hash of each key, 8 bytes a row, and reads again by value only the keys whose hashes meet, so two keys that
+    share a hash are never taken for a repeat.
+    """
+    rows = dataset.count_rows()
+    if rows > MOST_ROWS_A_KEY_IS_NAMED_OVER:
+        raise InvalidInputError(
+            f"{door} refused: the table holds {rows:,} rows, and a primary key is named over at most {MOST_ROWS_A_KEY_IS_NAMED_OVER:,}, since each "
+            "row's key is compared with every other's. Create a new table with its key and write the rows to it"
+        )
+    hashes, at = np.empty(rows, np.int64), 0
+    for _, keyed in _held_keys(dataset, keys):
+        hashes[at : at + len(keyed)] = _hashes(keyed)
+        at += len(keyed)
+    hashes.sort()
+    met = np.unique(hashes[1:][hashes[1:] == hashes[:-1]])
+    for start in range(0, len(met), _HASHES_A_PASS):
+        if (repeated := _first_repeat(dataset, keys, among=met[start : start + _HASHES_A_PASS])) is not None:
+            raise InvalidInputError(
+                f"{door} refused: the table holds more than one row with primary key {repeated}, and a key names one row. "
+                "Delete the repeated rows first, or name another key"
+            )
+
+
+def _first_repeat(dataset: lance.LanceDataset, keys: Sequence[str], *, among: npt.NDArray[np.int64]) -> str | None:
+    """The first key that two rows hold, as text, of the keys whose hash is in `among`."""
+    seen: set[bytes] = set()
+    for held, keyed in _held_keys(dataset, keys):
+        for row in np.flatnonzero(np.isin(_hashes(keyed), among)).tolist():
+            key = keyed[row].as_py()
+            if key in seen:
+                return str(held.slice(row, 1).to_pylist()[0])
+            seen.add(key)
+    return None
+
+
 def refuse_repeats_in_version(proposed: lance.LanceDataset, followed: lance.LanceDataset | None, *, door: str) -> None:
     """Refuse the uncommitted version `proposed` when a row whose key it wrote shares that key with any other row.
 
@@ -187,12 +254,15 @@ def refuse_repeats_in_version(proposed: lance.LanceDataset, followed: lance.Lanc
     fragment and deletes it from the old one, so a row is never compared with itself.
 
     Raises:
-        InvalidInputError: A key value repeats.
+        InvalidInputError: A key value repeats, or the version names a key over more than `MOST_ROWS_A_KEY_IS_NAMED_OVER` rows.
     """
     keys = key_columns(proposed.lance_schema)
     if not keys:
         return
-    new, carried = _keys_written_since(proposed, followed, {field.id() for field in proposed.lance_schema.unenforced_primary_key()})
+    if followed is not None and _names_another_key(proposed, followed):
+        _refuse_a_key_the_rows_repeat(proposed, keys, door=door)
+        return
+    new, carried = _keys_written_since(proposed, followed)
     if not new:
         return
     rows = proposed.scanner(columns=_top_columns(keys), fragments=new).to_table()
@@ -203,7 +273,8 @@ def refuse_repeats_in_version(proposed: lance.LanceDataset, followed: lance.Lanc
     # The filter only narrows the scan, and is left out for a field inside a struct; the search below decides.
     narrowed = pc.field(first).isin(written.column(first).unique()) if "." not in first and rows.num_rows <= _MOST_KEYS_IN_A_FILTER else None
     _, ordered = _ordered(written)
-    for batch in proposed.scanner(columns=_top_columns(keys), fragments=carried, filter=narrowed).to_batches():
+    batch_rows = rows_a_batch(row_width(proposed, _top_columns(keys)).plain)
+    for batch in proposed.scanner(columns=_top_columns(keys), fragments=carried, filter=narrowed, batch_size=batch_rows).to_batches():
         kept = _key_rows(pa.Table.from_batches([batch]), keys)
         keyed = encoded_rows(kept.columns, kept.num_rows)
         nearest = kernel("min_element_wise", kernel("search_sorted", ordered, keyed), pa.scalar(len(ordered) - 1, pa.uint64()))

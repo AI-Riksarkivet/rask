@@ -14,6 +14,7 @@ import lance
 import numpy as np
 import pyarrow as pa
 import pytest
+from lance.indices import IndexConfig
 
 from lakehouse.records.maintenance_due import CompactJob, MaintenanceJob, OptimizeIndicesJob
 from lakehouse.storage.options import StorageOptions
@@ -43,6 +44,14 @@ def _scalar_indexed_then_appended(uri: str) -> None:
     lance.dataset(uri).create_scalar_index("id", "BTREE", name="id_btree")
     lance.dataset(uri).create_scalar_index("v", "ZONEMAP", name="v_zonemap")
     _appended(uri, _rows(3200, 4000), max_rows_per_file=100)
+
+
+def _json_path_indexed(uri: str) -> None:
+    """A BTree index on a path in a JSON column. A plain BTree follows rows through a compaction, and this one does not."""
+    documents = pa.table({"doc": pa.array([f'{{"n": {n}}}' for n in range(3200)], pa.json_())})
+    _created(uri, documents, max_rows_per_file=100)
+    config = IndexConfig(index_type="json", parameters={"target_index_type": "btree", "path": "n"})
+    lance.dataset(uri).create_scalar_index("doc", config, name="doc_n")
 
 
 def _vector_index_in_two_segments(uri: str) -> None:
@@ -75,6 +84,14 @@ def _run(uri: str, jobs: list[MaintenanceJob]) -> None:
                 {"table": TABLE, "operation": "optimize_indices", "options": {"index_names": ["v_zonemap"]}},
             ],
             id="indices-first-and-the-zonemap-updated-after",
+        ),
+        pytest.param(
+            _json_path_indexed,
+            [
+                {"table": TABLE, "operation": "compact", "options": {}},
+                {"table": TABLE, "operation": "optimize_indices", "options": {"index_names": ["doc_n"]}},
+            ],
+            id="a-json-index-updated-after",
         ),
         pytest.param(
             _vector_index_in_two_segments,

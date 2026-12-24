@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.blobs import schema_has_blob
 from catalog.services.table_claims import DoorTable
 from lakehouse.storage.options import StorageOptions
 
@@ -24,6 +25,8 @@ class LatestFiles(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     version: int
+    #: Whether the version has a blob column, whose bytes may lie in files the manifest does not name.
+    has_blobs: bool
     #: By path relative to the table's root.
     own: dict[str, int | None]
     #: The sizes of the data files that lie on another base, which the catalog records nothing about.
@@ -31,7 +34,11 @@ class LatestFiles(BaseModel):
 
 
 class TableSize(BaseModel):
-    """What the latest version takes. `complete` is false when a file's recorded size is missing, so `bytes` may be too low."""
+    """What the latest version takes.
+
+    `complete` is false when `bytes` may be too low: the catalog has no record of a data file, and the version has a blob
+    column or its manifest gives no size for the file.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -53,6 +60,7 @@ def latest_files(table: DoorTable, so: StorageOptions) -> LatestFiles:
     files = [data_file for fragment in opened.get_fragments() for data_file in fragment.data_files()]
     return LatestFiles(
         version=opened.version,
+        has_blobs=schema_has_blob(opened.schema),
         own={f"data/{file.path}": file.file_size_bytes for file in files if file.base_id is None},
         elsewhere=[file.file_size_bytes for file in files if file.base_id is not None],
     )
@@ -82,5 +90,5 @@ async def size_of(session: AsyncSession, table_uuid: UUID, latest: LatestFiles) 
         version=latest.version,
         bytes=row.data_bytes + row.blob_bytes + sum(size or 0 for size in unrecorded),
         blob_bytes=row.blob_bytes,
-        complete=not unrecorded,
+        complete=not any(latest.has_blobs or size is None for size in unrecorded),
     )

@@ -10,8 +10,12 @@ from fastapi.testclient import TestClient
 from lance import blob_array, blob_field
 from lance_namespace import CreateNamespaceRequest, DescribeTableRequest, connect
 
+from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.storage.options import StorageOptions
 from tests.app_state import app_of
+
+
+ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 
 
 def _blob_table(payloads: list[bytes | None]) -> pa.Table:
@@ -123,6 +127,75 @@ def test_get_blob_unknown_column_404(blob_client: TestClient) -> None:
     resp = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "nope", "row": 0})
     assert resp.status_code == 404
     assert resp.json()["title"] == "TableColumnNotFoundError"
+
+
+@pytest.mark.parametrize(
+    ("column", "row", "status", "answered"),
+    [
+        pytest.param("shot.raw", 0, 200, b"frame-0", id="a-blob-in-a-struct"),
+        pytest.param("shot.raw", 1, 204, b"", id="a-null-blob-in-a-struct"),
+        pytest.param("shot.lens.raw", 1, 200, b"lens-1", id="a-blob-two-structs-down"),
+        pytest.param("shot.`a.b`", 1, 200, b"dot-1", id="a-field-whose-name-holds-a-dot"),
+        pytest.param("画像", 0, 200, b"p0", id="a-name-no-http-header-can-hold"),
+        pytest.param("shot.nope", 0, 404, b"column 'shot.nope' does not exist", id="a-field-the-struct-lacks"),
+        pytest.param("shot", 0, 400, b"column 'shot' is not a blob column", id="the-struct-itself"),
+        pytest.param("pages", 0, 400, b"column 'pages' holds its blobs in a list", id="a-list-of-blobs"),
+        pytest.param("pages.item", 0, 400, b"column 'pages.item' holds its blobs in a list", id="the-item-of-a-list"),
+    ],
+)
+def test_a_blob_inside_a_struct_is_served_by_its_path(blob_client: TestClient, column: str, row: int, status: int, answered: bytes) -> None:
+    lens = pa.StructArray.from_arrays([blob_array([b"lens-0", b"lens-1"])], fields=[blob_field("raw")])
+    raw, dotted = blob_array([b"frame-0", None]), blob_array([b"dot-0", b"dot-1"])
+    shot = pa.StructArray.from_arrays([raw, lens, dotted], fields=[blob_field("raw"), pa.field("lens", lens.type), blob_field("a.b")])
+    pictures = blob_array([b"p0", b"p1"])
+    pages = pa.ListArray.from_arrays(pa.array([0, 1, 2]), pictures, type=pa.list_(blob_field("item")))
+    rows = pa.table([shot, pages, pictures], schema=pa.schema([pa.field("shot", shot.type), pa.field("pages", pages.type), blob_field("画像")]))
+    created = blob_client.post("/v1/table/lance_catalog$db$shots/create", content=encode_arrow_stream(rows), headers=ARROW)
+    assert created.status_code == 200, created.text
+
+    served = blob_client.get("/management/v1/table/lance_catalog$db$shots/blobs", params={"column": column, "row": row})
+
+    assert served.status_code == status, served.text
+    assert (served.json()["detail"].encode() if status >= 400 else served.content).startswith(answered), served.content
+
+
+@pytest.mark.parametrize(
+    ("marks", "status"),
+    [
+        pytest.param({"lance-encoding:blob": "true"}, 200, id="marked-as-a-blob"),
+        pytest.param(None, 400, id="unmarked"),
+    ],
+)
+def test_bytes_marked_as_a_blob_are_inserted_into_a_blob_column(blob_client: TestClient, marks: dict[str, str] | None, status: int) -> None:
+    """The create door takes a binary column with this mark for a blob column, and so must an insert into it."""
+    created = blob_client.post("/v1/table/lance_catalog$db$raw/create", content=encode_arrow_stream(_blob_table([b"first"])), headers=ARROW)
+    assert created.status_code == 200, created.text
+    schema = pa.schema([pa.field("id", pa.int64()), pa.field("payload", pa.large_binary(), metadata=marks), pa.field("src", pa.string())])
+    rows = pa.table({"id": [1, 2, 3], "payload": [b"more", None, b""], "src": ["cam"] * 3}, schema=schema)
+
+    inserted = blob_client.post("/v1/table/lance_catalog$db$raw/insert", content=encode_arrow_stream(rows), headers=ARROW)
+
+    assert inserted.status_code == status, inserted.text
+    served = [blob_client.get("/management/v1/table/lance_catalog$db$raw/blobs", params={"column": "payload", "row": row}) for row in (1, 2, 3)]
+    expected = [(200, b"more"), (204, b""), (200, b"")]
+    assert status == 400 or [(blob.status_code, blob.content) for blob in served] == expected
+
+
+def test_bytes_marked_as_a_blob_inside_a_struct_are_inserted_too(blob_client: TestClient) -> None:
+    """The fields are sent in another order than the table's."""
+    held = pa.StructArray.from_arrays([blob_array([b"first"]), pa.array([1])], fields=[blob_field("raw"), pa.field("n", pa.int64())])
+    created = blob_client.post("/v1/table/lance_catalog$db$nested/create", content=encode_arrow_stream(pa.table({"shot": held})), headers=ARROW)
+    assert created.status_code == 200, created.text
+    sent = pa.struct([pa.field("n", pa.int64()), pa.field("raw", pa.binary(), metadata={"lance-encoding:blob": "true"})])
+    rows = pa.table({"shot": pa.array([{"n": 2, "raw": b"more"}, None, {"n": 4, "raw": None}], sent)})
+
+    inserted = blob_client.post("/v1/table/lance_catalog$db$nested/insert", content=encode_arrow_stream(rows), headers=ARROW)
+
+    assert inserted.status_code == 200, inserted.text
+    served = [blob_client.get("/management/v1/table/lance_catalog$db$nested/blobs", params={"column": "shot.raw", "row": row}) for row in (1, 2, 3)]
+    assert [(blob.status_code, blob.content) for blob in served] == [(200, b"more"), (204, b""), (204, b"")]
+    uri = blob_client.post("/v1/table/lance_catalog$db$nested/describe", json={}).json()["table_uri"]
+    assert lance.dataset(uri).to_table(columns=["shot.n"])["shot.n"].to_pylist() == [1, 2, None, 4]
 
 
 def test_get_blob_row_out_of_range_400(blob_client: TestClient) -> None:

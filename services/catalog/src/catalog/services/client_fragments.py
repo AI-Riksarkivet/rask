@@ -6,16 +6,18 @@ the description is only a claim: it is compared with the file's own footer and w
 """
 
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
 import pyarrow as pa
 from lance.file import LanceFileReader
+from lance.fragment import DataFile, FragmentMetadata
 from lance_namespace import InvalidInputError, ServiceUnavailableError
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, InstanceOf, ValidationError
 
 from catalog.core import blobs, encoding
+from catalog.core.scan_bounds import row_width, rows_a_batch
 from lakehouse.lancekit.base_refs import normalise, store_of
 from lakehouse.lancekit.features import describe_foreign_data_file_versions
 from lakehouse.records import base_registry
@@ -24,7 +26,7 @@ from lakehouse.storage.options import StorageOptions
 
 if TYPE_CHECKING:
     import lance
-    from lance.fragment import DataFile, FragmentMetadata, LanceFragment
+    from lance.fragment import LanceFragment
 
 
 #: A data file's path as Lance writes it, a bare name under `data/`. A `..`, a `/` or a percent escape could name a
@@ -128,11 +130,21 @@ def _declares_v2(data_file: DataFile) -> bool:
     return data_file.file_major_version >= 2 or (data_file.file_major_version, data_file.file_minor_version) == (0, 3)
 
 
-def verify_against_footers(location: str, so: StorageOptions, fragments: Sequence[FragmentMetadata], *, table: lance.LanceDataset) -> None:
-    """Refuse a fragment whose data files do not hold what it declares.
+def verify_against_footers(
+    location: str,
+    so: StorageOptions,
+    added: Sequence[tuple[FragmentMetadata, DataFile]],
+    *,
+    table: lance.LanceDataset,
+    earlier: Iterable[lance.LanceDataset] = (),
+) -> None:
+    """Refuse a data file that does not hold what its fragment declares.
 
     Each file's footer must agree on the row count, the format version and the columns, in order. Lance reads a column as
     whichever field the fragment declares for it, and never looks at the file's own schema.
+
+    Give it only files the commit adds. The footer of a file the table already holds names the columns as they were when it
+    was written, and a column may have been dropped, renamed or replaced since.
 
     A commit that mixes formats V1 and V2 is not checked here, because Lance refuses it. One in V1 alone is refused, since
     Lance's file reader cannot read a V1 footer.
@@ -140,15 +152,17 @@ def verify_against_footers(location: str, so: StorageOptions, fragments: Sequenc
     Args:
         location: The root of the table's branch, which holds `data/`.
         so: The options to read the files with.
-        fragments: The fragments that are new to the table.
-        table: The version that the fragments are added to.
+        added: The data files the commit adds, each with its fragment.
+        table: The version that the files are added to.
+        earlier: Older versions of the table, one of which a late writer may have written its files under. Only read when
+            the columns of `table` are not those the footers name.
 
     Raises:
         InvalidInputError: A footer contradicts its fragment, or a file is not a readable Lance file.
         ServiceUnavailableError: The store did not answer for a footer.
     """
     table_is_v2 = table.data_storage_version.split(".", 1)[0] not in ("0", "1")
-    declared = {_declares_v2(data_file) for fragment in fragments for data_file in fragment.files}
+    declared = {_declares_v2(data_file) for _, data_file in added}
     if declared != {table_is_v2}:
         return
     if not table_is_v2:
@@ -156,11 +170,99 @@ def verify_against_footers(location: str, so: StorageOptions, fragments: Sequenc
             f"commit refused: the table's data_storage_version is {table.data_storage_version}, whose V1 data files Lance's current-format reader "
             "cannot read, so their row counts, columns and versions cannot be verified. Append through /insert"
         )
-    paths = sorted({data_file.path for fragment in fragments for data_file in fragment.files})
-    footers = dict(zip(paths, _read_footers(location, so, paths), strict=True))
-    for index, fragment in enumerate(fragments):
-        for data_file in fragment.files:
-            _verify_one(index, data_file, footers[data_file.path], physical_rows=fragment.physical_rows, table=table)
+    footers = _read_footers(location, so, [data_file.path for _, data_file in added])
+    written = [
+        _Written(fragment=fragment, data_file=data_file, footer=_judged_footer(fragment, data_file, footer, table=table).schema)
+        for (fragment, data_file), footer in zip(added, footers, strict=True)
+    ]
+    now = field_shapes(table)
+    _refuse_other_columns(written, now, table=table, earlier=earlier)
+    for file in written:
+        _refuse_a_part_left_out(file, now)
+
+
+class _Written(BaseModel):
+    """A data file the commit adds, with the columns its footer names."""
+
+    fragment: InstanceOf[FragmentMetadata]
+    data_file: InstanceOf[DataFile]
+    footer: InstanceOf[pa.Schema]
+
+
+def _refuse_other_columns(
+    written: Sequence[_Written], now: Mapping[int, FieldShape], *, table: lance.LanceDataset, earlier: Iterable[lance.LanceDataset]
+) -> None:
+    """Refuse files that declare other field ids than their footers' columns have, in `table` or in one of `earlier`.
+
+    A writer names the columns as they were at the version it opened, and another commit may have renamed or dropped one
+    since. The version is the client's word, so an id the table still has must stand for what it stood for there. Lance
+    reads a file by its ids and skips one the table no longer has.
+    """
+    late: list[_Written] = []
+    refusal: InvalidInputError | None = None
+    for file in written:
+        try:
+            _refuse_other_field_ids(file, table=table)
+        except InvalidInputError as exc:
+            late.append(file)
+            refusal = refusal or exc
+    if refusal is None:
+        return
+    declared = {field_id for file in late for field_id in file.data_file.fields}
+    for version in earlier:
+        try:
+            for file in late:
+                _refuse_other_field_ids(file, table=version)
+        except InvalidInputError:
+            continue
+        if _stand_for_the_same(declared, field_shapes(version), now):
+            return
+    raise refusal
+
+
+def _stand_for_the_same(field_ids: set[int], then: Mapping[int, FieldShape], now: Mapping[int, FieldShape]) -> bool:
+    """Whether each of `field_ids` that `now` has is what it was `then`, with every field it lies in."""
+    for field_id in field_ids & now.keys():
+        at: int | None = field_id
+        while at is not None:
+            was, is_now = then.get(at), now[at]
+            if was is None or (was.type, was.parent) != (is_now.type, is_now.parent) or (was.nullable and not is_now.nullable):
+                return False
+            at = is_now.parent
+    return True
+
+
+def _refuse_a_part_left_out(file: _Written, now: Mapping[int, FieldShape]) -> None:
+    """A file that holds a part of a struct leaves out only what is nullable or in another file of the fragment.
+
+    Two files that each hold a part of a list's items may disagree on its lengths, so that part is refused.
+    """
+    held = {field_id for field_id in file.data_file.fields if field_id in now}
+    if not held:
+        return
+    within = {ancestor for field_id in held for ancestor in _ancestors(field_id, now)}
+    elsewhere = {field_id for other in file.fragment.files if other.path != file.data_file.path for field_id in other.fields if field_id in now}
+    reached, elsewhere_reached = held | within, elsewhere | {ancestor for field_id in elsewhere for ancestor in _ancestors(field_id, now)}
+    for field_id, shape in now.items():
+        if shape.parent not in within or field_id in reached:
+            continue
+        if now[shape.parent].sql is None and field_id in elsewhere_reached:
+            raise _refuse(
+                file.fragment.id,
+                file.data_file.path,
+                f"it holds a part of a list's items, and another file of the fragment holds {shape.path!r}; write the whole list in one file",
+            )
+        if not shape.nullable and field_id not in elsewhere_reached:
+            raise _refuse(
+                file.fragment.id, file.data_file.path, f"it leaves out {shape.path!r}, which is not nullable, and no other file of the fragment holds it"
+            )
+
+
+def _ancestors(field_id: int, shapes: Mapping[int, FieldShape]) -> Iterator[int]:
+    """The fields that `field_id` lies in, innermost first."""
+    while (parent := shapes[field_id].parent) is not None:
+        yield parent
+        field_id = parent
 
 
 def _format_version(version: str) -> tuple[int, int]:
@@ -184,11 +286,12 @@ def _read_footers(location: str, so: StorageOptions, paths: Sequence[str]) -> li
         return list(pool.map(_read, paths))
 
 
-def _verify_one(index: int, data_file: DataFile, footer: _FooterMetadata | Exception, *, physical_rows: int, table: lance.LanceDataset) -> None:
-    path = data_file.path
+def _judged_footer(fragment: FragmentMetadata, data_file: DataFile, footer: _FooterMetadata | Exception, *, table: lance.LanceDataset) -> _FooterMetadata:
+    """The footer, once it agrees with its fragment on all but which fields its columns are."""
+    index, path, physical_rows = fragment.id, data_file.path, fragment.physical_rows
     if isinstance(footer, Exception):
         if _names(footer, _UNREADABLE_FILE_MARKERS):
-            raise _refuse(index, path, f"the file is not a readable Lance file: {footer}") from footer
+            raise _refuse(index, path, "the file is not a readable Lance file") from footer
         raise ServiceUnavailableError(f"cannot read the footer of data file {path!r} to verify the fragment, so nothing was committed: {footer}") from footer
     if footer.num_rows != physical_rows:
         raise _refuse(index, path, f"its footer holds {footer.num_rows} rows and the fragment declares physical_rows={physical_rows}")
@@ -201,17 +304,15 @@ def _verify_one(index: int, data_file: DataFile, footer: _FooterMetadata | Excep
             f"its footer is file format {footer.major_version}.{footer.minor_version} while it declares {declared} and the table's "
             f"data_storage_version is {table.data_storage_version}",
         )
-    columns = len(footer.columns)
-    if data_file.column_indices != list(range(columns)) or len(data_file.fields) != columns:
+    count = len(footer.columns)
+    if data_file.column_indices != list(range(count)) or len(data_file.fields) != count:
         raise _refuse(
             index,
             path,
-            f"its footer has {columns} columns, so it declares {columns} fields with column_indices {list(range(columns))}; "
+            f"its footer has {count} columns, so it declares {count} fields with column_indices {list(range(count))}; "
             f"it declares fields {data_file.fields} with column_indices {data_file.column_indices}",
         )
-    expected = _fields_the_footer_names(index, path, footer.schema, table=table)
-    if data_file.fields != expected:
-        raise _refuse(index, path, f"its columns are the table's field ids {expected} in that order, and it declares {data_file.fields}")
+    return footer
 
 
 def _is_blob_descriptor(field: pa.Field) -> bool:
@@ -222,50 +323,94 @@ def _is_blob_descriptor(field: pa.Field) -> bool:
     return children == _BLOB_DESCRIPTOR_CHILDREN
 
 
-def _footer_matches(column: pa.Field, declared: pa.Field) -> bool:
-    """Whether a footer's column is the table's field `declared`.
+def _is_json(declared: pa.Field) -> bool:
+    return isinstance(declared.type, pa.JsonType)
 
-    A file stores a blob field as a descriptor, at any depth, so a type that holds one is compared part by part.
+
+def _is_stored_json(column: pa.Field) -> bool:
+    """Whether a footer's column holds JSON as Lance encodes it: `large_binary` marked `lance.json` (pylance 15.0.0).
+
+    Without the mark the bytes are a caller's own, which Lance would decode as its encoding.
+    """
+    return bool(pa.types.is_large_binary(column.type) and (column.metadata or {}).get(b"ARROW:extension:name") == b"lance.json")
+
+
+def _ids_held(column: pa.Field, field: _LanceField, declared: pa.Field, *, rule: _ColumnRule, whole: bool = False) -> list[int] | None:
+    """The field ids a file lists, in order, for a footer's `column` as the table's field `declared`; `None` when it is not that field.
+
+    A file may hold only some children of a struct, in any order: an append may leave out a nullable one, and an update of
+    one child writes that child alone (pylance 15.0.0). `whole` asks for every child: in a packed struct, which is one
+    column, and in a map's entries.
     """
     if blobs.is_blob_field(declared):
-        return _is_blob_descriptor(column)
-    if not blobs.holds_blob(declared):
-        return bool(column.type.equals(declared.type))
-    found, wanted = column.type, declared.type
-    if pa.types.is_struct(wanted):
-        return bool(
-            pa.types.is_struct(found)
-            and found.num_fields == wanted.num_fields
-            and all(found.field(i).name == wanted.field(i).name and _footer_matches(found.field(i), wanted.field(i)) for i in range(wanted.num_fields))
-        )
-    if pa.types.is_list(wanted):
-        return bool(pa.types.is_list(found)) and _footer_matches(found.value_field, wanted.value_field)
-    return bool(pa.types.is_large_list(wanted) and pa.types.is_large_list(found)) and _footer_matches(found.value_field, wanted.value_field)
+        return [field.id()] if _is_blob_descriptor(column) else None
+    if _is_json(declared):
+        return [field.id()] if _is_stored_json(column) else None
+    if not field.children():
+        return [field.id()] if column.type.equals(declared.type) else None
+    if column.type.id != declared.type.id or (pa.types.is_fixed_size_list(declared.type) and column.type.list_size != declared.type.list_size):
+        return None
+    packed = rule.packs(declared)
+    whole = whole or packed or bool(pa.types.is_map(declared.type))
+    pairs = _paired_children(column.type, field, declared, whole=whole)
+    if pairs is None:
+        return None
+    ids = [field.id()] if rule.at_2_0 else []
+    for stored, child, wanted in pairs:
+        beneath = None if stored.nullable and not wanted.nullable else _ids_held(stored, child, wanted, rule=rule, whole=whole)
+        if beneath is None:
+            return None
+        ids.extend(beneath)
+    return [field.id()] if packed else ids
 
 
-def _fields_the_footer_names(index: int, path: str, schema: pa.Schema, *, table: lance.LanceDataset) -> list[int]:
-    """The ids of the table's fields that the footer's columns are, in order; refuses a column the table does not have."""
+def _paired_children(stored: pa.DataType, field: _LanceField, declared: pa.Field, *, whole: bool) -> list[tuple[pa.Field, _LanceField, pa.Field]] | None:
+    """Each child the file holds, in its order, with the child of `declared` it is.
+
+    `None` when the file holds a child the table does not have, one child twice, no child, or not every child where `whole`
+    asks for it.
+    """
+    wanted = [(child, declared.type.field(i)) for i, child in enumerate(field.children())]
+    found = [stored.field(i) for i in range(stored.num_fields)]
+    if not pa.types.is_struct(declared.type):
+        return [(child, *pair) for child, pair in zip(found, wanted, strict=True)] if len(found) == len(wanted) else None
+    by_name = {arrow.name: (child, arrow) for child, arrow in wanted}
+    names = [child.name for child in found]
+    if not names or len(set(names)) < len(names) or not by_name.keys() >= set(names) or (whole and len(names) < len(wanted)):
+        return None
+    return [(child, *by_name[child.name]) for child in found]
+
+
+def _refuse_other_field_ids(file: _Written, *, table: lance.LanceDataset) -> None:
+    """The file declares the ids its footer's columns have in `table`, which has each of them as the same type."""
+    index, path = file.fragment.id, file.data_file.path
     rule = _COLUMN_RULES.get(_format_version(table.data_storage_version), _LEAVES_ONLY)
     by_name = {field.name(): field for field in table.lance_schema.fields()}
-    expected: list[int] = []
-    for column in schema:
-        field = by_name.get(column.name)
-        if field is None:
+    ids: list[int] = []
+    for column in file.footer:
+        if (field := by_name.get(column.name)) is None:
             raise _refuse(index, path, f"its footer holds a column {column.name!r} the table does not have")
         declared = table.schema.field(column.name)
-        if not _footer_matches(column, declared):
-            if blobs.is_blob_field(declared):
-                raise _refuse(index, path, f"the table's blob column {column.name!r} is not a blob descriptor in the file")
-            if blobs.holds_blob(declared):
-                raise _refuse(
-                    index,
-                    path,
-                    f"its column {column.name!r} is {column.type}, and the table's {declared.type} is stored with each blob field as its "
-                    "descriptor, a packed struct carrying lance-encoding:blob, and every other field as the table types it",
-                )
-            raise _refuse(index, path, f"its column {column.name!r} is {column.type} and the table's is {declared.type}")
-        expected.extend(_column_ids(field, declared, rule=rule))
-    return expected
+        held = _ids_held(column, field, declared, rule=rule)
+        if held is None:
+            raise _refuse(index, path, _mismatch(column, declared))
+        ids.extend(held)
+    if file.data_file.fields != ids:
+        raise _refuse(index, path, f"its columns are the table's field ids {ids} in that order, and it declares {file.data_file.fields}")
+
+
+def _mismatch(column: pa.Field, declared: pa.Field) -> str:
+    """Why a footer's column is not the table's field `declared`."""
+    if blobs.is_blob_field(declared):
+        return f"the table's blob column {column.name!r} is not a blob descriptor in the file"
+    if blobs.holds_blob(declared):
+        return (
+            f"its column {column.name!r} is {column.type}, and the table's {declared.type} is stored with each blob field as its "
+            "descriptor, a packed struct carrying lance-encoding:blob, and every other field as the table types it"
+        )
+    if _is_json(declared):
+        return f"its column {column.name!r} is {column.type}, and the table's JSON is stored as Lance writes it, large_binary marked lance.json"
+    return f"its column {column.name!r} is {column.type} and the table's is {declared.type}"
 
 
 class _LanceField(Protocol):
@@ -296,14 +441,40 @@ _LEAVES_ONLY: Final = _ColumnRule(at_2_0=False)
 _COLUMN_RULES: Final = frozendict({(2, 0): _ColumnRule(at_2_0=True)})
 
 
-def _column_ids(field: _LanceField, declared: pa.Field, *, rule: _ColumnRule) -> list[int]:
-    """The field ids a data file lists for `field`. A blob field is one column, at any depth."""
-    children = field.children()
-    if not children or blobs.is_blob_field(declared) or rule.packs(declared):
-        return [field.id()]
-    declared_children = (declared.type.field(i) for i in range(declared.type.num_fields))
-    nested = [column for child, arrow in zip(children, declared_children, strict=True) for column in _column_ids(child, arrow, rule=rule)]
-    return [field.id(), *nested] if rule.at_2_0 else nested
+class FieldShape(BaseModel):
+    """What fixes how Lance reads a stored column as a field, by field id."""
+
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    parent: int | None
+    #: For a field with children, their kind of nesting, with the length of a fixed-size list.
+    type: str
+    nullable: bool
+    #: The field as a Lance filter names it. `None` inside a list or a map, which a filter does not reach.
+    sql: str | None
+
+
+def field_shapes(table: lance.LanceDataset) -> dict[int, FieldShape]:
+    """The shape of each of the table's fields by its id, nested ones included. A blob field's own children are left out."""
+    found: dict[int, FieldShape] = {}
+
+    def walk(field: _LanceField, declared: pa.Field, *, parent: int | None, prefix: str, within: str | None) -> None:
+        path, children = f"{prefix}{field.name()}", field.children()
+        sql = None if within is None else f"{within}`{field.name().replace('`', '``')}`"
+        nested = bool(children) and not blobs.is_blob_field(declared)
+        length = f"[{declared.type.list_size}]" if pa.types.is_fixed_size_list(declared.type) else ""
+        kind = f"nested {declared.type.id}{length}{' packed' if encoding.packs(declared) else ''}" if nested else str(declared.type)
+        found[field.id()] = FieldShape(path=path, parent=parent, type=kind, nullable=declared.nullable, sql=sql)
+        if nested:
+            beneath = f"{sql}." if sql is not None and pa.types.is_struct(declared.type) else None
+            for i, child in enumerate(children):
+                walk(child, declared.type.field(i), parent=field.id(), prefix=f"{path}.", within=beneath)
+
+    schema = table.schema
+    for field in table.lance_schema.fields():
+        walk(field, schema.field(field.name()), parent=None, prefix="", within="")
+    return found
 
 
 def blob_columns(table: lance.LanceDataset) -> list[str]:
@@ -372,10 +543,11 @@ def verify_blob_sidecars(
 def _scanned_descriptors(detached: lance.LanceDataset, fragments: Sequence[LanceFragment], columns: Sequence[str]) -> Iterator[pa.RecordBatch]:
     """The descriptors in the blob `columns` of `fragments`, with each row's address, a batch at a time."""
     try:
-        yield from detached.scanner(columns=list(columns), fragments=list(fragments), with_row_address=True).to_batches()
+        batch_rows = rows_a_batch(row_width(detached, columns).plain)
+        yield from detached.scanner(columns=list(columns), fragments=list(fragments), with_row_address=True, batch_size=batch_rows).to_batches()
     except OSError as exc:
         if _names(exc, _UNREADABLE_FILE_MARKERS):
-            raise InvalidInputError(f"commit refused: the appended fragments' blob descriptors are unreadable: {exc}. Nothing was committed") from exc
+            raise InvalidInputError("commit refused: the appended fragments' blob descriptors are unreadable. Nothing was committed") from exc
         raise ServiceUnavailableError(
             f"cannot read the appended fragments' blob descriptors to verify their sidecars, so nothing was committed: {exc}"
         ) from exc

@@ -37,6 +37,7 @@ from catalog.core.commit_ids import CommitIdKeyHolder, CommitIds, make_commit_id
 from catalog.core.config import DATABASE_APPLICATION_NAME, Settings, get_settings
 from catalog.core.control_signing import control_sign
 from catalog.core.namespace import NamespaceConnections
+from catalog.core.scan_bounds import PROCESS_BATCH_ROWS
 from catalog.core.schema import require_schema
 from catalog.core.vending import EncryptionAtRest, make_vendor
 from catalog.services import owed_publisher, warehouses
@@ -174,23 +175,21 @@ async def _backfill_warehouse_grants(app: FastAPI) -> None:
         log.info("warehouse_grant_backfill_done", extra={"warehouses": seen, "tuples": written, "failures": len(failures)})
 
 
-#: What `bound_lance_scans` gives every scan. Lance's own are a 2 GiB IO buffer on pylance 15.0.0
-#: (`rust/lance-table-runtime/src/fragment/read_defaults.rs:70` at v15.0.0) and 8,192-row batches whatever their width,
-#: which is 32 MiB of 1024-dim float32 vectors per batch (`lance_docs/lance/guide/performance.md:341-346`, which suggests
-#: 1,024 rows for those).
+#: The read-ahead `bound_lance_scans` gives every scan. Lance's own is 2 GiB on pylance 15.0.0
+#: (`rust/lance-table-runtime/src/fragment/read_defaults.rs:70` at v15.0.0).
 _SCAN_IO_BUFFER_BYTES: Final = 32 << 20
-_SCAN_BATCH_ROWS: Final = 1024
 
 
 def bound_lance_scans() -> None:
     """Bound the memory of every scan in this process, through Lance's environment variables. One already set is kept.
 
     Call it before the first scan. The native backend builds its own scanners, so no scanner option can bound them. A cap on
-    a query's `k` is not enough either: a vector search without an index reads the whole column. The last two variables
-    are undocumented, so test their effect again when pylance is upgraded (it was measured on pylance 12).
+    a query's `k` is not enough either: a vector search without an index reads the whole column. A scan the catalog builds
+    itself is given its batch size (`scan_bounds.rows_a_batch`). The last two variables are undocumented, so test their
+    effect again when pylance is upgraded.
     """
     os.environ.setdefault("LANCE_DEFAULT_IO_BUFFER_SIZE", str(_SCAN_IO_BUFFER_BYTES))
-    os.environ.setdefault("LANCE_DEFAULT_BATCH_SIZE", str(_SCAN_BATCH_ROWS))
+    os.environ.setdefault("LANCE_DEFAULT_BATCH_SIZE", str(PROCESS_BATCH_ROWS))
     os.environ.setdefault("LANCE_DEFAULT_FRAGMENT_READAHEAD", "1")
 
 

@@ -899,6 +899,8 @@ allocator:
   arenaMax: 2
   # -- ARROW_DEFAULT_MEMORY_POOL of the catalog and maintenance; `system` puts Arrow under `arenaMax`.
   arrowMemoryPool: system
+  # -- Bytes from which a freed block goes back to the system at once, as MALLOC_MMAP_THRESHOLD_ and MALLOC_TRIM_THRESHOLD_ of the catalog and maintenance; unset, glibc raises both to 32 and 64 MB and keeps what a request over large values freed.
+  returnBytes: 1048576
 
 # === Observability =================================================================================
 # The Collector, the store, the dashboards and the alerting are the platform's. Audit records carry the instrumentation

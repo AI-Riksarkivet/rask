@@ -95,6 +95,10 @@ class HistoryRow(BaseModel):
     predicate: str | None = None
     #: Whether the version set the table's columns.
     schema_set: bool | None = None
+    #: How many data files a `DataReplacement` put in the place of others; absent for any other operation.
+    replacements: int | None = None
+    #: Whether a `DataReplacement` changed values; `false` when the new files hold the same values as those they replaced.
+    data_change: bool | None = None
     #: The verified caller; absent when the catalog did not record the commit.
     author: str | None = None
     #: The run as the writer named it; absent when it named none.
@@ -171,9 +175,9 @@ async def get_table_size(*, id: str, table: DoorTableDep, so: StorageOptionsDep,
     small blob lies inside its data file and counts in `bytes` only. An external blob is a pointer, and the object it
     points at is not counted. Older versions, other branches and indexes are not counted either.
 
-    `complete` is false when the catalog has no record of one of the data files, as for a table registered with files it
-    already had. That file counts at the size the table gives for it and its blob files are left out, so `bytes` may be too
-    low.
+    The catalog has no record of a data file it did not commit, as for a table registered with files it already had. That
+    file counts at the size the table gives for it, and its blob files are left out. `complete` is false when `bytes` may be
+    too low for that reason: there is such a file, and the table has a blob column or gives no size for the file.
     """
     latest = await run_in_threadpool(sizes.latest_files, table, so)
     async with database.reading() as session:

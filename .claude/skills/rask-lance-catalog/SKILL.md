@@ -394,7 +394,15 @@ envelope derives from the error's class name: a delete refused for protection is
 still holds children is `ContainerHoldsError` (code 3), whose `holds` lists them; what holds it is its trash in `HeldInTrashError`, and the bytes of
 destroyed tables, which a cascade does not take, in `BytesAwaitingPurgeError`, both code 3 with the same `holds`
 (`catalog.api.authz.hierarchy`, [[FE-021]]). A query refused for its size is `TooManyRowsError` (code 13), whose member
-`rows_that_fit` is the largest `k` that fits (`catalog.core.query_bounds`). The console reads those, never the sentence.
+`rows_that_fit` is the largest `k` that fits (`catalog.core.query_bounds`), and so is an update or a merge, whose
+`rows_that_fit` is the most rows of one request (`catalog.services.tables.rewrite_bounds`). Both ask `catalog.core.scan_bounds`
+how wide a row is and what one request may hold, a third of the pod's memory limit; a scan the catalog runs itself takes its
+batch size there too. The console reads those, never the sentence.
+A caller's SQL is judged before Lance plans it, all of a request's expressions in one call
+(`catalog.core.expression_bounds.refuse_unbounded_expressions`, 400). Once the table is open, what they read of its large
+values and build of them is held to the request's budget: where Lance picks the batch by
+`catalog.core.expression_reads.refuse_a_scan_past_the_budget`, and where the catalog does (`count_rows`, `add_columns`, an
+erasure) by `rows_a_batch_building`, which answers the batch and refuses where one row a batch does not fit (400).
 Every raised 503 (code 17) is answered with `Retry-After: 5` and the detail "Service Unavailable" (a 5xx's redacted detail
 is its status in words), the catalog's database's outage among them ([[LH-615]], ADR 0230 §12), and every raised
 `ThrottlingError` (429, code 21: the commit feed's seats, `catalog.api.load_shed.Seats`) with `Retry-After: 1`
@@ -1210,7 +1218,7 @@ governing their data. The project-scoped surface is the console's project page, 
   (`lance-table-maintenance`'s `{table, operation, options}`) in the order Lance needs ([[LH-632]],
   `maintenance.services.due.due_jobs`): the due indices' `optimize_indices` (with `num_indices_to_merge` where segments
   must merge), then `compact`, then an `optimize_indices` of each index a compaction leaves behind
-  (`LEFT_BEHIND_BY_COMPACTION`: ZoneMap, BloomFilter, RTree, Fm), never a cleanup. The contract a backend follows is
+  (`LEFT_BEHIND_BY_COMPACTION`: ZoneMap, BloomFilter, RTree, Fm, Json), never a cleanup. The contract a backend follows is
   `docs/MAINTENANCE-JOBS.md`; `make maintain-due` is the by-hand backend. **Maintenance is driven by commits** (ADR 0198 and its
   2026-11-09 amendment): a table is passed when it changes or its time comes, never on a whole-estate clock. Its work is tasks on a NATS JetStream
   work queue (`maintenance.services.queue`): one per subject on `MAINTENANCE_TASKS` (`maintenance.task.<kind>.<uuid>`; a
@@ -1421,7 +1429,8 @@ governing their data. The project-scoped surface is the console's project page, 
   AFTER the register, its row already holding the location, `judge_registered_table` opens the dataset at
   the location the backend RESOLVED: another registered table overlapping it, flag 256 (mixed data file
   versions, sticky; the message names the recreate remedy) or a declared base nothing sanctions is a 400
-  `InvalidInput`; any other feature flag this release does not support is a 406 (code 0); an open the store did not
+  `InvalidInput`; any other feature flag pylance cannot open or maintenance refuses
+  (`features.describe_gc_unsupported_flags`, inline deletions among them) is a 406 (code 0); an open the store did not
   answer is a 503 and a dataset that is there and does not open a 500 (code 18,
   `lakehouse.problems.outage.store_refusal`); each deregisters what the call attached. An absent location
   still registers.
@@ -1500,7 +1509,7 @@ governing their data. The project-scoped surface is the console's project page, 
   multipart. A file named through a base is not recorded, since no vend puts there, and a registered table's files are
   recorded only from its first commit through the catalog. The table size door (`GET /management/v1/table/{id}/size`,
   `catalog.services.tables.sizes`) sums the same rows for the files main's latest version names, and answers `complete: false`
-  where one of them has none.
+  where one of them has none and the version has a blob column or its manifest gives no size for the file.
   **Each vend is a session of its own** ([[XC-083]], ADR 0170): the catalog exchanges its OWN projected ServiceAccount
   token through STS `AssumeRoleWithWebIdentity` with that session policy, named for the verified caller
   (`vending.role_session_name`: the subject made readable, ending with a digest of it, so two callers never share a name), and a refused or unanswered exchange answers 503 code 17 (`vending.vend_or_refuse`).
@@ -1627,7 +1636,8 @@ governing their data. The project-scoped surface is the console's project page, 
   before it is judged (`managed_versions.VersionTakenError`, the spec's 409 for a version that exists) and hands the
   writer the ref's next turn ([[LH-259]]); a version beyond the next answers 400. A read the judgment needs that the store
   cannot serve answers 503 code 17, in Lance's dialect and pyarrow's alike (`lakehouse.storage.outage`), never the 400
-  code 13 a stock client drops as its own malformed commit; only a ref `table_objects.holds_a_version` finds holding no
+  code 13 a stock client drops as its own malformed commit, and an outage once the version may have been written answers 500
+  (`CommitOutcomeUnknownError`, `table_claims._written_final`), since a 503 says nothing was applied; only a ref `table_objects.holds_a_version` finds holding no
   committed version follows version 0, and one whose latest committed version does not open answers 500 code 18
   ([[LH-545]], `lance_docs/ns_catalog/namespace/operations/errors.md`). The door admits a writer or a maintainer (`can_create_version`), and the judge
   asks the operation's own rung (`door_gates.require_staged_operation`: the writer operations and a table's first version `can_write_data`, restore
@@ -1639,8 +1649,22 @@ governing their data. The project-scoped surface is the console's project page, 
   `lance.auto_cleanup.*` and no change to `rask.*` config; feature flags the commit adds; the base list unchanged and
   sanctioned, and no added file through a base; a new fragment naming a held file, no file, or (on an Append) an
   overlay, a deletion file or row ids below the table's `next_row_id`; each added file well formed, present at its
-  declared size and agreeing with its footer, at the table's file version ([[LH-211]], `client_fragments`); blob
-  sidecars against the table's recorded external bases, every descriptor wherever its blob field lies beneath a Struct, List or LargeList ([[LH-539]]); the primary key across new rows and carried rows (`primary_keys.refuse_repeats_in_version`, which every catalog door's commit meets too in `tables.commits.commit_stamped`, [[LH-540]]); a
+  declared size and agreeing with its footer, at the table's file version ([[LH-211]], `client_fragments`; a struct may be
+  held in part, and a JSON column is stored as `large_binary` marked `lance.json`); each held file as the followed version
+  describes it, a field id at most replaced by `-2` (`managed_versions._refuse_changed_held_files`, never by its footer,
+  which keeps the columns it was written under), with its stable row ids and every column its files held; the versions
+  each row says it was created and last updated at (`row_versions`); the id counters, which rise by no more than the
+  commit adds (`managed_versions._refuse_false_counters`); an added file's columns under the names of the version its
+  writer opened, at most 100 back (`_versions_a_late_writer_opened`); a field id the commit brings in that a held
+  file still carries (a dropped column's), and a field turned not nullable over a null; another deletion file than the
+  fragment had, by the rows it deletes and the number the fragment states; a `Restore` with the fragments, schema and
+  index section of the version it names; a
+  `DataReplacement` with `data_change=False` with the values it replaces, row by row; an index over fragments of the
+  version it was built on or of its own earlier segments, and a held segment as it was described, whose bitmap gains only
+  a new fragment of rows it covered and keeps none where the commit writes the indexed column anew (`held_indices`), and a new
+  index with its files, except a vector index covering no fragment, which Lance writes until there is enough to train on; what a new index's files hold is not judged, so whoever may commit
+  an index can hide rows from the queries that use it; blob
+  sidecars against the table's recorded external bases, every descriptor wherever its blob field lies beneath a Struct, List or LargeList ([[LH-539]]); the primary key across new rows and carried rows (`primary_keys.refuse_repeats_in_version`, across every row when the commit names another key, over at most `MOST_ROWS_A_KEY_IS_NAMED_OVER` rows; every catalog door's commit meets it too, in `tables.commits.commit_stamped`, [[LH-540]]); a
   rewrite's `require_compactable`. The finalize is announced with `emit_measured_write`. A lost answer is Lance's own
   to recover ([[LH-491]], `verify_commit_outcome` in Lance's `rust/lance/src/io/commit.rs` at v13.0.0): it reads the
   version back and keeps the commit only when the inline transaction there is the one it staged, so the finalize must
@@ -1897,11 +1921,12 @@ governing their data. The project-scoped surface is the console's project page, 
   `describe_indices()` and each fragment's live rows off its manifest entry (physical rows less its deletion file's
   count), which equal `index_stats`' `num_unindexed_rows` and `num_indices` (measured on pylance 13.0.0 on a covering
   BTREE, a BTREE after an append, one whose unindexed fragment lost rows to a delete, and an IVF_FLAT after optimizes and
-  after an append) and read no object.
+  after an append) and read no object. It leaves out a PQ index that covers nothing while the table holds under 256 rows:
+  no optimize can train it yet (pylance 15.0.0).
   `index_stats` reads the index's own files under `_indices/`, which maintenance's store session is granted no read on,
-  since they hold the table's values; it panics on a JSON index (`lance-index/src/scalar/json.rs:95`, a `todo!()`), and
-  with two segments covering one fragment it commits index migrations, then crashes the process. A JSON index can only
-  be built on a Binary/LargeBinary column holding real **JSONB**: raw JSON text bytes fail `InvalidJsonb` at
+  since they hold the table's values; and with two segments covering one fragment it commits index migrations, then
+  crashes the process (measured on pylance 13.0.0). On 15.0.0 it answers for a JSON index too. A JSON index can only be
+  built on a Binary/LargeBinary column holding real **JSONB**: raw JSON text bytes fail `InvalidJsonb` at
   `json.rs:456`, and a string column is refused outright at `json.rs:726`.
 - **`lance_ray.compact_files` DOES NOT COMPACT — upstream, and only the distributed path.** Relevant to
   the bring-your-own rewrite job of LH-467: measured on lance-ray 0.5.0 + pylance 10.0.0, a distributed

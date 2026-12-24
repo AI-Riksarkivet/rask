@@ -11,15 +11,16 @@ from typing import Any, Final, Literal, cast
 
 import lance
 import pyarrow as pa
-from lance_namespace import DescribeTransactionRequest, ServiceUnavailableError, TableBranchNotFoundError
+from lance_namespace import DescribeTransactionRequest, InvalidInputError, ServiceUnavailableError, TableBranchNotFoundError
 from pydantic import BaseModel, ConfigDict
 
 from catalog.core import manifest_bytes
 from catalog.core.base_judge import BaseJudge
 from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_unchecked
 from catalog.core.schema_facet import SchemaFields, facet_fields
+from catalog.core.table_objects import dataset_fs
 from catalog.core.version_retention import recorded_branch
-from catalog.services import commit_rows, table_claims
+from catalog.services import commit_rows, committed_files, table_claims
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.problems.outage import store_refusal
 from lakehouse.process.supervision import is_fault
@@ -283,6 +284,8 @@ _TXN_DETAIL_FIELDS = (
     "new_indices",
     "removed_indices",
     "groups",
+    "replacements",
+    "data_change",
     "version",
 )
 
@@ -322,6 +325,21 @@ def _changed(by_number: Mapping[int, Mapping[str, Any]], version: int, counted: 
     return None if held is None or earlier is None else held - earlier
 
 
+def _unmodelled_operation(table: table_claims.DoorTable, so: StorageOptions, transaction: lance.Transaction) -> str | None:
+    """The name of an operation of main that pylance has no class for, from the transaction's own file.
+
+    `None`, with a log line, when that file cannot be read, and `None` for an operation the catalog has no name for.
+    """
+    try:
+        fs, base = dataset_fs(table.location, so)
+        name = committed_files.transaction_file(None, transaction.read_version, transaction.uuid)
+        with fs.open_input_stream(f"{base.rstrip('/')}/{name}") as source:
+            return manifest_bytes.operation_name(source.read())
+    except (OSError, InvalidInputError) as exc:
+        log.info("txn_unreadable", extra={"table": table.segments, "transaction": transaction.uuid, "error": str(exc), "error_type": type(exc).__name__})
+        return None
+
+
 def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int = 50, *, before: int | None = None) -> HistoryPage:
     """One page of the versions of main: when each was committed, what changed in it and how many rows and data files it holds.
 
@@ -357,9 +375,13 @@ def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int 
             log.info("txn_unreadable", extra={"table": table.segments, "version": version, "error": str(exc), "error_type": type(exc).__name__})
             out.append(row)
             continue
-        op = getattr(txn, "operation", None)
+        if txn is None:
+            out.append(row)
+            continue
+        op = txn.operation
         # pylance gives an operation it has no class for as `BaseOperation`, which names nothing. `compact_files` commits one.
-        if op is None or type(op) is lance.LanceOperation.BaseOperation:
+        if type(op) is lance.LanceOperation.BaseOperation:
+            row["operation"] = _unmodelled_operation(table, so, txn)
             out.append(row)
             continue
         row["operation"] = type(op).__name__

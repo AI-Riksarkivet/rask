@@ -6,7 +6,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import boto3
 import lance
@@ -24,6 +24,9 @@ from tests.moto_iam import iam_enforced
 from tests.postgres_server import PostgresDatabase
 
 
+if TYPE_CHECKING:
+    from stock_commits import Served
+
 # `--import-mode=importlib` puts neither directory on the path: this one holds the suite's helper modules, and the root
 # makes `tests.integration.store_requests` resolve under the one name the root suites import it by.
 sys.path.insert(0, str(Path(__file__).parent))
@@ -37,6 +40,14 @@ ACCOUNT = "123456789012"
 def _catalog_database(catalog_database: PostgresDatabase) -> PostgresDatabase:
     """Every catalog app this suite builds opens a database of the test's own."""
     return catalog_database
+
+
+@pytest.fixture
+def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Served]:
+    """The real catalog on a local root under uvicorn, alice signed in and every authorization decision allowing."""
+    from stock_commits import Served, local_root, serve_catalog
+
+    yield from serve_catalog(Served(url="", root=tmp_path / "root"), local_root(tmp_path), monkeypatch)
 
 
 class Key(BaseModel):

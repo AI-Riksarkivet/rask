@@ -12,6 +12,10 @@
                 "arrowMemoryPool": {
                     "description": "ARROW_DEFAULT_MEMORY_POOL of the catalog and maintenance; `system` puts Arrow under `arenaMax`.",
                     "type": "string"
+                },
+                "returnBytes": {
+                    "description": "Bytes from which a freed block goes back to the system at once, as MALLOC_MMAP_THRESHOLD_ and MALLOC_TRIM_THRESHOLD_ of the catalog and maintenance; unset, glibc raises both to 32 and 64 MB and keeps what a request over large values freed.",
+                    "type": "integer"
                 }
             },
             "additionalProperties": false

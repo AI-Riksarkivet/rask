@@ -1,7 +1,7 @@
 """A table's columns and metadata: add, alter and drop columns, and its schema-level and field metadata."""
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, cast
 
 import lance
@@ -20,6 +20,8 @@ from lance_namespace import (
 )
 
 from catalog.core import json_arrow, provenance_guard
+from catalog.core.expression_bounds import Built
+from catalog.core.expression_reads import rows_a_batch_building
 from catalog.core.lance_refusals import column_op
 from catalog.core.version_retention import recorded_branch
 from catalog.services import table_claims
@@ -39,13 +41,16 @@ __all__ = [
 
 
 def add_columns(
-    table: table_claims.DoorTable, so: StorageOptions, req: AlterTableAddColumnsRequest, *, transaction_properties: dict[str, str]
+    table: table_claims.DoorTable, so: StorageOptions, req: AlterTableAddColumnsRequest, *, built: Sequence[Built], transaction_properties: dict[str, str]
 ) -> AlterTableAddColumnsResponse:
     """Add columns whose values are computed once from SQL expressions, in one commit.
 
+    `built` is what `refuse_unbounded_expressions` answered for the expressions.
+
     Raises:
         UnsupportedOperationError: An entry declares a `virtual_column` or a `computed` column, even beside an expression.
-        InvalidInputError: There is no entry, an entry has no expression, or two entries name one column.
+        InvalidInputError: There is no entry, an entry has no expression, two entries name one column, or the expressions
+            build more for a row than one request may hold.
     """
     columns = req.new_columns or []
     if any(column.virtual_column is not None for column in columns):
@@ -61,16 +66,27 @@ def add_columns(
         raise InvalidInputError(f"add_columns names each new column once, but names {twice} more than once")
     transforms = {column.name: column.expression for column in columns if column.expression}
     dataset = table.open(so, branch=req.branch)
+    batch_rows = rows_a_batch_building(dataset, "new_columns", built)
     with column_op("add_columns", dataset.schema.names):
         version, _ = commit_stamped(
             table,
             so,
             transaction_properties,
-            plan=captured(table, so, lambda handle: handle.add_columns(transforms), branch=req.branch),
+            plan=captured(table, so, lambda handle: _add(handle, transforms, batch_rows=batch_rows), branch=req.branch),
             branch=req.branch,
             opened=dataset,
         )
     return AlterTableAddColumnsResponse(version=version)
+
+
+def _add(handle: lance.LanceDataset, transforms: dict[str, str], *, batch_rows: int) -> None:
+    try:
+        handle.add_columns(transforms, batch_size=batch_rows)
+    except RuntimeError:
+        # Lance ends its own task on a field read inside a list, such as `l['x']`, and gives no reason. It names the reason
+        # when the field is part of a larger expression (pylance 15.0.0).
+        _ = handle.scanner(columns={name: f"({sql}) IS NULL" for name, sql in transforms.items()}, limit=1).projected_schema
+        raise
 
 
 def alter_columns(

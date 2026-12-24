@@ -102,7 +102,8 @@ async def require_staged_operation(
         PermissionDeniedError: The caller does not hold the rung.
     """
     if operation not in STAGED_OPERATION_RELATION:
-        raise InvalidInputError(f"a {operation} cannot be committed through CreateTableVersion")
+        remedy = "; a table's bases are declared when it is created, as CreateTable's data_base and external_blob_base" if operation == "UpdateBases" else ""
+        raise InvalidInputError(f"a {operation} cannot be committed through CreateTableVersion{remedy}")
     if creates:
         relation = "can_write_data"
     elif updates_existing_indices and operation == "CreateIndex":

@@ -40,6 +40,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.config import COMMIT_TURN_THREAD_WAITERS
+from catalog.core.expression_bounds import Built
 from catalog.core.modes import InsertMode
 from catalog.services import commit_rows, table_claims
 from catalog.services.commit_turns import TableTurns
@@ -69,6 +70,9 @@ WRITERS = 6
 
 #: The stamp a door commits with.
 STAMP = {"rask.author": "alice", "rask.operation": "add_columns"}
+
+#: What the door found that a new column's expression builds for a row.
+BUILT = [Built(own_bytes=8, copies={"id": 1}, text_copies={"id": 1})]
 
 
 @pytest.fixture
@@ -100,7 +104,7 @@ def test_concurrent_add_columns_each_land_once_and_a_lost_attempt_leaves_nothing
     def add(i: int) -> int | BaseException:
         request = AlterTableAddColumnsRequest(id=TABLE_ID, new_columns=[AddColumnsEntry(name=f"c{i}", expression="id + 1")])
         try:
-            return add_columns(table, StorageOptions(), request, transaction_properties=STAMP).version
+            return add_columns(table, StorageOptions(), request, built=BUILT, transaction_properties=STAMP).version
         except BaseException as exc:  # noqa: BLE001 — every writer's outcome is inspected
             return exc
 
@@ -345,7 +349,7 @@ def _describe_ids(table: DoorTable) -> object:
 
 def _add_a_column(table: DoorTable) -> object:
     request = AlterTableAddColumnsRequest(id=TABLE_ID, new_columns=[AddColumnsEntry(name="n", expression="id + 1")])
-    return add_columns(table, StorageOptions(), request, transaction_properties=STAMP)
+    return add_columns(table, StorageOptions(), request, built=BUILT, transaction_properties=STAMP)
 
 
 @pytest.fixture
@@ -470,7 +474,7 @@ def _row(row: int) -> pa.Table:
 
 def _add_a_null_column(table: DoorTable) -> int | None:
     request = AlterTableAddColumnsRequest(id=APPENDED_TO, new_columns=[AddColumnsEntry(name="n", expression="cast(NULL as string)")])
-    return add_columns(table, StorageOptions(), request, transaction_properties=STAMP).version
+    return add_columns(table, StorageOptions(), request, built=BUILT, transaction_properties=STAMP).version
 
 
 def _drop_a_column(table: DoorTable) -> int | None:

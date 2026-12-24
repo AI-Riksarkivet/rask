@@ -2,7 +2,7 @@
 
 The catalog stores Lance tables and no other format, ever. It also refuses the keys that would let a writer steer Lance
 past the catalog: `lance.auto_cleanup.*` deletes versions inside a commit, past every hold; `lance.compaction.*` overrides
-the compaction maintenance plans; and two keys lock a table to a Lance feature the catalog does not serve.
+the compaction maintenance plans; and three keys put a table under a Lance feature the catalog does not serve.
 """
 
 from collections.abc import Iterable
@@ -17,9 +17,10 @@ from lakehouse.lancekit import auto_cleanup
 #: prefix is refused, so a key a later Lance adds is refused too.
 COMPACTION_CONFIG_PREFIX = "lance.compaction."
 
-#: Keys that turn on a Lance feature no later commit can turn off: Managed Blobs, as schema metadata, and row lineage
-#: spill, as config. The feature sets a flag every reader and maintenance pass here refuses.
-FLAG_LOCKING_KEYS = frozenset({"lance.blob.managed", "lance.row_lineage.spill"})
+#: Keys that turn on a Lance feature whose flag every reader and maintenance pass here refuses: Managed Blobs, as schema
+#: metadata, and row lineage spill and inline deletions, as config. No later commit clears the first two. With the third set,
+#: each delete and update writes the flag (pylance 15.0.0), so a stock client's next one would be refused.
+FLAG_LOCKING_KEYS = frozenset({"lance.blob.managed", "lance.row_lineage.spill", "lance.deletions.inline_max_bytes"})
 
 
 def flag_locking_keys(keys: Iterable[str | bytes]) -> list[str]:
@@ -28,15 +29,15 @@ def flag_locking_keys(keys: Iterable[str | bytes]) -> list[str]:
 
 
 def refuse_flag_locking_keys(keys: Iterable[str | bytes], *, door: str) -> None:
-    """Refuse `keys` that would lock the table to a feature flag no later commit clears.
+    """Refuse `keys` that put the table under a feature flag the catalog does not serve.
 
     Raises:
         InvalidInputError: One of `keys` is in `FLAG_LOCKING_KEYS`.
     """
     if locking := flag_locking_keys(keys):
         raise InvalidInputError(
-            f"{door}: {locking} turn on a Lance feature this catalog does not serve, which no later commit turns off: a newer "
-            "Lance stamps its feature flag, and every reader and maintainer here refuses the table from then on"
+            f"{door}: {locking} turn on a Lance feature this catalog does not serve: Lance stamps the feature's flag on the table, "
+            "and every reader and maintainer here refuses the table from then on; write the table without them"
         )
 
 

@@ -252,15 +252,18 @@ def test_a_tables_size_is_what_its_latest_version_stores_and_not_what_it_points_
     assert restored.status_code == 200, restored.text
     assert _size_answered(estate, "packed") == _size_of(first["packed"], version=3)
 
-    # The catalog recorded nothing of a table written before it was registered, so its blob files are not in the answer.
-    outside = pa.table({"id": pa.array([1, 2], pa.int64()), "film": films["packed"]})
-    where = f"s3://{estate.bucket}/registered"
-    lance.write_dataset(outside, where, storage_options=estate.key.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
-    registered = estate.client.post("/v1/table/lance_catalog$db$registered/register", json={"location": "registered"})
-    assert registered.status_code == 200, registered.text
-    written = _stored(estate, where)
-    data_files = sum(size for key, size in written.items() if key.endswith(".lance"))
-    assert _size_answered(estate, "registered") == {"version": 1, "bytes": data_files, "blob_bytes": 0, "complete": False}
+    # The catalog recorded nothing of a table written before it was registered. Its data files count at the size the table
+    # gives them, so only blob files can be missing from the answer.
+    written: dict[str, int] = {}
+    for table, film in (("registered_plain", "plain"), ("registered", "packed")):
+        outside = pa.table({"id": pa.array([1, 2], pa.int64()), "film": films[film]})
+        where = f"s3://{estate.bucket}/{table}"
+        lance.write_dataset(outside, where, storage_options=estate.key.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
+        registered = estate.client.post(f"/v1/table/lance_catalog$db${table}/register", json={"location": table})
+        assert registered.status_code == 200, registered.text
+        written = _stored(estate, where)
+        data_files = sum(size for key, size in written.items() if key.endswith(".lance"))
+        assert _size_answered(estate, table) == {"version": 1, "bytes": data_files, "blob_bytes": 0, "complete": film == "plain"}
 
     # A restore brings such a file back under the schema of the version restored, which may no longer have the blob column.
     path = "/v1/table/lance_catalog$db$registered"

@@ -11,18 +11,17 @@ import importlib
 import json
 import logging
 import re
-import struct
 import threading
 import time
 import tracemalloc
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal, NoReturn, cast
-from unittest.mock import AsyncMock, MagicMock
 
 import boto3
 import httpx
@@ -37,71 +36,43 @@ from lance.commit import CommitConflictError
 from lance.dataset import AlterColumn, Transaction
 from lance.optimize import Compaction
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel
+from stock_commits import TABLE as _TABLE
+from stock_commits import TOKEN as _TOKEN
+from stock_commits import Served, serve_catalog, staged_manifests
+from stock_commits import answer_to_the_staged_commit as _answer_to_the_staged_commit
+from stock_commits import carrying as _carrying
+from stock_commits import detached as _detached
+from stock_commits import local_root as _local_root
+from stock_commits import opened as _opened
+from stock_commits import s3_of as _s3
+from stock_commits import staged_with as _staged_with
+from stock_commits import varint_field as _varint_field
+from stock_commits import with_message_fields as _with_message_fields
 
-from catalog.core import manifest_bytes
+from catalog.core import manifest_bytes, primary_keys
 from catalog.services import commit_rows, commit_turns, contracts, table_claims
 from catalog.services.managed_versions import MAX_STAGED_MANIFEST_BYTES
 from catalog.services.tables import commits
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.governed import fga_reads, fga_writes
 from lakehouse.governed.audit import AUDIT_LOGGER
-from lakehouse.lancekit import manifest_wire
+from lakehouse.lancekit import manifest_names
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.storage.client import S3Client
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
-from tests.callers import person
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.integration import store_requests
 from tests.lineage_emitter_double import LineageEmitterDouble
-from tests.live_server import serve
+from tests.measured_pools import measured_pool
 from tests.postgres_server import PostgresDatabase
-
-
-_TOKEN = {"Authorization": "Bearer t"}
-_TABLE = ["lance_catalog", "db", "t"]
-
-
-class Served(BaseModel):
-    url: str
-    #: The local root the tables live under, for reading a staged manifest back. `None` on an object store.
-    root: Path | None
-    #: What a client passes to reach the store itself: nothing on a local root.
-    storage_options: dict[str, str] = {}
-    #: The test's own OpenFGA store when the catalog decides on it. With none, every authorization decision allows.
-    fga: Any = None
-
-    def stock(self, context: dict[str, str] | None = None) -> lance_namespace.LanceNamespace:
-        """pylance's REST namespace, sending `context` as request headers on every call (`headers.<name>`)."""
-        headers = {f"headers.{name}": value for name, value in (context or {}).items()}
-        return lance_namespace.connect("rest", {"uri": self.url, "headers.Authorization": _TOKEN["Authorization"], **headers})
-
-
-def _local_root(tmp_path: Path) -> dict[str, str]:
-    return {
-        "LANCE_REST_ROOT": str(tmp_path / "root"),
-        "LANCE_CONTROL_ROOT": str(tmp_path / "control"),
-        "LANCE_S3_ACCESS_KEY_ID": "unused",
-        "LANCE_S3_SECRET_ACCESS_KEY": "unused",
-        # The reconciler runs, so `version/create` files each commit; its timer claims one window at the start and no other.
-        "LANCE_COMMIT_RECONCILE_PERIOD_SECONDS": "86400",
-    }
-
-
-@pytest.fixture
-def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Served]:
-    """The real catalog on a local root under uvicorn, alice signed in and every authorization decision allowing."""
-    yield from _serve(Served(url="", root=tmp_path / "root"), _local_root(tmp_path), monkeypatch)
 
 
 @pytest.fixture
 def served_governed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any) -> Iterator[Served]:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
     """`served`, deciding every authorization on a real OpenFGA, with a store of this test's own."""
     served = Served(url="", root=tmp_path / "root", fga=openfga_store)
-    yield from _serve(served, {**_local_root(tmp_path), **_governed(openfga_store, dex_issuer)}, monkeypatch)
+    yield from serve_catalog(served, {**_local_root(tmp_path), **_governed(openfga_store, dex_issuer)}, monkeypatch)
 
 
 def _governed(openfga_store: Any, dex_issuer: Any) -> dict[str, str]:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
@@ -149,7 +120,7 @@ def served_without_the_write_cap(tmp_path: Path) -> Iterator[Served]:
                 without_the_cap.setenv(key, value)
             get_settings.cache_clear()
             importlib.reload(catalog.main)
-            yield from _serve(Served(url="", root=tmp_path / "root"), env, without_the_cap)
+            yield from serve_catalog(Served(url="", root=tmp_path / "root"), env, without_the_cap)
     finally:
         get_settings.cache_clear()
         importlib.reload(catalog.main)
@@ -170,7 +141,7 @@ def served_on_s3(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: 
         **_governed(openfga_store, dex_issuer),
     }
     own = {"aws_endpoint": moto_url, "aws_region": "us-east-1", "allow_http": "true", "aws_access_key_id": "test", "aws_secret_access_key": "test"}
-    yield from _serve(Served(url="", root=None, storage_options=own, fga=openfga_store), env, monkeypatch)
+    yield from serve_catalog(Served(url="", root=None, storage_options=own, fga=openfga_store), env, monkeypatch)
 
 
 @pytest.fixture
@@ -197,64 +168,7 @@ def served_through_a_proxy(moto_url: str, catalogs_store: store_requests.Counted
     # A request the store cannot serve fails the door at once rather than after the client's own retries.
     monkeypatch.setattr("catalog.core.config._DATA_MAX_RETRIES", 0)
     own = {"aws_endpoint": moto_url, "aws_region": "us-east-1", "allow_http": "true", "aws_access_key_id": "test", "aws_secret_access_key": "test"}
-    yield from _serve(Served(url="", root=None, storage_options=own), env, monkeypatch)
-
-
-def _serve(served: Served, env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> Iterator[Served]:
-    for key, value in {
-        "LANCE_REST_IMPL": "dir",
-        "LANCE_CONTROL_EMIT_ENABLED": "false",
-        "RASK_OIDC_ENABLED": "false",
-        "RASK_FGA_ENABLED": "false",
-        **env,
-    }.items():
-        monkeypatch.setenv(key, value)
-
-    async def check(_client: object, **_kw: object) -> bool:
-        return True
-
-    if served.fga is None:
-        monkeypatch.setattr(fga_reads, "check", check)
-        monkeypatch.setattr(fga_writes, "grant_on_create", AsyncMock())
-        monkeypatch.setattr(fga_writes, "grant_before_arrival", AsyncMock())
-        monkeypatch.setattr(fga_writes, "name_child", AsyncMock())
-        monkeypatch.setattr(fga_writes, "revoke_object_tuples", AsyncMock(return_value=[]))
-    from catalog.api.dependencies import request_settings
-    from catalog.core.config import Settings, get_settings
-
-    get_settings.cache_clear()
-    from catalog.main import app
-
-    # Auth is turned on after startup, or the lifespan would dial the issuer. A governed catalog has a loopback issuer to
-    # dial and builds its OpenFGA client itself.
-    signed_in = (
-        get_settings()
-        if served.fga is not None
-        else get_settings().model_copy(
-            update={
-                "oidc_enabled": True,
-                "oidc_issuer": "https://idp.example",
-                "oidc_audience": "lance",
-                "fga_enabled": True,
-                "fga_api_url": "http://openfga:8080",
-            }
-        )
-    )
-    assert isinstance(signed_in, Settings)
-
-    with serve(app) as url:
-        verifier = MagicMock()
-        verifier.verify.return_value = person("alice")
-        app.state.oidc = verifier
-        if served.fga is None:
-            fga_client = MagicMock()
-            fga_client.close = AsyncMock()
-            app.state.fga = fga_client
-        app.dependency_overrides[request_settings] = lambda: signed_in
-        served.url = url
-        yield served
-    app.dependency_overrides.clear()
-    get_settings.cache_clear()
+    yield from serve_catalog(Served(url="", root=None, storage_options=own), env, monkeypatch)
 
 
 def _created(served: Served) -> lance_namespace.LanceNamespace:
@@ -284,10 +198,6 @@ def _keyed(ids: list[int], values: list[str]) -> pa.Table:
     """Rows of a table whose `id` is its declared primary key, which Lance does not enforce."""
     schema = pa.schema([pa.field("id", pa.int64(), nullable=False, metadata={"lance-schema:unenforced-primary-key": "true"}), pa.field("v", pa.string())])
     return pa.table({"id": ids, "v": values}, schema=schema)
-
-
-def _opened(stock: lance_namespace.LanceNamespace, storage_options: dict[str, str] | None = None) -> lance.LanceDataset:
-    return lance.dataset(namespace_client=stock, table_id=_TABLE, storage_options=storage_options or None)
 
 
 def _rows(dataset: lance.LanceDataset) -> list[tuple[int, str]]:
@@ -352,6 +262,27 @@ def test_a_stock_append_is_judged_in_a_few_bytes_a_row(served: Served) -> None:
     assert peak < 50 * rows, f"judging {rows:,} appended rows held {peak:,} bytes"
 
 
+def test_a_stock_compaction_is_judged_without_holding_its_rows(served: Served) -> None:
+    """`compact_files` rewrites a table in one commit, so a judge that holds something for each row bounds the tables a pod can serve."""
+    stock = _created(served)
+    rows = 200_000
+    for start in (10, 10 + rows // 2):
+        lance.write_dataset(_keyed(list(range(start, start + rows // 2)), ["x"] * (rows // 2)), namespace_client=stock, table_id=_TABLE, mode="append")
+    held = _opened(stock)
+    with measured_pool() as pool:
+        tracemalloc.start()
+        try:
+            held.optimize.compact_files()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+    compacted = _opened(stock)
+    assert (len(compacted.get_fragments()), compacted.count_rows()) == (1, rows + 3)
+    assert peak < 6 << 20, f"judging a compaction of {rows:,} rows held {peak:,} bytes of Python and numpy memory"
+    assert pool.max_memory() < 6 << 20, f"judging a compaction of {rows:,} rows held {pool.max_memory():,} bytes of Arrow memory"
+
+
 def test_a_stock_client_renames_a_labelled_column_and_its_label_goes_with_it(served: Served) -> None:
     """A label belongs to a field, which Lance identifies by its id. A rename keeps the id and the field's metadata."""
     stock = served.stock()
@@ -401,30 +332,6 @@ def _with_the_transaction_at_field_23(manifest: bytes) -> bytes:
     return _with_message_fields(manifest, lambda number, value: _varint_field(23, value) if number == 21 else None)
 
 
-def _with_varint_field(manifest: bytes, number: int, value: int) -> bytes:
-    """`manifest` with its `Manifest` message's varint field `number` set to `value`, every other field as it was."""
-    return _with_message_fields(manifest, lambda field, _: _varint_field(number, value) if field == number else None)
-
-
-def _varint_field(number: int, value: int | bytes | None) -> bytes:
-    """Varint field `number` holding `value`, as the wire carries it."""
-    assert isinstance(value, int), f"field {number} holds no varint"
-    return manifest_wire.encode_varint(number << 3) + manifest_wire.encode_varint(value)
-
-
-def _with_message_fields(manifest: bytes, edit: Callable[[int, int | bytes | None], bytes | None]) -> bytes:
-    """`manifest` with each top-level field of its `Manifest` message written as `edit(number, value)` answers, or left as it
-    was where that is `None`."""
-    message, at, written = manifest_bytes.manifest_message(manifest), 0, bytearray()
-    while at < len(message):
-        start = at
-        number, value, at = manifest_wire.next_field(message, at)
-        edited = edit(number, value)
-        written += message[start:at] if edited is None else edited
-    offset, major, minor, magic = struct.unpack("<QHH4s", manifest[-16:])
-    return manifest[:offset] + struct.pack("<I", len(written)) + written.take_bytes() + struct.pack("<QHH4s", offset, major, minor, magic)
-
-
 @pytest.mark.parametrize(
     "compact",
     [
@@ -454,6 +361,22 @@ def test_a_stock_compaction_by_a_reader_and_maintainer_commits_through_version_c
     assert committed == [(5, "ReserveFragments"), (6, "Rewrite")]
 
 
+@pytest.mark.parametrize("film", [pytest.param(pa.array, id="plain"), pytest.param(lance.blob_array, id="blob")])
+def test_a_stock_compaction_of_large_values_is_judged_a_few_rows_at_a_time(served: Served, film: Callable[[list[bytes]], pa.Array]) -> None:
+    """The judge reads every value of the rows a compaction moves, blobs included, and 40 rows of a fragment are 16 MB here."""
+    stock = served.stock()
+    stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=_TABLE[:2]))
+    rows = pa.table({"id": pa.array(range(40), pa.int64()), "film": film([b"f" * 400_000] * 40)})
+    lance.write_dataset(rows, namespace_client=stock, table_id=_TABLE, data_storage_version="2.2", enable_stable_row_ids=True)
+    lance.write_dataset(rows, namespace_client=stock, table_id=_TABLE, mode="append")
+
+    with measured_pool() as pool:
+        _compact_files(served, stock)
+
+    assert len(_opened(stock).get_fragments()) == 1
+    assert pool.max_memory() < 32 << 20, f"judging the compaction took {pool.max_memory():,} bytes"
+
+
 def test_the_index_door_refuses_and_a_writers_own_index_build_commits_through_version_create(served_governed: Served, caplog: pytest.LogCaptureFixture) -> None:
     """The catalog builds no index: its door answers 406 and names what the writer's own client has to do instead."""
     served = served_governed
@@ -475,6 +398,30 @@ def test_the_index_door_refuses_and_a_writers_own_index_build_commits_through_ve
     assert covered == {fragment.fragment_id for fragment in indexed.get_fragments()}
     committed = [(getattr(r, "audit.version"), getattr(r, "audit.operation")) for r in caplog.records if getattr(r, "audit.action", None) == "commit_version"]
     assert committed == [(2, "CreateIndex"), (3, "Append"), (4, "CreateIndex")]
+
+
+def test_a_stock_client_indexes_vectors_before_there_are_enough_to_train_on(served: Served) -> None:
+    """Lance writes such an index without files, covering no fragment, and a later optimize trains it (pylance 15.0.0)."""
+
+    def vectors(ids: range) -> pa.Table:
+        return pa.table({"id": pa.array(ids, pa.int64()), "e": pa.array([[float(i), 1.0] for i in ids], pa.list_(pa.float32(), 2))})
+
+    def nearest_to_seven() -> int:
+        return _opened(stock).to_table(nearest={"column": "e", "q": [7.0, 1.0], "k": 1})["id"][0].as_py()
+
+    stock = served.stock()
+    stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=_TABLE[:2]))
+    lance.write_dataset(vectors(range(10)), namespace_client=stock, table_id=_TABLE, data_storage_version="2.2", enable_stable_row_ids=True)
+
+    _opened(stock).create_index("e", "IVF_PQ", name="ix", num_partitions=1, num_sub_vectors=1)
+    assert [list(segment.fragment_ids) for segment in _opened(stock).describe_indices()[0].segments] == [[]]
+    assert nearest_to_seven() == 7
+
+    lance.write_dataset(vectors(range(10, 300)), namespace_client=stock, table_id=_TABLE, mode="append")
+    _opened(stock).optimize.optimize_indices()
+    trained = _opened(stock)
+    covered = {fragment for segment in trained.describe_indices()[0].segments for fragment in segment.fragment_ids}
+    assert covered == {fragment.fragment_id for fragment in trained.get_fragments()}
 
 
 def test_an_erasure_job_commits_every_rewrite_through_version_create_and_the_catalog_releases_what_it_verifies(
@@ -676,6 +623,10 @@ def _opt_into_spilled_row_lineage(stock: lance_namespace.LanceNamespace) -> None
     _opened(stock).update_config({"lance.row_lineage.spill": "true"})
 
 
+def _opt_into_inline_deletions(stock: lance_namespace.LanceNamespace) -> None:
+    _opened(stock).update_config({"lance.deletions.inline_max_bytes": "4096"})
+
+
 def _stamp_a_scheme_lance_does_not_know(stock: lance_namespace.LanceNamespace) -> None:
     _opened(stock).update_field_metadata({"v": {"lance-encoding:compression": "bogus"}})
 
@@ -781,19 +732,11 @@ def _index_with_no_files(stock: lance_namespace.LanceNamespace) -> None:
     _commit_an_index(stock, _index(base_id=None))
 
 
-def _detached(root: Path, operation: lance.LanceOperation.BaseOperation, read_version: int) -> bytes:
-    """The manifest a detached commit of `operation` writes."""
-    detached = lance.LanceDataset.commit(str(root), operation, read_version=read_version, detached=True)
-    return (root / f"_versions/d{detached.version}.manifest").read_bytes()
-
-
-def _carrying(manifest: bytes, transaction: bytes) -> bytes:
-    """`manifest` with `transaction` as its inline transaction, which an Append's manifest keeps at offset 0."""
-    message = manifest_bytes.manifest_message(manifest)
-    assert manifest_bytes.varint_field(message, manifest_bytes.TRANSACTION_SECTION_FIELD) == 0
-    section = struct.pack("<I", len(transaction)) + transaction
-    major, minor = struct.unpack_from("<HH", manifest, len(manifest) - 8)
-    return section + struct.pack("<I", len(message)) + message + struct.pack("<QHH4s", len(section), major, minor, b"LANC")
+def _scalar_index_with_no_files_and_no_fragments(stock: lance_namespace.LanceNamespace) -> None:
+    """Queries still answer beside such an index, but every later `optimize_indices` fails on it (pylance 15.0.0)."""
+    dataset = _opened(stock)
+    built = dataset.create_index_uncommitted("id", index_type="BTREE", name="forged", fragment_ids=[0, 1])
+    _commit_an_index(stock, replace(built, uuid=str(uuid.uuid4()), fragment_ids=Bitmap([]), files=[]))
 
 
 def _data_staged_under_an_index_label(stock: lance_namespace.LanceNamespace) -> None:
@@ -826,22 +769,6 @@ def _a_delete_of_the_newest_fragment(dataset: lance.LanceDataset) -> lance.Lance
     return lance.LanceOperation.Delete(updated_fragments=[], deleted_fragment_ids=[newest.fragment_id], predicate=f"id IN ({ids})")
 
 
-def _staged_with(
-    operation: Callable[[lance.LanceDataset], lance.LanceOperation.BaseOperation], number: int, value: int
-) -> Callable[[lance_namespace.LanceNamespace], None]:
-    """`operation`'s own manifest, staged as the table's next version with its varint field `number` set to `value`:
-    `next_row_id` (14) or `max_fragment_id` (11). Only the manifest a writer stages carries these counters."""
-
-    def stage(stock: lance_namespace.LanceNamespace) -> None:
-        dataset = _opened(stock)
-        root = Path(dataset.uri.removeprefix("file://"))
-        manifest = _detached(root, operation(dataset), dataset.version)
-        staged = root / f"_versions/{(1 << 64) - 1 - (dataset.version + 1)}.manifest-{uuid.uuid4()}"
-        staged.write_bytes(manifest_bytes.with_manifest_version(_with_varint_field(manifest, number, value), dataset.version + 1))
-
-    return stage
-
-
 @pytest.mark.parametrize(
     ("stage", "status", "code", "staged_at"),
     [
@@ -862,12 +789,14 @@ def _staged_with(
         pytest.param(_steer_compaction, 400, 13, ("lance_catalog$db$t", 4), id="compaction-is-not-steered-by-a-commit"),
         pytest.param(_opt_into_managed_blobs, 400, 13, ("lance_catalog$db$t", 4), id="managed-blobs-are-not-opted-into"),
         pytest.param(_opt_into_spilled_row_lineage, 400, 13, ("lance_catalog$db$t", 4), id="spilled-row-lineage-is-not-opted-into"),
+        pytest.param(_opt_into_inline_deletions, 400, 13, ("lance_catalog$db$t", 4), id="inline-deletions-are-not-opted-into"),
         pytest.param(_stamp_a_scheme_lance_does_not_know, 400, 13, ("lance_catalog$db$t", 4), id="an-encoding-knob-lance-cannot-honour-is-not-stamped"),
         pytest.param(_rewrite_losing_a_replaced_fragments_rows, 400, 13, ("lance_catalog$db$u", 4), id="a-rewrite-loses-no-row"),
         pytest.param(_rewrite_duplicating_a_carried_fragments_rows, 400, 13, ("lance_catalog$db$u", 4), id="a-rewrite-duplicates-no-row"),
         pytest.param(_rewrite_changing_a_carried_rows_value, 400, 13, ("lance_catalog$db$u", 4), id="a-rewrite-changes-no-value"),
         pytest.param(_index_read_through_a_base, 400, 13, ("lance_catalog$db$t", 4), id="an-index-is-read-from-the-tables-own-indices"),
         pytest.param(_index_with_no_files, 400, 13, ("lance_catalog$db$t", 4), id="an-index-names-files-that-are-there"),
+        pytest.param(_scalar_index_with_no_files_and_no_fragments, 400, 13, ("lance_catalog$db$t", 4), id="a-scalar-index-has-files-whatever-it-covers"),
         pytest.param(_initialise_mem_wal, 406, 0, ("lance_catalog$db$t", 4), id="a-mem-wal-is-not-served"),
         pytest.param(_data_staged_under_an_index_label, 400, 13, ("lance_catalog$db$t", 4), id="an-index-commit-changes-no-data"),
     ],
@@ -892,6 +821,65 @@ def test_a_refused_commit_leaves_the_table_at_its_version_and_answers_a_spec_err
     assert _rows(after) == [(1, "a"), (3, "c"), (4, "d")]
     assert _answer_to_the_staged_commit(served, *staged_at)[:2] == (status, code)
     assert _opened(stock).version == 3
+
+
+def test_a_primary_key_is_not_named_over_more_rows_than_the_catalog_compares(served: Served, monkeypatch: pytest.MonkeyPatch) -> None:
+    stock = _created(served)
+    table_id = ["lance_catalog", "db", "unkeyed"]
+    rows = pa.table({"id": [1, 2]}, schema=pa.schema([pa.field("id", pa.int64(), nullable=False)]))
+    lance.write_dataset(rows, namespace_client=stock, table_id=table_id, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
+    updates = {"updates": [{"path": "id", "metadata": {"lance-schema:unenforced-primary-key": "true"}}]}
+
+    def name() -> httpx.Response:
+        return httpx.post(f"{served.url}/v1/table/{'$'.join(table_id)}/update_field_metadata", json=updates, headers=_TOKEN)
+
+    monkeypatch.setattr(primary_keys, "MOST_ROWS_A_KEY_IS_NAMED_OVER", 1)
+    refused = name()
+    assert (refused.status_code, refused.json().get("code")) == (400, 13), refused.text
+    assert "holds 2 rows, and a primary key is named over at most 1" in refused.json()["detail"]
+
+    monkeypatch.setattr(primary_keys, "MOST_ROWS_A_KEY_IS_NAMED_OVER", 2)
+    assert name().status_code == 200
+
+
+@pytest.mark.parametrize("through", ["pylance", "the-field-metadata-door", "the-field-metadata-door-with-one-hash-for-every-key"])
+def test_a_primary_key_is_named_only_over_rows_that_do_not_repeat_it(served: Served, monkeypatch: pytest.MonkeyPatch, through: str) -> None:
+    """Lance records the key over any rows, and every later merge on a repeated one is refused as ambiguous."""
+    hashed: list[bytes] = []
+
+    def one_hash(key: bytes) -> int:
+        hashed.append(key)
+        return 0
+
+    if through.endswith("one-hash-for-every-key"):
+        # `raising=False`, since the module has no such name of its own while it calls the builtin.
+        monkeypatch.setattr(primary_keys, "hash", one_hash, raising=False)
+    stock = _created(served)
+    table_id = ["lance_catalog", "db", "unkeyed"]
+    schema = pa.schema([pa.field("id", pa.int64(), nullable=False), pa.field("twice", pa.int64(), nullable=False)])
+    rows = pa.table({"id": [1, 2], "twice": [1, 1]}, schema=schema)
+    lance.write_dataset(rows, namespace_client=stock, table_id=table_id, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
+    key: dict[str, str | None] = {"lance-schema:unenforced-primary-key": "true"}
+
+    def name(column: str) -> None:
+        if through == "pylance":
+            with contextlib.suppress(OSError):
+                lance.dataset(namespace_client=stock, table_id=table_id).update_field_metadata({column: key})
+        else:
+            updates = {"updates": [{"path": column, "metadata": key}]}
+            httpx.post(f"{served.url}/v1/table/{'$'.join(table_id)}/update_field_metadata", json=updates, headers=_TOKEN)
+
+    def named() -> list[str]:
+        return [field.name() for field in lance.dataset(namespace_client=stock, table_id=table_id).lance_schema.unenforced_primary_key()]
+
+    name("twice")
+    assert named() == []
+    hashed.clear()
+    name("id")
+    assert named() == ["id"]
+    if through.endswith("one-hash-for-every-key"):
+        # Both keys are hashed a second time only because their first hashes met.
+        assert sorted(Counter(hashed).values()) == [2, 2]
 
 
 @pytest.mark.parametrize(
@@ -1154,49 +1142,11 @@ def test_a_commit_naming_a_staged_manifest_that_cannot_be_judged_is_the_callers_
     assert _opened(stock).version == before
 
 
-def _answer_to_the_staged_commit(served: Served, table: str, version: int, *, branch: str | None = None, location: str | None = None) -> tuple[int, int, str]:
-    """The status, spec code and detail the catalog answers for the one manifest staged for `table` (or `branch`) at `version`.
-
-    pylance hides the answer behind an unknown outcome but keeps its staged manifest, so asking again shows it.
-    """
-    ref = f"tree/{branch}/" if branch is not None else ""
-    if location is None:
-        location = httpx.post(f"{served.url}/v1/table/{table}/describe", json={"vend_credentials": False}, headers=_TOKEN).json()["location"]
-    pending = _staged_manifests(served, location, ref)
-    assert len(pending) == 1, f"one staged manifest of {table} awaits its answer, found {pending}: none means the commit landed"
-    (staged,) = pending
-    request = {"version": version, "manifest_path": staged, **({"branch": branch} if branch is not None else {})}
-    again = httpx.post(f"{served.url}/v1/table/{table}/version/create", json=request, headers=_TOKEN)
-    body = again.json()
-    return again.status_code, body.get("code"), body.get("detail", "")
-
-
-def _staged_manifests(served: Served, location: str, ref: str) -> list[str]:
-    """The object-store path of each manifest staged under the ref's `_versions/`, as pylance names it."""
-    if served.root is not None:
-        return [path.relative_to("/").as_posix() for path in Path(location.removeprefix("file://")).glob(f"{ref}_versions/*.manifest-*")]
-    bucket, _, key = location.removeprefix("s3://").partition("/")
-    listed = _s3(served).list_objects_v2(Bucket=bucket, Prefix=f"{key}/{ref}_versions/")
-    return [item["Key"] for item in listed.get("Contents", []) if ".manifest-" in item["Key"]]
-
-
-def _s3(served: Served) -> S3Client:
-    """A client of the store at the endpoint and key the stock client reaches it with."""
-    options = served.storage_options
-    return boto3.client(
-        "s3",
-        endpoint_url=options["aws_endpoint"],
-        region_name=options["aws_region"],
-        aws_access_key_id=options["aws_access_key_id"],
-        aws_secret_access_key=options["aws_secret_access_key"],
-    )
-
-
 def _its_versions_listed_once_a_commit_is_staged(served: Served, location: str) -> Callable[[store_requests.StoreRequest], bool]:
     """A listing of the table's `_versions/`, once a commit is staged there. Earlier listings belong to the client opening the
     table."""
     bucket, _, key = location.removeprefix("s3://").partition("/")
-    return lambda request: request.lists(f"{key}/_versions/") and bool(_staged_manifests(served, f"s3://{bucket}/{key}", ""))
+    return lambda request: request.lists(f"{key}/_versions/") and bool(staged_manifests(served, f"s3://{bucket}/{key}", ""))
 
 
 def _its_staged_manifest_read(served: Served, location: str) -> Callable[[store_requests.StoreRequest], bool]:
@@ -1224,6 +1174,26 @@ def _its_second_planted_copy_written(served: Served, location: str) -> Callable[
         return planted.index(request.path) % 2 == 1
 
     return second_of_a_pair
+
+
+def _its_final_manifest_looked_up(served: Served, location: str) -> Callable[[store_requests.StoreRequest], bool]:
+    """The catalog's look at whether the version is taken, right before it writes it."""
+    return lambda request: request.method == "HEAD" and request.path == f"/{location.removeprefix('s3://')}/_versions/{manifest_names.committed_names(2)[0]}"
+
+
+def _its_index_read(served: Served, location: str) -> Callable[[store_requests.StoreRequest], bool]:
+    """The reads of an index's files."""
+    return lambda request: request.method == "GET" and f"/{location.removeprefix('s3://')}/_indices/" in request.path
+
+
+def _append_a_row(stock: lance_namespace.LanceNamespace, options: dict[str, str]) -> None:
+    lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append", storage_options=options)
+
+
+def _build_an_index(stock: lance_namespace.LanceNamespace, options: dict[str, str]) -> None:
+    # pylance 15.0.0 reports a refused index commit as a RuntimeError.
+    with contextlib.suppress(RuntimeError):
+        _opened(stock, options).create_scalar_index("id", "BTREE", name="ix")
 
 
 def _detached_manifests(served: Served, location: str) -> list[str]:
@@ -1257,17 +1227,20 @@ def test_index_segments_that_overlap_are_refused_before_any_read_of_their_statis
 
 
 @pytest.mark.parametrize(
-    "failing",
+    ("commit", "failing"),
     [
-        pytest.param(_its_versions_listed_once_a_commit_is_staged, id="the-tables-latest-version"),
-        pytest.param(_its_staged_manifest_read, id="the-staged-manifest"),
-        pytest.param(_its_staged_version_read, id="the-staged-version"),
-        pytest.param(_its_second_planted_copy_written, id="the-copy-its-finalize-takes"),
+        pytest.param(_append_a_row, _its_versions_listed_once_a_commit_is_staged, id="the-tables-latest-version"),
+        pytest.param(_append_a_row, _its_staged_manifest_read, id="the-staged-manifest"),
+        pytest.param(_append_a_row, _its_staged_version_read, id="the-staged-version"),
+        pytest.param(_append_a_row, _its_second_planted_copy_written, id="the-copy-its-finalize-takes"),
+        pytest.param(_append_a_row, _its_final_manifest_looked_up, id="the-version-it-is-about-to-write"),
+        pytest.param(_build_an_index, _its_index_read, id="the-index-it-adds"),
     ],
 )
 def test_a_commit_whose_store_request_fails_is_service_unavailable_and_leaves_the_table_as_it_was(
     served_through_a_proxy: Served,
     catalogs_store: store_requests.CountedStore,
+    commit: Callable[[lance_namespace.LanceNamespace, dict[str, str]], None],
     failing: Callable[[Served, str], Callable[[store_requests.StoreRequest], bool]],
 ) -> None:
     """A stock client retries on code 17 and drops a commit answered 13, so an outage must not look like a bad commit.
@@ -1281,12 +1254,35 @@ def test_a_commit_whose_store_request_fails_is_service_unavailable_and_leaves_th
     with catalogs_store.answering_unavailable(failing(served, location)):
         # pylance reports the refused finalize as an OSError. The catalog's own answer is read back below.
         with contextlib.suppress(OSError):
-            lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append", storage_options=served.storage_options)
+            commit(stock, served.storage_options)
         status, code, detail = _answer_to_the_staged_commit(served, "lance_catalog$db$t", 2, location=location)
 
     assert (status, code, _detached_manifests(served, location)) == (503, 17, []), detail
     after = _opened(stock, served.storage_options)
     assert (after.version, _rows(after)) == (1, [(1, "a"), (2, "b"), (3, "c")])
+
+
+def test_a_commit_the_store_stops_answering_after_its_write_is_not_said_to_have_failed(
+    served_through_a_proxy: Served, catalogs_store: store_requests.CountedStore
+) -> None:
+    """A 503 says that nothing was applied, and here the version is live."""
+    served = served_through_a_proxy
+    stock = _created(served)
+    location = str(stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).location)
+    with catalogs_store.answering_unavailable(_its_staged_manifest_read(served, location)), contextlib.suppress(OSError):
+        _append_a_row(stock, served.storage_options)
+    looked_up = _its_final_manifest_looked_up(served, location)
+    seen: list[store_requests.StoreRequest] = []
+
+    def after_its_write(request: store_requests.StoreRequest) -> bool:
+        seen.append(request)
+        return looked_up(request) and any(one.method == "PUT" and one.path == request.path for one in seen)
+
+    with catalogs_store.answering_unavailable(after_its_write):
+        status, code, _ = _answer_to_the_staged_commit(served, "lance_catalog$db$t", 2, location=location)
+
+    assert (status, code) == (500, 18)
+    assert _rows(_opened(stock, served.storage_options)) == [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
 
 
 def _manifest_reads(store: store_requests.CountedStore) -> int:
@@ -2250,7 +2246,7 @@ def test_a_table_already_breaking_its_contract_is_not_frozen(served: Served, cat
 @pytest.fixture
 def served_pooling_three(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Served]:
     """`served` with three connections in the catalog's pool, for two contract sets at once and a commit beside them."""
-    yield from _serve(Served(url="", root=tmp_path / "root"), {**_local_root(tmp_path), "RASK_DATABASE_POOL_SIZE": "3"}, monkeypatch)
+    yield from serve_catalog(Served(url="", root=tmp_path / "root"), {**_local_root(tmp_path), "RASK_DATABASE_POOL_SIZE": "3"}, monkeypatch)
 
 
 @pytest.mark.parametrize(

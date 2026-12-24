@@ -14,6 +14,8 @@ import pyarrow as pa
 from lance_namespace import InvalidInputError
 from pydantic import BaseModel, ConfigDict
 
+from catalog.core import blobs
+
 
 if TYPE_CHECKING:
     import lance
@@ -30,6 +32,7 @@ _ZSTD_LEVELS = range(23)
 _INTEGER = re.compile(r"[+-]?[0-9]{1,19}")
 _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 PACKED = PREFIX + "packed"
+_EXTENSION_NAME = "ARROW:extension:name"
 #: The `packed` values file versions 2.1 and later read as true, in any case. Lance ignores every other value.
 _PACKING = frozenset({"true", "1", "yes", "on"})
 _PACKED_VALUES = _PACKING | {"false", "0", "no", "off"}
@@ -38,6 +41,7 @@ _PACKED_VALUES = _PACKING | {"false", "0", "no", "off"}
 _BLOB_THRESHOLDS = frozenset({PREFIX + "blob-inline-size-threshold", PREFIX + "blob-dedicated-size-threshold"})
 _UNSIGNED = re.compile(r"[0-9]{1,20}")
 _USIZE_MAX = 2**64 - 1
+_I64_MAX = 2**63 - 1
 
 
 class Knob(BaseModel):
@@ -66,6 +70,15 @@ def _is_split_leaf(dtype: pa.DataType) -> bool:
     return any(is_numeric(dtype) for is_numeric in (pa.types.is_integer, pa.types.is_floating, pa.types.is_temporal)) and dtype.bit_width in (32, 64)
 
 
+def _is_varying_leaf(dtype: pa.DataType) -> bool:
+    """Whether the values of `dtype` vary in length: text and bytes.
+
+    `encoding.md` lists fixed-width values for the chunk size too, but pylance 15.0.0 writes those the same with any size.
+    """
+    predicates = (pa.types.is_string, pa.types.is_large_string, pa.types.is_string_view)
+    return any(is_varying(dtype) for is_varying in (*predicates, pa.types.is_binary, pa.types.is_large_binary, pa.types.is_binary_view))
+
+
 def _choice(values: Iterable[str], acts_on: Callable[[pa.DataType], bool]) -> Knob:
     allowed = frozenset(values)
     return Knob(accepts=allowed.__contains__, expected=f"one of {sorted(allowed)}", acts_on=acts_on)
@@ -77,6 +90,11 @@ def _is_integer(value: str) -> bool:
 
 def _is_divisor(value: str) -> bool:
     return _is_integer(value) and int(value) > 1
+
+
+def _is_chunk_size(value: str) -> bool:
+    # Lance reads 0 and a negative number as the smallest chunk, and skips a value past an i64 (pylance 15.0.0).
+    return _is_integer(value) and 1 <= int(value) <= _I64_MAX
 
 
 def _decimal(value: str) -> float | None:
@@ -107,6 +125,7 @@ _KNOBS: Final[frozendict[str, Knob]] = frozendict(
             accepts=_is_integer, expected="an integer of at most 19 digits", acts_on=_is_dictionary_leaf, level_of="dict-values-compression"
         ),
         "bss": _choice(("off", "on", "auto"), _is_split_leaf),
+        "minichunk-size": Knob(accepts=_is_chunk_size, expected=f"a number of bytes from 1 to {_I64_MAX}", acts_on=_is_varying_leaf),
         "packed": Knob(
             accepts=lambda value: value.lower() in _PACKED_VALUES, expected=f"one of {sorted(_PACKED_VALUES)} in any case", acts_on=pa.types.is_struct
         ),
@@ -211,14 +230,69 @@ def _encoding_by_field_id(dataset: lance.LanceDataset) -> dict[int, dict[str, st
     return found
 
 
+#: The metadata keys by which Lance reads what a file holds, not only by which it writes the next one. After a change of
+#: one the rows already written read as null, or fail to read (pylance 15.0.0, files at 2.0, 2.1 and 2.2). No other knob
+#: here changes a read.
+_LAYOUT_KEYS = frozenset({PACKED, blobs.LEGACY_MARK, _EXTENSION_NAME})
+#: The extension types Lance stores in a form of its own. Any other name is a label to it.
+_STORED_EXTENSIONS = frozenset({blobs.BLOB_V2_EXTENSION_NAME, "lance.json", "arrow.json"})
+
+
+def _layout_by_field_id(dataset: lance.LanceDataset) -> dict[int, tuple[str, dict[str, str]]]:
+    """The path of each field and the metadata Lance reads its values by, by the field's id."""
+    found: dict[int, tuple[str, dict[str, str]]] = {}
+
+    def visit(field: LanceField, parent: str) -> None:
+        path = f"{parent}{field.name()}"
+        # pylance's stub does not declare `LanceField.metadata`.
+        held = getattr(field, "metadata", None)
+        if not isinstance(held, dict):
+            raise TypeError(f"pylance answered the metadata of field {path!r} as {type(held).__name__}, not a dict")
+        layout = {str(key): str(value) for key, value in held.items() if key in _LAYOUT_KEYS}
+        if layout.get(_EXTENSION_NAME) not in _STORED_EXTENSIONS:
+            layout.pop(_EXTENSION_NAME, None)
+        found[field.id()] = (path, layout)
+        for child in field.children():
+            visit(child, f"{path}.")
+
+    for field in dataset.lance_schema.fields():
+        visit(field, "")
+    return found
+
+
+def _data_files(dataset: lance.LanceDataset) -> set[str]:
+    return {file.path for fragment in dataset.get_fragments() for file in fragment.data_files()}
+
+
+def _refuse_a_layout_the_files_do_not_have(before: lance.LanceDataset, after: lance.LanceDataset) -> None:
+    """Refuse a key that is added or given another value.
+
+    Taking one away repairs a table whose files never had that layout, and where they do have it Lance refuses that itself
+    (pylance 15.0.0, files at 2.1 and later).
+    """
+    held = _layout_by_field_id(before)
+    changed = {path: layout.items() - held[id_][1].items() for id_, (path, layout) in _layout_by_field_id(after).items() if id_ in held}
+    changed = {path: keys for path, keys in changed.items() if keys}
+    # A commit that replaces every file has written the rows anew.
+    if changed and not _data_files(before).isdisjoint(_data_files(after)):
+        path, keys = next(iter(changed.items()))
+        raise InvalidInputError(
+            f"{min(key for key, _ in keys)} cannot change on column {path!r} once the table holds rows: Lance would no longer read the rows "
+            "already written; create a table with it and copy the rows there"
+        )
+
+
 def require_no_new_invalid_encoding(before: lance.LanceDataset | None, after: lance.LanceDataset) -> None:
     """Refuse the uncommitted version `after` when it adds or changes a knob to a value Lance cannot honour.
 
     A knob a field already held in `before` is not judged again, so a table with a bad one still takes other commits.
 
     Raises:
-        InvalidInputError: A knob or blob threshold the commit adds or changes is not accepted.
+        InvalidInputError: A knob or blob threshold the commit adds or changes is not accepted, or the commit changes how
+            Lance reads a field whose rows it keeps.
     """
+    if before is not None:
+        _refuse_a_layout_the_files_do_not_have(before, after)
     held = _encoding_by_field_id(before) if before is not None else {}
     for field_id, encoding in _encoding_by_field_id(after).items():
         was = held.get(field_id, {})

@@ -16,9 +16,10 @@ from lakehouse.storage.errors import no_answer
 
 __all__ = ["reads_as_store_full", "reads_as_store_outage"]
 
-# The markers come in three wordings: pylance's flattened error, the native namespace backend's Debug form, and pyarrow's.
+# The markers come in four wordings: pylance's flattened error, the native namespace backend's Debug form and its plain one
+# (pylance 15.0.0, where it makes or describes a table version), and pyarrow's.
 #: An object-store failure, as opposed to one of Lance's own.
-_IO_MARKERS = ("LanceError(IO)", "IO { source: Generic {", "AWS Error ")
+_IO_MARKERS = ("LanceError(IO)", "IO { source: Generic {", "Generic S3 error: ", "AWS Error ")
 #: No whole response arrived.
 _TRANSPORT_MARKERS = ("error sending request", "request or response body error", "inner: Http(HttpError", "AWS Error NETWORK_CONNECTION")
 #: The store answered with a server error other than a 501, by the status each library quotes.

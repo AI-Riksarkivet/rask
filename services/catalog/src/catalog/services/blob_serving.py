@@ -3,9 +3,12 @@
 A payload may be many gigabytes, so it is streamed in chunks and never held whole.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 import lance
+import pyarrow as pa
 from lance_namespace import (
     InvalidInputError,
     TableColumnNotFoundError,
@@ -17,6 +20,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from catalog.core import blobs
 from catalog.services.table_claims import DoorTable
 from lakehouse.storage.options import StorageOptions
+
+
+if TYPE_CHECKING:
+    from lance.lance.schema import LanceField
 
 
 #: The most of a payload one response holds in memory, in bytes.
@@ -90,7 +97,7 @@ def read_blob(
     Args:
         table: The table the door resolved.
         so: The store options to open it with.
-        column: The blob column.
+        column: The blob column, or the path of a blob inside structs. A name that holds a dot is written in backticks.
         row: The row's position, from 0.
         version: The version to read, or `None` for the latest.
         range_spec: The parsed `Range` header: `(first, last)` with `last` inclusive, `(first, None)` to the end, or
@@ -100,21 +107,18 @@ def read_blob(
 
     Raises:
         TableColumnNotFoundError: The table has no such column.
-        InvalidInputError: The column holds no blobs, or `row` is past the end.
+        InvalidInputError: The column holds no blobs, or holds them in a list, or `row` is past the end.
         TableVersionNotFoundError: The table has no such version.
         TableNotFoundError: The table's location holds no dataset.
     """
     dataset = _open_served(table, so, version=version)
-    schema = dataset.schema
-    if column not in schema.names:
-        raise TableColumnNotFoundError(f"column {column!r} does not exist")
-    if not blobs.is_blob_field(schema.field(column)):
-        raise InvalidInputError(f"column {column!r} is not a blob column")
+    _require_a_blob_field(dataset, column)
     rows = dataset.count_rows()
     if row >= rows:
         raise InvalidInputError(f"row {row} is out of range (table has {rows} rows)")
     served = int(dataset.version)
-    etag = f'"{served}-{column}-{row}"'
+    # A header carries ASCII only, and an etag no quote.
+    etag = f'"{served}-{quote(column, safe="")}-{row}"'
     if if_range is not None and if_range.strip() != etag:
         range_spec = None
     files = dataset.take_blobs(column, indices=[row])
@@ -138,6 +142,36 @@ def read_blob(
     if range_spec is None:
         return whole
     return _ranged(whole, range_spec)
+
+
+def _require_a_blob_field(dataset: lance.LanceDataset, column: str) -> None:
+    """Refuse a `column` that names no blob field: a column, or a field inside structs by its path as Lance reads one.
+
+    Raises:
+        TableColumnNotFoundError: Nothing has that name.
+        InvalidInputError: It holds no blobs, or holds them in a list, where a row has more than one.
+    """
+    named = dataset.lance_schema.field(column)
+    if named is None:
+        raise TableColumnNotFoundError(f"column {column!r} does not exist; a name that holds a dot is written in backticks, as in shot.`a.b`")
+    route = _route_to(named.id(), dataset.lance_schema.fields(), list(dataset.schema))
+    if any(blobs.holds_blob(item) for field in route if not pa.types.is_struct(field.type) for item in blobs.nested_fields(field)):
+        raise InvalidInputError(
+            f"column {column!r} holds its blobs in a list, and this door serves one blob a row; read them with Lance, on storage "
+            'credentials for the table and `blob_handling="all_binary"`'
+        )
+    if not route or not blobs.is_blob_field(route[-1]):
+        raise InvalidInputError(f"column {column!r} is not a blob column")
+
+
+def _route_to(field_id: int, fields: Sequence[LanceField], declared: Sequence[pa.Field]) -> list[pa.Field]:
+    """The Arrow fields from a column down to the one Lance numbers `field_id`, or none where that lies inside a blob."""
+    for field, arrow in zip(fields, declared, strict=False):
+        if field.id() == field_id:
+            return [arrow]
+        if beneath := _route_to(field_id, field.children(), blobs.nested_fields(arrow)):
+            return [arrow, *beneath]
+    return []
 
 
 def _open_served(table: DoorTable, so: StorageOptions, *, version: int | None) -> lance.LanceDataset:

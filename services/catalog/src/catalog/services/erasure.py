@@ -29,12 +29,14 @@ from typing import Final, cast
 import lance
 import pyarrow as pa
 import pyarrow.fs as pafs
-from lance_namespace import InvalidInputError, ServiceUnavailableError
-from pydantic import BaseModel, Field
+from lance_namespace import InvalidInputError, ServiceUnavailableError, UnsupportedOperationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from catalog.core.blobs import EXTERNAL_KIND, blob_descriptors, holds_blob
-from catalog.core.lance_refusals import caller_sql, clean_lance_message
-from catalog.core.query_bounds import refuse_an_unbounded_expression
+from catalog.core.expression_bounds import Built, refuse_unbounded_expressions
+from catalog.core.expression_reads import rows_a_batch_building
+from catalog.core.lance_refusals import caller_sql
+from catalog.core.scan_bounds import row_width
 from catalog.core.version_retention import MAIN_BRANCH, recorded_branch
 from lakehouse.lancekit import branch_layout
 from lakehouse.lancekit.base_refs import normalise
@@ -188,11 +190,24 @@ def plan(dataset: lance.LanceDataset, predicate: str) -> None:
     """Check that Lance can evaluate a predicate, before anything is recorded or deleted for it.
 
     Raises:
-        InvalidInputError: Lance refuses it, or it has too many operators.
+        InvalidInputError: Lance refuses it, or it could exhaust the process.
         ServiceUnavailableError: The store did not answer.
     """
-    refuse_an_unbounded_expression(predicate, field="predicate")
-    _plan(dataset, predicate)
+    _plan(dataset, _judged(predicate))
+
+
+class _Predicate(BaseModel):
+    """The filter that matches the subject's rows, judged once for the many versions it is asked of."""
+
+    model_config = ConfigDict(frozen=True)
+
+    sql: str
+    built: Built
+
+
+def _judged(predicate: str) -> _Predicate:
+    [built] = refuse_unbounded_expressions([("predicate", predicate)])
+    return _Predicate(sql=predicate, built=built)
 
 
 def ref_heads(dataset: lance.LanceDataset) -> dict[str, int]:
@@ -271,10 +286,11 @@ def verify(
         derived: Returns a surface for each table derived from this one.
 
     Raises:
-        InvalidInputError: Lance refuses the predicate, or it has too many operators.
+        InvalidInputError: Lance refuses the predicate, or it could exhaust the process.
         ServiceUnavailableError: The store did not answer when the predicate was tried.
     """
-    plan(dataset, predicate)
+    judged = _judged(predicate)
+    _plan(dataset, judged)
     report = ErasureReport(table=table, predicate=predicate)
     listed = _branches(dataset)
     if listed is None:
@@ -283,12 +299,12 @@ def verify(
         )
     branches = listed or {}
     # Before the cleanup, because old versions can be the last to name an external file.
-    _record_held(report, dataset, [*branches, None], predicate=predicate, storage_options=storage_options)
+    _record_held(report, dataset, [*branches, None], predicate=judged, storage_options=storage_options)
 
     # Also before the cleanup: it deletes the transactions that show what an index was built from.
-    clean, proved = _judge_heads(report, dataset, branches, predicate=predicate, trusted=trusted)
+    clean, proved = _judge_heads(report, dataset, branches, predicate=judged, trusted=trusted)
     deepest_first: list[str | None] = [*sorted(branches, key=lambda name: (-_depth(name, branches), name)), None]
-    _drop_subject_tags(report, dataset, every_head_clean=listed is not None and clean == {*branches, None}, predicate=predicate)
+    _drop_subject_tags(report, dataset, every_head_clean=listed is not None and clean == {*branches, None}, predicate=judged)
 
     cutoffs = _reclaim(report, dataset, deepest_first, clean=clean, retention=retention, history=history, storage_options=storage_options)
 
@@ -301,7 +317,7 @@ def verify(
         report.surfaces.append(SurfaceResult(surface="verify", outcome="failed", detail=detail))
         pins_alone = False
     else:
-        pins_alone = _verify(report, _History(cold, cutoffs, trusted, rebuilt=frozenset(proved)), first_listing=listed, predicate=predicate)
+        pins_alone = _verify(report, _History(cold, cutoffs, trusted, rebuilt=frozenset(proved)), first_listing=listed, predicate=judged)
 
     try:
         report.surfaces.extend(derived())
@@ -315,7 +331,7 @@ def verify(
 
 
 def _judge_heads(
-    report: ErasureReport, dataset: lance.LanceDataset, branches: Collection[str], *, predicate: str, trusted: Mapping[str, int]
+    report: ErasureReport, dataset: lance.LanceDataset, branches: Collection[str], *, predicate: _Predicate, trusted: Mapping[str, int]
 ) -> tuple[set[str | None], set[str]]:
     """Check every head. Return the clean refs, and the index segments that were found free of the subject on them."""
     history = _History(dataset, {}, trusted)
@@ -330,7 +346,7 @@ def _judge_heads(
     return clean, proved
 
 
-def _drop_subject_tags(report: ErasureReport, dataset: lance.LanceDataset, *, every_head_clean: bool, predicate: str) -> None:
+def _drop_subject_tags(report: ErasureReport, dataset: lance.LanceDataset, *, every_head_clean: bool, predicate: _Predicate) -> None:
     """Delete the tags on versions that have the subject's rows or cannot be read.
 
     Other tags stay, because people use them to find the exact data they once worked with. While a head is not clean,
@@ -362,7 +378,7 @@ def _drop_subject_tags(report: ErasureReport, dataset: lance.LanceDataset, *, ev
             report.surfaces.append(SurfaceResult(surface=f"tag:{name}", outcome="failed", detail="the tag could not be deleted"))
 
 
-def _judge_head(report: ErasureReport, history: _History, listing: _StorageListing, *, ref: str | None, predicate: str) -> frozenset[str] | None:
+def _judge_head(report: ErasureReport, history: _History, listing: _StorageListing, *, ref: str | None, predicate: _Predicate) -> frozenset[str] | None:
     """Report on the head of one ref, and return its index segments, or `None` if it is not clean.
 
     There is one surface for each step of the job: the delete, the compaction and the indexes. Those after the first
@@ -473,19 +489,16 @@ def _reclaim_refs(
     return cutoffs
 
 
-#: Lance's messages for a filter that it can parse but not evaluate, such as a failing cast or an aggregate (12.0.0).
-_UNEVALUABLE_PREDICATE: Final = ("Query Execution error", "Not supported:")
-
-
-def _plan(dataset: lance.LanceDataset, predicate: str) -> None:
+def _plan(dataset: lance.LanceDataset, predicate: _Predicate) -> None:
     """Try the predicate on main. One that uses a column of a branch only is refused."""
     try:
         # Do not use `count_rows`: it refuses a filter on `_rowid`, which a scan accepts (pylance 12.0.0).
         with caller_sql("invalid erasure predicate"):
-            dataset.to_table(columns=[], filter=predicate, with_row_id=True, limit=1)
+            batch_rows = rows_a_batch_building(dataset, "predicate", [predicate.built])
+            dataset.to_table(columns=[], filter=predicate.sql, with_row_id=True, limit=1, batch_size=batch_rows)
+    except UnsupportedOperationError as exc:  # an aggregate, which this door calls a bad predicate like any other
+        raise InvalidInputError(str(exc)) from exc
     except (ValueError, OSError) as exc:
-        if any(marker in str(exc) for marker in _UNEVALUABLE_PREDICATE):
-            raise InvalidInputError(f"invalid erasure predicate: {clean_lance_message(str(exc))}") from exc
         # The cause can quote the predicate, and so a person's data. For an outage the handler logs only this message; for
         # anything else it logs a traceback, so the cause is left out.
         raise ServiceUnavailableError(f"the erasure predicate could not be planned on main, so nothing was touched: {type(exc).__name__}") from (
@@ -493,7 +506,7 @@ def _plan(dataset: lance.LanceDataset, predicate: str) -> None:
         )
 
 
-def _verify(report: ErasureReport, history: _History, *, first_listing: Mapping[str, _Reference | None] | None, predicate: str) -> bool:
+def _verify(report: ErasureReport, history: _History, *, first_listing: Mapping[str, _Reference | None] | None, predicate: _Predicate) -> bool:
     """Check every version that is left, and report which still have the subject's data and what keeps them.
 
     Branches are listed again, because one created meanwhile can have the data too.
@@ -597,7 +610,7 @@ _OWED: Final[frozendict[_Verdict, str]] = frozendict(
 _UNJUDGED: Final = "not judged: an earlier step on this ref is still owed"
 
 
-def _versions_still_matching(history: _History, refs: Sequence[str | None], predicate: str) -> _Verification:
+def _versions_still_matching(history: _History, refs: Sequence[str | None], predicate: _Predicate) -> _Verification:
     """Check every version of the given refs. One that cannot be read counts as having the subject's data."""
     found = _Verification()
     listing = _StorageListing(history.cold)
@@ -624,7 +637,7 @@ def _versions_still_matching(history: _History, refs: Sequence[str | None], pred
     return found
 
 
-def _probe(reference: _Reference, history: _History, predicate: str, *, listing: _StorageListing) -> _Verdict:
+def _probe(reference: _Reference, history: _History, predicate: _Predicate, *, listing: _StorageListing) -> _Verdict:
     """Check one version: its data, fragment by fragment if it cannot be read whole, and then its indexes."""
     try:
         handle = history.cold.checkout_version(reference)
@@ -682,7 +695,7 @@ def _unproved_segments(handle: lance.LanceDataset, history: _History, listing: _
     return sorted(unproved)
 
 
-def _probe_fragments(handle: lance.LanceDataset, version: int, predicate: str, *, listing: _StorageListing) -> _Verdict:
+def _probe_fragments(handle: lance.LanceDataset, version: int, predicate: _Predicate, *, listing: _StorageListing) -> _Verdict:
     """Check a version that cannot be read whole by its fragments.
 
     A fragment that cannot be read is free of the subject only if all of its data files are gone. If one is there, or
@@ -1072,7 +1085,9 @@ def _segments(handle: lance.LanceDataset) -> dict[str, tuple[int | None, frozens
     }
 
 
-def _record_held(report: ErasureReport, dataset: lance.LanceDataset, refs: Sequence[str | None], *, predicate: str, storage_options: StorageOptions) -> None:
+def _record_held(
+    report: ErasureReport, dataset: lance.LanceDataset, refs: Sequence[str | None], *, predicate: _Predicate, storage_options: StorageOptions
+) -> None:
     """Report the subject's data outside the table's own files, which no step of the erasure deletes.
 
     - `external_base:<name>`: files that an external blob value points at.
@@ -1108,13 +1123,13 @@ def _record_held(report: ErasureReport, dataset: lance.LanceDataset, refs: Seque
         report.surfaces.append(SurfaceResult(surface="mem_wal", outcome="held", detail=detail))
 
 
-def _held_on_ref(dataset: lance.LanceDataset, ref: str | None, predicate: str) -> Iterator[tuple[str, set[str]]]:
+def _held_on_ref(dataset: lance.LanceDataset, ref: str | None, predicate: _Predicate) -> Iterator[tuple[str, set[str]]]:
     """Yield what `_held_outside` finds in each version of a ref."""
     for version in sorted(int(entry["version"]) for entry in _head(dataset, ref).versions()):
         yield from _held_outside(dataset.checkout_version((ref, version)), predicate).items()
 
 
-def _held_outside(handle: lance.LanceDataset, predicate: str) -> dict[str, set[str]]:
+def _held_outside(handle: lance.LanceDataset, predicate: _Predicate) -> dict[str, set[str]]:
     """Map each surface to the files outside the table that have the subject's data in one version."""
     bases = {int(base_id): base for base_id, base in handle.base_paths().items()}
     root = str(handle.uri)
@@ -1128,7 +1143,13 @@ def _held_outside(handle: lance.LanceDataset, predicate: str) -> dict[str, set[s
     if columns := [field.name for field in handle.schema if holds_blob(field)]:
         # With late materialization, Lance refuses to include deleted rows for a blob inside a list (pylance 13.0.0).
         rows = handle.scanner(
-            columns=columns, filter=predicate, include_deleted_rows=True, with_row_id=True, use_scalar_index=False, late_materialization=False
+            columns=columns,
+            filter=predicate.sql,
+            include_deleted_rows=True,
+            with_row_id=True,
+            use_scalar_index=False,
+            late_materialization=False,
+            batch_size=rows_a_batch_building(handle, "predicate", [predicate.built], read_bytes=row_width(handle, columns).plain),
         ).to_table()
         for descriptor in _scanned_descriptors(handle, rows, columns):
             if (external := _external_location(descriptor, bases)) is not None:
@@ -1180,14 +1201,17 @@ def _mem_wal_objects(root: str, storage_options: StorageOptions) -> dict[str, in
 _USE_SCALAR_INDEX: Final = False
 
 
-def _held(source: lance.LanceDataset | lance.LanceFragment, predicate: str) -> int:
+def _held(source: lance.LanceDataset | lance.LanceFragment, predicate: _Predicate) -> int:
     """Count the matching rows, including deleted ones that are still in the data files."""
-    return source.scanner(filter=predicate, include_deleted_rows=True, with_row_id=True, use_scalar_index=_USE_SCALAR_INDEX).count_rows()
+    batch_rows = rows_a_batch_building(source, "predicate", [predicate.built])
+    scanner = source.scanner(filter=predicate.sql, include_deleted_rows=True, with_row_id=True, use_scalar_index=_USE_SCALAR_INDEX, batch_size=batch_rows)
+    return scanner.count_rows()
 
 
-def _visible(source: lance.LanceDataset | lance.LanceFragment, predicate: str) -> int:
+def _visible(source: lance.LanceDataset | lance.LanceFragment, predicate: _Predicate) -> int:
     """Count the matching rows that a query returns."""
-    return source.scanner(filter=predicate, use_scalar_index=_USE_SCALAR_INDEX).count_rows()
+    batch_rows = rows_a_batch_building(source, "predicate", [predicate.built])
+    return source.scanner(filter=predicate.sql, use_scalar_index=_USE_SCALAR_INDEX, batch_size=batch_rows).count_rows()
 
 
 def _head(dataset: lance.LanceDataset, ref: str | None) -> lance.LanceDataset:
@@ -1234,7 +1258,7 @@ def _reference(meta: object, *, branch_key: str, version_key: str) -> _Reference
     return (recorded_branch(branch), version)
 
 
-def _answers(dataset: lance.LanceDataset, reference: _Reference, predicate: str) -> bool | None:
+def _answers(dataset: lance.LanceDataset, reference: _Reference, predicate: _Predicate) -> bool | None:
     """Whether a query of a tag's version returns matching rows. `None` if the version cannot be read.
 
     Rows that were already deleted in that version do not count: whoever set the tag never saw them. Such a tag stays,
