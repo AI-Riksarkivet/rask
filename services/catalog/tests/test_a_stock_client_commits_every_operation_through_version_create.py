@@ -1708,29 +1708,20 @@ def test_a_stock_schema_change_that_loses_to_a_writer_appending_through_insert_h
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     lance.write_dataset(_row(0), namespace_client=stock, table_id=_APPENDED_TO, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
     through_insert = served.stock()
-    landed_at: list[float] = []
 
     def append(row: int) -> None:
         through_insert.insert_into_table(lance_namespace.InsertIntoTableRequest(id=_APPENDED_TO, mode="append"), encode_arrow_stream(_row(row)))
-        landed_at.append(time.monotonic())
 
-    writer = _Appender(append, 10**6)
-    try:
-        deadline = time.monotonic() + 60
-        while len(landed_at) < 3 and not writer.failed:
-            assert time.monotonic() < deadline, "the writer appending through /insert never got going"
-            time.sleep(0.01)
-        with pytest.raises(CommitConflictError, match="Merge transaction was preempted by concurrent transaction Append"):
-            lance.dataset(namespace_client=_HookedCommits(served.stock(), delay=_ESTATE_ROUND_TRIP_SECONDS), table_id=_APPENDED_TO).add_columns(
-                {"n": "cast(NULL as string)"}
-            )
-        refused = time.monotonic()
-        while sum(at > refused for at in landed_at) < 3 and not writer.failed:
-            assert time.monotonic() < refused + 5, "the writer appending through /insert landed fewer than 3 appends in the 5 s after the change lost"
-            time.sleep(0.01)
-    finally:
-        writer.stop()
-    assert writer.failed == []
+    # The append lands once the change is staged. Landed any earlier, Lance would find it in the client and send no commit.
+    losing = _HookedCommits(served.stock(), before=lambda _: append(1))
+    with pytest.raises(CommitConflictError, match="Merge transaction was preempted by concurrent transaction Append"):
+        lance.dataset(namespace_client=losing, table_id=_APPENDED_TO).add_columns({"n": "cast(NULL as string)"})
+    refused = time.monotonic()
+    for row in (2, 3, 4):
+        append(row)
+    took = time.monotonic() - refused
+
+    assert took < 5, f"three appends through /insert took {took:.1f} s after the change lost"
     changes = [point for point, _ in exported.points("catalog.commit.attempts") if point["lance.catalog.operation"] == "add_columns"]
     assert changes == [{"lance.catalog.writer": "client", "lance.catalog.operation": "add_columns", "lance.catalog.outcome": "lost"}]
 
