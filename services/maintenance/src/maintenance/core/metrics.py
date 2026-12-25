@@ -92,7 +92,7 @@ _trash_bytes = _meter.create_counter(
 _drift_items = _meter.create_gauge(
     "maintenance.drift.items",
     unit="{item}",
-    description="Items the last drift report found, by category (`lance.maintenance.category`).",
+    description="Items the last drift report that checked the category found, by category. Every replica exports the same counts.",
 )
 _trash_planned = _meter.create_counter(
     "maintenance.trash.purge_planned",
@@ -442,10 +442,7 @@ def record_failed(errors_by_type: dict[str, int]) -> None:
 
 
 def record_drift(counts: dict[str, int]) -> None:
-    """Record one report's drift by category.
-
-    Leave a category that was not checked out of `counts`: a 0 reads as clean.
-    """
+    """Set the drift gauge to the last count of each category; leave out one never counted, since a 0 reads as clean."""
     for category, value in counts.items():
         _drift_items.set(value, {"lance.maintenance.category": category})
 

@@ -400,7 +400,7 @@ func (r *LakehouseProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(gone())).
 		Named("lakehouseproject").
 		WithOptions(retrying(r.Recheck)).
-		Complete(r); err != nil {
+		Complete(traced("LakehouseProject", r)); err != nil {
 		return fmt.Errorf("registering the project controller: %w", err)
 	}
 

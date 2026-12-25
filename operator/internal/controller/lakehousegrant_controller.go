@@ -443,7 +443,7 @@ func (r *LakehouseGrantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&raskv1alpha1.LakehouseRole{}, naming, builder.WithPredicates(readinessChanged())).
 		Named("lakehousegrant").
 		WithOptions(retrying(r.Recheck)).
-		Complete(r); err != nil {
+		Complete(traced("LakehouseGrant", r)); err != nil {
 		return fmt.Errorf("registering the lakehousegrant controller: %w", err)
 	}
 

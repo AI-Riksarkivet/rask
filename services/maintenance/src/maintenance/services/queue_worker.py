@@ -18,10 +18,12 @@ from lance_namespace import ServiceUnavailableError
 from nats.aio.msg import Msg
 from nats.errors import Error as NatsError
 from opentelemetry import propagate, trace
-from opentelemetry.trace import Link, SpanKind, StatusCode
+from opentelemetry.trace import Link, SpanKind
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from lakehouse.process.spans import mark_failed
 from lakehouse.process.supervision import FLUSH_SECONDS, EndProcess, end_process, is_panic
+from lakehouse.process.turns import loop_turn, turn_failed
 from maintenance.core.metrics import (
     ArrivalOutcome,
     record_arrival_settled,
@@ -338,7 +340,8 @@ class Worker:
         _record_delivery(task, msg)
         if (delivered := msg.metadata.num_delivered or 1) > self._max_deliver:
             if self._lost is not None:
-                await self._lost(task)
+                with loop_turn():
+                    await self._lost(task)
             await self._end(msg, task, lease, deliveries=delivered, error="every delivery outlived its worker")
             return
         beating = asyncio.create_task(self._keep_alive(msg, task, lease))
@@ -387,7 +390,7 @@ class Worker:
                 await self._run(task)
             except BaseException as exc:
                 if final and (isinstance(exc, Exception) or is_panic(exc)):
-                    span.set_status(StatusCode.ERROR, type(exc).__name__)
+                    mark_failed(span, type(exc))
                 raise
 
     async def _claim(self, task: Task, lease: _Lease) -> bool:
@@ -628,6 +631,7 @@ class Worker:
         except NatsError as exc:
             log.warning("maintenance_message_unsettled", extra={"subject": msg.subject, "error": f"{type(exc).__name__}: {exc}"[:300]})
 
+    @loop_turn()
     async def _move(self, msg: Msg) -> None:
         task = _parsed(msg)
         if task is None:
@@ -638,6 +642,7 @@ class Worker:
         except QueueUnavailableError as exc:
             log.warning("maintenance_due_not_queued", extra={"subject": msg.subject, "error": f"{type(exc).__name__}: {exc}"[:300]})
             record_schedule_not_queued()
+            turn_failed(type(exc))
             await msg.nak(delay=redelivery_delay(msg.metadata.num_delivered or 1))
             return
         if not queued and msg.subject == task.follow_up_subject("due"):

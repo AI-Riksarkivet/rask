@@ -596,7 +596,8 @@ spec:
 - { name: OTEL_EXPORTER_OTLP_COMPRESSION, value: "gzip" }
 - { name: OTEL_TRACES_SAMPLER, value: "always_on" }
 - { name: OTEL_PROPAGATORS, value: "tracecontext" }
-- { name: OTEL_PYTHON_DISABLED_INSTRUMENTATIONS, value: "fastapi,sqlalchemy" }
+- { name: OTEL_PYTHON_DISABLED_INSTRUMENTATIONS, value: "fastapi,sqlalchemy,system_metrics" }
+- { name: OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED, value: "true" }
 - { name: OTEL_SEMCONV_STABILITY_OPT_IN, value: "http" }
 - { name: OTEL_RESOURCE_ATTRIBUTES, value: "{{ include "rask.otelResourceAttrs" $root }}" }
 {{- end -}}

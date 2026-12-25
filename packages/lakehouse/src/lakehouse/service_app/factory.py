@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.routing import APIRoute, iter_route_contexts
 from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.instrumentation.system_metrics import SystemMetricsInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -93,6 +94,26 @@ def _trace_every_request(app: FastAPI) -> None:
     # The mark the instrumentation (0.66b2) sets on an app it has instrumented; it offers no public answer for one app.
     if not getattr(app, "_is_instrumented_by_opentelemetry", False):
         FastAPIInstrumentor.instrument_app(app, excluded_urls=_PROBE_URL, exclude_spans=["receive", "send"])
+
+
+#: What a process says of itself, each figure with the states it is split by. The instrumentation's own default (0.66b2) also
+#: reads the whole host, which is the node's to report.
+_PROCESS_FIGURES: Final[frozendict[str, list[str] | None]] = frozendict(
+    {
+        "process.memory.usage": None,
+        "process.cpu.time": ["user", "system"],
+        "process.thread.count": None,
+        "process.open_file_descriptor.count": None,
+        "cpython.gc.collections": None,
+    }
+)
+
+
+def _measure_the_process() -> None:
+    """Export this process's memory, processor time, threads, open files and garbage collections. Later calls do nothing."""
+    instrumentor = SystemMetricsInstrumentor(config=dict(_PROCESS_FIGURES))
+    if not instrumentor.is_instrumented_by_opentelemetry:
+        instrumentor.instrument()
 
 
 def _served(
@@ -219,6 +240,7 @@ def build_service_app(
     setup_logging()
     configure_audit(enabled=audit_enabled)
     _forbid_migrations_on_read()
+    _measure_the_process()
     app = _UncachedApp(
         title=title,
         version=version,

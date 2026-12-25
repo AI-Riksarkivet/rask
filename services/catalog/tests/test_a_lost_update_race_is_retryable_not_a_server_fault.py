@@ -9,6 +9,8 @@ from pathlib import Path
 import pyarrow as pa
 import pytest
 from lance_namespace import CreateNamespaceRequest, UpdateTableRequest, connect
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.commits import captured, commit_stamped
@@ -49,7 +51,8 @@ def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
-def test_a_delete_planned_on_a_version_another_writer_passed_plans_again_and_lands(table: DoorTable) -> None:
+def test_a_delete_planned_on_a_version_another_writer_passed_plans_again_and_lands(table: DoorTable, spans: InMemorySpanExporter) -> None:
+    """The plan that came too late is a lost race in the trace too, and no failure."""
     opened = table.open(StorageOptions())
     update_table(table, StorageOptions(), UpdateTableRequest(id=TABLE_ID, updates=[["v", "7"]]), transaction_properties=STAMP)
 
@@ -63,3 +66,5 @@ def test_a_delete_planned_on_a_version_another_writer_passed_plans_again_and_lan
 
     landed = table.open(StorageOptions()).to_table()
     assert (version, sorted(landed.column("id").to_pylist()), set(landed.column("v").to_pylist())) == (3, [2, 3], {7})
+    planned = [span for span in spans.get_finished_spans() if span.name == "catalog.write delete"]
+    assert [((span.attributes or {})["lance.catalog.attempt"], span.status.status_code) for span in planned] == [(1, StatusCode.UNSET), (2, StatusCode.UNSET)]

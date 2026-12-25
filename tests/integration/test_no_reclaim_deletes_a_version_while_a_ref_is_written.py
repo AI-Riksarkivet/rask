@@ -18,6 +18,7 @@ import psycopg
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
+from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
@@ -35,6 +36,7 @@ from maintenance.services.expiry import DatasetResult
 from maintenance.services.naming import policy_owners
 from maintenance.services.plan import PlanContext
 from tests import seeding
+from tests.ended_traces import ended_traces
 from tests.integration.maintenance_vend_doors import CATALOG_URL, described_by, maintain_tier_door
 from tests.postgres_server import PostgresDatabase
 
@@ -170,7 +172,8 @@ def _past_the_holds_first_take(estate: _Estate, database_url: str) -> None:
 def test_a_reclaim_that_outlasts_one_hold_refuses_a_tag_on_a_version_it_deletes(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """A pass may run for longer than a hold lasts, so it has to renew its hold for as long as it deletes.
+    """A pass may run for longer than a hold lasts, so it has to renew its hold for as long as it deletes, each time in the
+    pass's own trace.
 
     A hold lasts two seconds here, and the tag is asked for after that and before the deletion.
     """
@@ -186,10 +189,18 @@ def test_a_reclaim_that_outlasts_one_hold_refuses_a_tag_on_a_version_it_deletes(
 
     monkeypatch.setattr(lance.LanceDataset, "cleanup_old_versions", _a_cleanup_past_its_first_hold)
 
-    result = estate.swept()
+    with ended_traces() as traces:
+        result = estate.swept()
 
     assert (asked, result.error, result.old_versions_removed) == ([(409, 14)], None, 2), result
     assert "kept" not in lance.dataset(estate.location, storage_options=estate.key.in_clear()).tags.list()
+    (of_the_pass,) = [root for root in traces.roots() if root.name == "maintenance.expire_versions"]
+    assert (bool(_renewals(traces.under(of_the_pass))), _renewals(traces.roots())) == (True, [])
+
+
+def _renewals(spans: list[ReadableSpan]) -> list[ReadableSpan]:
+    """The spans of the statements that renewed a hold."""
+    return [span for span in spans if str((span.attributes or {}).get("db.statement")).startswith("UPDATE rask.history_holds")]
 
 
 @pytest.mark.parametrize("kept_by", [{"cleanup_enabled": False}, {"retention_days": 30}], ids=["a-hold", "a-longer-retention"])

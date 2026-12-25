@@ -17,7 +17,8 @@ import logging
 import ssl
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from enum import StrEnum
 from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
@@ -25,11 +26,13 @@ from urllib.parse import urlsplit
 import httpx
 import jwt
 from lance_namespace import ServiceUnavailableError, UnauthenticatedError
+from opentelemetry import metrics
 from pydantic import AfterValidator, BaseModel, ConfigDict, InstanceOf, SkipValidation, ValidationError
 
 from lakehouse.governed.projected_token import read_token_file
 from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.paced_refetch import PacedRefetch, Turn
+from lakehouse.process.turns import loop_turn, turn_failed
 
 
 _DISCOVERY_SUFFIX = "/.well-known/openid-configuration"
@@ -105,6 +108,23 @@ class _Provider(BaseModel):
 
 
 log = logging.getLogger(__name__)
+
+_failed_fetches = metrics.get_meter("lance.oidc").create_counter(
+    "oidc.fetch.failed",
+    unit="{fetch}",
+    description="Fetches of an issuer's discovery document and signing keys, or of its keys alone, that brought no key to use, by configured"
+    " issuer, whether the background refresh or a request made them. The keys held before go on verifying tokens.",
+)
+
+
+@contextmanager
+def _counting_a_failure(configured_issuer: str) -> Generator[None]:
+    """Count the fetch the block makes as failed when it raises."""
+    try:
+        yield
+    except Exception:
+        _failed_fetches.add(1, {"issuer": configured_issuer})
+        raise
 
 
 def claimed_issuer(token: str) -> str | None:
@@ -293,6 +313,9 @@ class OIDCVerifier:
         # A count orders the fetches, since two may begin within one tick of the clock.
         self._fetches_begun = itertools.count()
         self._install_lock = threading.Lock()
+        for iss in self._issuers:
+            # Without a 0 to rise from, an alert on the counter's increase would miss an issuer's first failure.
+            _failed_fetches.add(0, {"issuer": iss})
 
     @staticmethod
     def _pace(clock: Callable[[], float]) -> PacedRefetch[_Provider]:
@@ -320,7 +343,8 @@ class OIDCVerifier:
             return held
         with self._discovery_paces[configured_issuer].turn(join_seconds=REFRESH_FLIGHT_WAIT_SECONDS) as turn:
             if turn.fetches and turn.flight is not None:
-                turn.flight.landed = self._install(configured_issuer, self._fetch(configured_issuer))
+                with _counting_a_failure(configured_issuer):
+                    turn.flight.landed = self._install(configured_issuer, self._fetch(configured_issuer))
         if (unavailable := _unavailable(turn)) is not None:
             raise ProviderUnavailableError(unavailable)
         landed = turn.flight.landed if turn.flight is not None else None
@@ -448,11 +472,14 @@ class OIDCVerifier:
         failures: list[tuple[str, str]] = []
         for configured in self._issuers:
             try:
-                self._install(configured, self._fetch(configured))
+                with _counting_a_failure(configured):
+                    self._install(configured, self._fetch(configured))
             except ProviderUnavailableError as exc:
+                turn_failed(type(exc))
                 failures.append((configured, str(exc)))
             except Exception as exc:  # a defect, which the background loop must outlive
                 log.exception("oidc_refresh_unexpected_failure", extra={"issuer": configured})
+                turn_failed(type(exc))
                 failures.append((configured, f"{type(exc).__name__}: {exc}"))
         return failures
 
@@ -460,7 +487,9 @@ class OIDCVerifier:
         """Run `refresh` on `threads` every `cache_ttl` seconds until cancelled; a failed fetch is logged."""
         while True:
             await asyncio.sleep(self._ttl)
-            for issuer, reason in await threads.run(self.refresh):
+            with loop_turn():
+                failures = await threads.run(self.refresh)
+            for issuer, reason in failures:
                 log.warning("oidc_refresh_failed_serving_held_keys", extra={"issuer": issuer, "reason": reason})
 
     def _provider_for(self, token: str) -> _Provider:
@@ -498,9 +527,11 @@ class OIDCVerifier:
             if turn.fetches and turn.flight is not None:
                 base = self._held.get(issuer, provider)
                 began = self._begin_fetch()
-                turn.flight.landed = self._install(
-                    issuer, _Provider(spec=base.spec, jwks_uri=base.jwks_uri, algorithms=base.algorithms, keys=self._fetch_keys(base.jwks_uri), began=began)
-                )
+                with _counting_a_failure(issuer):
+                    keys = self._fetch_keys(base.jwks_uri)
+                    turn.flight.landed = self._install(
+                        issuer, _Provider(spec=base.spec, jwks_uri=base.jwks_uri, algorithms=base.algorithms, keys=keys, began=began)
+                    )
         if (unavailable := _unavailable(turn)) is not None:
             raise ProviderUnavailableError(unavailable)
         landed = turn.flight.landed if turn.flight is not None else None

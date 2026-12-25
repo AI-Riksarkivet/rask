@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from lakehouse.database import Database
 from lakehouse.lancekit import table_layout
+from lakehouse.process.turns import loop_turn
 from lakehouse.records import table_rows
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.naming import claimed_location
@@ -144,6 +145,7 @@ class StoreEvents:
                 return task
         return None
 
+    @loop_turn()  # here and not around the event, since most events are answered from memory and read nothing
     async def _claimed(self, root: str) -> Task | None:
         """The pass of the table whose row holds the store key `root`, or `None`.
 

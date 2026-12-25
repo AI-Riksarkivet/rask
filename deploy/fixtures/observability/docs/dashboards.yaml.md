@@ -10,19 +10,18 @@ perses.config.provisioning.folders (see values.yaml); Perses loads the Project +
 on startup and reconciles them every provisioning interval. Queries target the default
 `greptimedb` Prometheus datasource.
 
-ONE project ("rask"), five dashboards — the estate is one platform under one release, so one
+ONE project ("rask"), seven dashboards — the estate is one platform under one release, so one
 project holds them all:
   fleet-red    — rask's fleet RED view (OTLP http.server metrics from `opentelemetry-instrument`)
   service-flow — per-service activity, the events the catalog owes the bus, and the events that did not reach it
-  maintenance  — the 120s maintenance sweep: coverage, refusals, and what it RECLAIMED
+  processes    — what each service's process uses, the dependencies that do not answer it, and the telemetry it lost
+  commits      — the catalog's commits, its conflicts, the wait for a table's turn, and the database's time
+  maintenance  — the worker's passes: the tasks it ended, the refusals, and what it RECLAIMED
   storage      — the object store under the lakehouse, as Lance in each service meets it
   messaging    — publishes, deliveries and each fixed timer's turns
 
 Gated on observability.enabled ALONE, matching Chart.yaml's `condition: observability.enabled`
-on the perses dependency — so the dashboards exist exactly when Perses does. (Both charts
-previously wrapped this in `index .Values "perses" "enabled" | default true`, which is the
-boolean form of the swallow-an-explicit-value trap: `false | default true` is true, so the
-knob never worked, and no `perses.enabled` key exists to drive it.)
+on the perses dependency — so the dashboards exist exactly when Perses does.
 
 NB: Perses `seriesNameFormat` uses {{`{{label}}`}} syntax — escaped here so Helm emits the
 literal braces instead of evaluating them as template actions.

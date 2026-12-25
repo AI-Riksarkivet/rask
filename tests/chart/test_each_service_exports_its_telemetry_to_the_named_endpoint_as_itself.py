@@ -23,9 +23,11 @@ _NAMED = (
     "--set-string", f"observability.identity.audience={_AUDIENCE}",
     "--set-string", "observability.logLevel=WARNING",
 )  # fmt: skip
-#: How the SDK samples, joins, packs and sends what a service records. The app instruments FastAPI and SQLAlchemy itself.
+#: How the SDK samples, joins, packs, sends and counts what a service records. The app instruments FastAPI, SQLAlchemy and
+#: its own process itself.
 _SDK = {
-    "OTEL_PYTHON_DISABLED_INSTRUMENTATIONS": "fastapi,sqlalchemy",
+    "OTEL_PYTHON_DISABLED_INSTRUMENTATIONS": "fastapi,sqlalchemy,system_metrics",
+    "OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED": "true",
     "OTEL_TRACES_SAMPLER": "always_on",
     "OTEL_PROPAGATORS": "tracecontext",
     "OTEL_EXPORTER_OTLP_COMPRESSION": "gzip",
@@ -92,6 +94,8 @@ def test_each_image_that_exports_names_its_own_build_as_the_version_and_sends_at
     assert {workload: {name: env.get(name) for name in named} for workload, env in exporting.items()} == dict.fromkeys(
         ("Deployment/rask-catalog", "Deployment/rask-maintenance-worker", "Deployment/rask-operator"), named
     )
+    # Without it the Go SDK counts nothing it loses. The Python SDK's own switch is in `_SDK`.
+    assert exporting["Deployment/rask-operator"].get("OTEL_GO_X_OBSERVABILITY") == "true"
 
 
 def _exporting(docs: Iterable[dict[str, Any]]) -> dict[str, dict[str, str | None]]:

@@ -27,6 +27,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.rows import TimerWindowRow as Row
 from lakehouse.database import Database, SessionLock
+from lakehouse.process.turns import turn_failed, turn_trace
 
 
 log = logging.getLogger(__name__)
@@ -165,7 +166,13 @@ class Timer:
             await asyncio.sleep(turn.wait)
 
     async def turn(self) -> Turn:
-        """Run the work if this replica takes the timer's lock and claims the current window."""
+        """Run the work if this replica takes the timer's lock and claims the current window, all in one trace."""
+        with turn_trace(f"timer {self.name}", {"timer": self.name}) as span:
+            turn = await self._taken()
+            span.set_attribute("outcome", turn.outcome.value)
+            return turn
+
+    async def _taken(self) -> Turn:
         if self._held():
             log.info("timer_held", extra={"timer": self.name})
             return self._ended(Outcome.HELD, None, self._period)
@@ -217,6 +224,7 @@ class Timer:
     def _how_it_ended(self, work: asyncio.Future[object]) -> Outcome:
         if work.cancelled():
             log.error("timer_lock_lost", extra={"timer": self.name})
+            turn_failed(asyncio.CancelledError)
             return Outcome.FAILED
         error = work.exception()
         if error is None:
@@ -225,6 +233,7 @@ class Timer:
             # A native library's panic is no Exception: it ends the loop, and the supervisor ends the process.
             raise error
         log.error("timer_work_failed", extra={"timer": self.name}, exc_info=error)
+        turn_failed(type(error))
         return Outcome.FAILED
 
     def _served_elsewhere(self, window: _Window, *, served: datetime | None, ran_here: bool) -> Turn:
@@ -241,6 +250,7 @@ class Timer:
 
     def _unread(self, exc: LanceNamespaceError | psycopg.Error) -> Turn:
         log.warning("timer_claim_unread", extra={"timer": self.name, "error": str(exc)[:300]}, exc_info=exc)
+        turn_failed(type(exc))
         return self._ended(Outcome.UNREAD, None, min(self._period, _RETRY_SECONDS))
 
     def _ended(self, outcome: Outcome, window: datetime | None, wait: float) -> Turn:

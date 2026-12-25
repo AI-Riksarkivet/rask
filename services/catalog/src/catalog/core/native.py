@@ -4,10 +4,10 @@ from typing import Any
 
 from lance_namespace import LanceNamespace, UnsupportedOperationError
 from opentelemetry import trace
-from opentelemetry.trace import StatusCode
 
 from catalog.core.lance_refusals import refuses_the_query
 from lakehouse.problems.ns_errors import answers_as_fault, as_unsupported_if_stub
+from lakehouse.process.spans import mark_failed
 
 
 #: `DirectoryNamespace` takes these requests as a dict, and raises a `TypeError` on the model its other methods take.
@@ -47,8 +47,7 @@ def call(ns: LanceNamespace, method_name: str, *args: object) -> Any:  # noqa: A
         except Exception as exc:
             translated = as_unsupported_if_stub(exc)
             if answers_as_fault(translated) and not (method_name in _QUERY_METHODS and refuses_the_query(translated)):
-                span.set_status(StatusCode.ERROR, type(translated).__name__)
-                span.set_attribute("error.type", type(translated).__name__)
+                mark_failed(span, type(translated))
             if translated is exc:
                 raise
             raise translated from exc

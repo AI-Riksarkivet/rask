@@ -401,9 +401,10 @@ credential entry point `rask_service_account` (`lakehouse.governed.otlp_identity
 governance trail rides the same export under the `lance.audit` instrumentation scope.
 
 **The trail's records are counted as they are emitted, so a store can tell when it lost some.** The records ride the
-log export, which is not lossless: a full export queue, a process killed before its batch left, or a gateway whose
-retries ran out each drop records without a word, and a record is the only account of who granted a tuple or was
-refused. Each service therefore also counts every record it emits on the metric export, as `audit.records`
+log export, which is not lossless: a full export queue, a gateway that refuses an export or does not answer it, or a
+process killed before its batch left each drop records. The SDK counts all but the last, and the alert `TelemetryLost`
+reads those counters, but they do not say which records were lost, and a record is the only account of who granted a tuple
+or was refused. Each service therefore also counts every record it emits on the metric export, as `audit.records`
 (`audit_records_total` in a Prometheus-shaped store) by `action` and `outcome`. The trail is whole over a window when
 the gateway admitted as many records to it as the services counted, and `audit.id` tells a record stored twice from two
 events. The gateway therefore counts the audit records it
@@ -435,9 +436,11 @@ evaluator. The store must meet the audit store's contract in `chart/values.yaml`
 | **Alertmanager** | v0.28.0 | `observability-alertmanager:9093` | Groups and holds firing alerts (no receiver: pages nowhere) |
 
 **App instrumentation:** the chart launches each lakehouse service under `opentelemetry-instrument`
-when telemetry is on, so each service roots or continues the trace of every request the cluster route hands it. It wires both **traces** and **RED
-metrics**: the FastAPI/HTTPX instrumentation emits `http.server.*`/`http.client.*` request count,
-duration, and active-request metrics automatically. Every service exports plain OTLP/HTTP to the
+when telemetry is on, which wires the SDK, the logs and the HTTP clients. The app factory instruments the rest: each
+request the cluster route hands the service is rooted or continued as one trace with its database statements in it, and
+the process measures itself. Each turn of a background loop is a trace of its own, and a health read of a dependency is
+in none and in no `http.client.*` figure. Which figure answers which question: [the operators'
+guide](../OPERATORS.md#which-figure-answers-which-question). Every service exports plain OTLP/HTTP to the
 gateway (`OTEL_EXPORTER_OTLP_ENDPOINT` when `observability.enabled=true`) and names
 no store; the gateway adds whatever its store needs. When the toggle is off the env vars are absent and
 instrumentation is a no-op. Standard OTLP throughout; OTel-Arrow is not used (the Python SDK lacks OTAP support).

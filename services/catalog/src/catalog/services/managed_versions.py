@@ -41,6 +41,7 @@ from catalog.core.scan_bounds import rows_a_batch_reading
 from catalog.core.vending import labelled_fields
 from catalog.services import (
     client_fragments,
+    commit_attempts,
     commit_rows,
     commit_turns,
     committed_files,
@@ -51,6 +52,7 @@ from catalog.services import (
     row_versions,
     table_claims,
 )
+from catalog.services.commit_attempts import Ending, WrittenBy
 from catalog.services.tables import commits, versions
 from lakehouse.lancekit import features, manifest_names
 from lakehouse.lancekit.auto_cleanup import AUTO_CLEANUP_PREFIX
@@ -58,6 +60,7 @@ from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.lancekit.features import CREATE_FORMAT, table_file_format
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.naming import PLATFORM_PREFIX, is_canonical_uuid
+from lakehouse.problems.ns_errors import TransactionRolledBackError
 from lakehouse.records import base_registry
 from lakehouse.records.committed_files import CommittedFiles
 from lakehouse.storage.options import StorageOptions
@@ -268,6 +271,7 @@ def stage(ref: CommitRef, so: StorageOptions, request: CreateTableVersionRequest
     # Checked only now, because the error names the transaction, which had to be read first.
     if request.version <= latest:
         _discard(location, so, detached_id, finalize_id)
+        commit_attempts.record(WrittenBy.CLIENT, _counted_as(operation, creates=ref.branch is None and request.version == 1), Ending.LOST)
         raise VersionTakenError(
             f"commit refused: version {request.version} is taken, the latest version is {latest}; stage the commit again on it",
             transaction_uuid=transaction.uuid,
@@ -1513,6 +1517,11 @@ def lineage_operation(staged: StagedVersion) -> str:
     return lineage_emit.CREATE_TABLE if staged.creates else LINEAGE_OPERATION[staged.operation]
 
 
+def _counted_as(operation: str, *, creates: bool) -> str:
+    """The operation an attempt is counted under. A lost race is counted before `operation` is judged, so it may be any text."""
+    return lineage_emit.CREATE_TABLE if creates else LINEAGE_OPERATION.get(operation, commit_attempts.OTHER)
+
+
 def _discard(location: str, so: StorageOptions, *ids: int) -> None:
     for planted in ids:
         table_objects.discard_detached_manifest(location, so, planted)
@@ -1563,26 +1572,37 @@ def finalize(
     except BaseException:
         refuse(staged, so)
         raise
+    _count(staged, Ending.LANDED)
     _delete_staged(staged, so)
     return response
 
 
-def forget_unlanded_author(table: table_claims.DoorTable, staged: StagedVersion, so: StorageOptions) -> None:
-    """Delete the author recorded for a commit whose finalize failed.
+def settle_failure(table: table_claims.DoorTable, staged: StagedVersion, so: StorageOptions, *, failure: Exception) -> None:
+    """Delete the author recorded for a commit whose finalize failed, and count the commit if it landed or lost the race.
 
-    The record stays when the table has exactly the judged manifest at that version, since the commit then went through and
-    only its answer was lost. The digest is compared because another writer can read the transaction's uuid and use it. The
-    record also stays, with a warning in the log, when the store or the database fails.
+    The commit went through when the table has exactly the judged manifest at that version: only its answer was lost, or the
+    store answered a conflict for a put it had already taken. The record stays then. The digest is compared because another
+    writer can read the transaction's uuid and use it. When the store or the database fails, the record stays, with a
+    warning in the log, and nothing is counted.
     """
     try:
-        if commits.committed_manifest_digest(staged.location, so, staged.version) == staged.manifest_digest:
-            return
-        table.forget_author(staged.transaction.uuid, version=staged.version)
+        landed = commits.committed_manifest_digest(staged.location, so, staged.version) == staged.manifest_digest
+        if not landed:
+            table.forget_author(staged.transaction.uuid, version=staged.version)
     except (OSError, LanceNamespaceError) as exc:
         log.warning(
             "commit_author_unforgotten",
             extra={"table": table.segments, "transaction": staged.transaction.uuid, "version": staged.version, "error": str(exc)[:300]},
         )
+        return
+    if landed:
+        _count(staged, Ending.LANDED)
+    elif isinstance(failure, ConcurrentModificationError) and not isinstance(failure, (table_claims.TableChangedError, TransactionRolledBackError)):
+        _count(staged, Ending.LOST)
+
+
+def _count(staged: StagedVersion, ending: Ending) -> None:
+    commit_attempts.record(WrittenBy.CLIENT, _counted_as(staged.operation, creates=staged.creates), ending)
 
 
 def _delete_staged(staged: StagedVersion, so: StorageOptions) -> None:

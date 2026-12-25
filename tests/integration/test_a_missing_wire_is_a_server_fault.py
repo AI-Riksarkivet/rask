@@ -20,6 +20,7 @@ from lance_namespace import InternalError, LanceNamespace
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from tests.app_state import app_of
+from tests.ended_traces import ended_traces, failure_of
 from tests.governed_catalog import ROWS
 
 
@@ -228,7 +229,9 @@ def test_the_estate_warehouse_task_counts_a_failed_try_by_whether_a_dependency_a
     tries = _Tries()
     task = _held_tries(real_ns_client, monkeypatch, tries)
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.WARNING), ended_traces() as traces:
         task()
+        turns = [failure_of(root) for root in traces.roots() if root.name.startswith("loop ")]
 
     assert (len(calls), tries.counted, _logged(caplog)) == (3, [{"lance.catalog.kind": kind}] * 2, [(kind, True), (kind, False)])
+    assert turns == [type(raised).__name__, type(raised).__name__, None], "a try is not one trace, failed as the try was"

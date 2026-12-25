@@ -22,6 +22,7 @@ from time import monotonic
 from typing import Final, cast
 
 import psycopg
+from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict, PrivateAttr, SkipValidation
 from sqlalchemy import Column, DateTime, ForeignKey, Index, Text, Uuid, func, literal, text
 from sqlalchemy import exc as sa_exc
@@ -290,7 +291,15 @@ class TableHistory(BaseModel):
         asked = monotonic()
         hold = Hold(token=self.take(work))
         stopped = threading.Event()
-        keeper = threading.Thread(target=self._keep, args=(hold, stopped), kwargs={"asked": asked}, name=f"history-hold-{self.table_uuid}", daemon=True)
+        span = trace.get_current_span()
+
+        def keep_in_this_trace() -> None:
+            # Of the caller's context the thread takes the span alone. With the request's commit mark, a renewal after the
+            # request's deadline would be refused and the hold lost, while the work under it still runs.
+            with trace.use_span(span, record_exception=False, set_status_on_exception=False):
+                self._keep(hold, stopped, asked=asked)
+
+        keeper = threading.Thread(target=keep_in_this_trace, name=f"history-hold-{self.table_uuid}", daemon=True)
         keeper.start()
         try:
             yield hold

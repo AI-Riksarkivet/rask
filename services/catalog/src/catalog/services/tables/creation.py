@@ -40,15 +40,16 @@ from lance_namespace import (
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
 
-from catalog.core import encoding, manifest_bytes, native, primary_keys, provenance_guard
+from catalog.core import encoding, lineage_emit, manifest_bytes, native, primary_keys, provenance_guard
 from catalog.core.config import shared_lance_session
 from catalog.core.lance_refusals import write_schema_errors
 from catalog.core.modes import CreateMode
 from catalog.core.namespace import disarm_commit_path_cleanup
 from catalog.core.provenance_stamp import declare_dataset_id
 from catalog.core.table_objects import RESERVED_MARKER, dataset_fs, delete_table_object, holds_a_version
-from catalog.services import commit_rows, committed_files, contracts, table_bases, table_claims, table_rows
-from catalog.services.tables.commits import commit_stamped, forget_unlanded_author
+from catalog.services import commit_attempts, commit_rows, committed_files, contracts, table_bases, table_claims, table_rows
+from catalog.services.commit_attempts import Ending, WrittenBy
+from catalog.services.tables.commits import commit_stamped, forget_unlanded_author, writing_data
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.lancekit.features import CREATE_FILE_VERSION, CREATE_FORMAT, manifest_base_path_refs
@@ -806,22 +807,24 @@ def _write_blob_into(
             _claim_directories(claims, owed, entries)
             claim = base_registry.claim_bases(claims.database, location, entries)
         _before_commit(before_commit, location, table_uuid, file_commit=file_commit)
-        dataset = _write_blob(
-            _stamped(table, properties),
-            location,
-            so,
-            ns=ns,
-            segments=segments,
-            external_blob_bases=external_blob_bases,
-            data_bases=own_bases,
-            properties=properties,
-            transaction_properties=transaction_properties,
-            before_put=record.before_put if record is not None else None,
-        )
+        with writing_data(lineage_emit.CREATE_TABLE, attempt=1):
+            dataset = _write_blob(
+                _stamped(table, properties),
+                location,
+                so,
+                ns=ns,
+                segments=segments,
+                external_blob_bases=external_blob_bases,
+                data_bases=own_bases,
+                properties=properties,
+                transaction_properties=transaction_properties,
+                before_put=record.before_put if record is not None else None,
+            )
     except BaseException as exc:
         if record is not None:
             record.settle_failure(exc)
         if isinstance(exc, TableAlreadyExistsError) and holds_a_version(location, so):
+            commit_attempts.record(WrittenBy.CATALOG, lineage_emit.CREATE_TABLE, Ending.LOST)
             if claims is not None:
                 table_claims.settle_the_create(claims.database, owed)
             raise TableAlreadyExistsError(f"Table already exists: {'$'.join(segments)}") from exc
@@ -831,6 +834,7 @@ def _write_blob_into(
             with write_schema_errors():
                 raise
         raise InternalError("the table's first write panicked in Lance; the create was rolled back and may be retried") from exc
+    commit_attempts.record(WrittenBy.CATALOG, lineage_emit.CREATE_TABLE, Ending.LANDED)
     _record_written(claims, location, so, written=dataset, table_uuid=table_uuid)
     if claims is not None:
         table_claims.settle_the_create(claims.database, owed)

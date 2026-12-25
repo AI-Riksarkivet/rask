@@ -14,6 +14,7 @@ from typing import Any, Final
 
 import uvicorn
 from fastapi import FastAPI
+from opentelemetry import metrics
 from uvicorn.protocols.http.h11_impl import H11Protocol
 from uvicorn.server import ServerState
 
@@ -28,6 +29,20 @@ BEAT_SECONDS: Final = 1.0
 #: How old the last beat may be before `/livez` fails.
 STALE_SECONDS: Final = 30.0
 _POLL_SECONDS: Final = 0.05
+#: Histogram bounds in seconds, from a loop that turns freely to one held for a third of `STALE_SECONDS`.
+_DELAY_BOUNDS: Final = (0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10)
+
+
+def _delay_histogram(meter: metrics.Meter) -> metrics.Histogram:
+    return meter.create_histogram(
+        "eventloop.delay",
+        unit="s",
+        description="How late the process's event loop came back from a one-second sleep: a blocking call on the loop, or too little processor time.",
+        explicit_bucket_boundaries_advisory=list(_DELAY_BOUNDS),
+    )
+
+
+_DELAY = _delay_histogram(metrics.get_meter("lance.app"))
 
 
 class LoopBeat:
@@ -41,10 +56,13 @@ class LoopBeat:
         self._at = monotonic()
 
     async def run(self) -> None:
-        """Mark a beat every `BEAT_SECONDS` until cancelled."""
+        """Mark a beat every `BEAT_SECONDS` until cancelled, and record how late each came."""
         while True:
             self.mark()
+            slept = monotonic()
             await asyncio.sleep(BEAT_SECONDS)
+            # uvloop 0.23.0 keeps whole milliseconds and may wake just early; the SDK warns on a negative value and drops it.
+            _DELAY.record(max(0.0, monotonic() - slept - BEAT_SECONDS))
 
     def alive(self) -> bool:
         """Whether the last beat is younger than `STALE_SECONDS`."""

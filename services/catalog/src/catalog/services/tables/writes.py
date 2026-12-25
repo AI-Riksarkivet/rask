@@ -34,14 +34,15 @@ from lance_namespace import (
 from catalog.core import blobs, formats, primary_keys, provenance_guard
 from catalog.core.expression_bounds import lone_literal_or_column, refuse_unbounded_expressions
 from catalog.core.expression_reads import refuse_a_scan_past_the_budget
-from catalog.core.lance_refusals import caller_sql, write_schema_errors
+from catalog.core.lance_refusals import caller_sql, lost_to_other_writers, write_schema_errors
 from catalog.core.modes import InsertMode
 from catalog.core.namespace import disarm_commit_path_cleanup
-from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY
+from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY, OPERATION_PROPERTY
 from catalog.core.version_retention import recorded_branch
-from catalog.services import commit_authors, committed_files, table_claims
+from catalog.services import commit_attempts, commit_authors, committed_files, table_claims
 from catalog.services.cast_size import bytes_after_cast
-from catalog.services.tables.commits import KeyFence, NothingStaged, captured, commit_stamped
+from catalog.services.commit_attempts import Ending, WrittenBy
+from catalog.services.tables.commits import KeyFence, NothingStaged, captured, commit_stamped, writing_data
 from catalog.services.tables.rewrite_bounds import refuse_a_merge_past_the_budget, refuse_an_update_past_the_budget
 from catalog.services.tables.versions import commit_ref_key
 from lakehouse.arrow_ipc import ArrowBodyError, ArrowBodyTooLargeError, decode_arrow_body, encode_arrow_stream
@@ -411,7 +412,16 @@ def _append(
     """Append rows with Lance's own insert, which may be rebased over other appends, and return the version."""
     table.wait_for_turn(recorded_branch(branch))
     table.file_pending_commit()
-    dataset.insert(rows, mode=InsertMode.APPEND.value, transaction_properties=transaction_properties)
+    operation = transaction_properties.get(OPERATION_PROPERTY, commit_attempts.OTHER)
+    try:
+        # Lance commits in the same call and does not tell how often it tried, so all its tries are one attempt here.
+        with writing_data(operation, attempt=1):
+            dataset.insert(rows, mode=InsertMode.APPEND.value, transaction_properties=transaction_properties)
+    except OSError as exc:
+        if lost_to_other_writers(exc):
+            commit_attempts.record(WrittenBy.CATALOG, operation, Ending.GAVE_UP)
+        raise
+    commit_attempts.record(WrittenBy.CATALOG, operation, Ending.LANDED)
     version = int(dataset.version)
     transaction = committed_files.record_landed(table.record_committed_files, dataset, table_location=table.location, branch=recorded_branch(branch), so=so)
     author = transaction_properties.get(AUTHOR_PROPERTY)

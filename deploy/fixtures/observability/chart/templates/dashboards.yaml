@@ -42,7 +42,7 @@ data:
           "latencyP95": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "p95 latency (ms)" },
+              "display": { "name": "p95 latency" },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" }, "yAxis": { "format": { "unit": "seconds" } } } },
               "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
                 "query": "histogram_quantile(0.95, sum by (service_name, le) (rate(http_server_request_duration_seconds_bucket[5m])))",
@@ -353,6 +353,168 @@ data:
                 { "x": 0, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/egress" } },
                 { "x": 12, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/ingress" } },
                 { "x": 0, "y": 8, "width": 24, "height": 8, "content": { "$ref": "#/spec/panels/timers" } }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  processes.json: |
+    {
+      "kind": "Dashboard",
+      "metadata": { "name": "processes", "project": "rask" },
+      "spec": {
+        "display": { "name": "rask Processes — what each service uses, and who does not answer it", "description": "One line for each pod: its memory, its processor time and how late its event loop runs. Below them, the dependencies that do not answer a pod, and the telemetry it lost." },
+        "duration": "6h",
+        "panels": {
+          "memory": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Memory", "description": "What the process holds in memory (resident), the library files it has mapped among them. The pod's limit counts only part of those files: a catalog at rest read about 420 MiB here and 300 MiB against its limit." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" }, "yAxis": { "format": { "unit": "bytes" } } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "max by (service_name, k8s_pod_name) (process_memory_usage_bytes)", "seriesNameFormat": {{ "{{service_name}} {{k8s_pod_name}}" | quote }} } } } } ]
+            }
+          },
+          "cpu": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Processor time", "description": "Seconds of processor time a second, so 1 is one whole core." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "sum by (service_name, k8s_pod_name) (rate(process_cpu_time_seconds_total[5m]))", "seriesNameFormat": {{ "{{service_name}} {{k8s_pod_name}}" | quote }} } } } } ]
+            }
+          },
+          "loop": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Event loop delay, p99", "description": "How much later than asked the process's event loop woke. Every request of the pod waits this long at each step, so a line above a tenth of a second means that something blocks the loop." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" }, "yAxis": { "format": { "unit": "seconds" } } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "histogram_quantile(0.99, sum by (le, service_name, k8s_pod_name) (rate(eventloop_delay_seconds_bucket[5m])))", "seriesNameFormat": {{ "{{service_name}} {{k8s_pod_name}}" | quote }} } } } } ]
+            }
+          },
+          "gc": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Garbage collections", "description": "By generation. Many of the oldest one, with memory that does not fall, is a process that holds on to what it makes." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "sum by (service_name, cpython_gc_generation) (rate(cpython_gc_collections_total[5m]))", "seriesNameFormat": {{ "{{service_name}} generation {{cpython_gc_generation}}" | quote }} } } } } ]
+            }
+          },
+          "dependencies": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Dependencies that answer", "description": "1 while the dependency answers this pod's health read, 0 while it does not. Read per pod: one pod at 0 is that pod's network, all of them at 0 is the dependency." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "min by (service_name, k8s_pod_name, dependency) (dependency_answering)", "seriesNameFormat": {{ "{{service_name}} {{dependency}} {{k8s_pod_name}}" | quote }} } } } } ]
+            }
+          },
+          "lost": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Spans and log records lost", "description": "What a service made and no store has: dropped on a full queue, or sent to a gateway that did not answer. The alert TelemetryLost reads these counters and the refused exports." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "sum by (service_name, error_type) (increase(otel_sdk_processor_span_processed_total{error_type!=\"\"}[15m])) or sum by (service_name, error_type) (increase(otel_sdk_processor_log_processed_total{error_type!=\"\"}[15m])) or sum by (service_name, error_type) (increase(otel_sdk_exporter_span_exported_total{error_type!=\"\"}[15m])) or sum by (service_name, error_type) (increase(otel_sdk_exporter_log_exported_total{error_type!=\"\"}[15m])) or vector(0)", "seriesNameFormat": {{ "{{service_name}} {{error_type}}" | quote }} } } } } ]
+            }
+          },
+          "refused": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Exports the gateway refused", "description": "By the kind of export and the answer: 401 is the service's own token, 503 the gateway. The Python SDK counts what such an export carried as exported, so only its status tells. A refused export of figures loses nothing the next one does not carry." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "sum by (service_name, otel_component_type, http_response_status_code) (increase(otel_sdk_exporter_operation_duration_seconds_count{http_response_status_code=~\"[345]..\"}[15m])) or vector(0)", "seriesNameFormat": {{ "{{service_name}} {{otel_component_type}} {{http_response_status_code}}" | quote }} } } } } ]
+            }
+          }
+        },
+        "layouts": [
+          {
+            "kind": "Grid",
+            "spec": {
+              "display": { "title": "Processes" },
+              "items": [
+                { "x": 0, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/memory" } },
+                { "x": 12, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/cpu" } },
+                { "x": 0, "y": 8, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/loop" } },
+                { "x": 12, "y": 8, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/gc" } },
+                { "x": 0, "y": 16, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/dependencies" } },
+                { "x": 12, "y": 16, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/lost" } },
+                { "x": 0, "y": 24, "width": 24, "height": 8, "content": { "$ref": "#/spec/panels/refused" } }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  commits.json: |
+    {
+      "kind": "Dashboard",
+      "metadata": { "name": "commits", "project": "rask" },
+      "spec": {
+        "display": { "name": "rask Commits — what became of each, and what it waited for", "description": "The catalog's own commits and those of clients, why a door answered 409, the wait for a table's turn, and the database's share." },
+        "duration": "6h",
+        "panels": {
+          "outcomes": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Commits by outcome", "description": "Attempts to make a table's next version, by who wrote the data: the catalog's own doors, or a client's own Lance. `lost` is an attempt another writer came before. `gave_up` is the last attempt of a write whose caller was told to send it again." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "sum by (lance_catalog_writer, lance_catalog_outcome) (rate(catalog_commit_attempts_total[5m]))", "seriesNameFormat": {{ "{{lance_catalog_writer}} {{lance_catalog_outcome}}" | quote }} } } } } ]
+            }
+          },
+          "conflicts": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "409s by reason", "description": "Each answer 409 by the error it names. A write that lost a race and a name that is taken are both 409, and only the error tells them apart." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "sum by (error_type) (rate(problems_answered_total{lance_app_error_code=~\"2|3|5|7|9|14|19|23\"}[5m]))", "seriesNameFormat": {{ "{{error_type}}" | quote }} } } } } ]
+            }
+          },
+          "turn": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Wait for a table's turn, p95", "description": "How long a commit waited while another held the turn of its branch or main. `free`: nobody held it. `waited`: it was let go in time. `outlasted`: it was still held at the deadline. `busy`: too many were waiting already." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" }, "yAxis": { "format": { "unit": "seconds" } } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "histogram_quantile(0.95, sum by (le, lance_catalog_outcome) (rate(catalog_commit_turn_wait_duration_seconds_bucket[5m])))", "seriesNameFormat": {{ "{{lance_catalog_outcome}}" | quote }} } } } } ]
+            }
+          },
+          "database": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Database statements, p95", "description": "By the statement's first word, as the service waited for it. The time a request waits for a connection is not in it." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" }, "yAxis": { "format": { "unit": "seconds" } } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "histogram_quantile(0.95, sum by (le, service_name, db_operation_name) (rate(db_client_operation_duration_seconds_bucket[5m])))", "seriesNameFormat": {{ "{{service_name}} {{db_operation_name}}" | quote }} } } } } ]
+            }
+          },
+          "dberrors": {
+            "kind": "Panel",
+            "spec": {
+              "display": { "name": "Database statements that failed", "description": "By the server's own error code (SQLSTATE), or the driver's error where the server gave none. 40001 and 40P01 are lost races that the service tries again or answers 409." },
+              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
+              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
+                "query": "sum by (service_name, error_type) (rate(db_client_operation_duration_seconds_count{error_type!=\"\"}[5m])) or vector(0)", "seriesNameFormat": {{ "{{service_name}} {{error_type}}" | quote }} } } } } ]
+            }
+          }
+        },
+        "layouts": [
+          {
+            "kind": "Grid",
+            "spec": {
+              "display": { "title": "Commits" },
+              "items": [
+                { "x": 0, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/outcomes" } },
+                { "x": 12, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/conflicts" } },
+                { "x": 0, "y": 8, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/turn" } },
+                { "x": 12, "y": 8, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/database" } },
+                { "x": 0, "y": 16, "width": 24, "height": 8, "content": { "$ref": "#/spec/panels/dberrors" } }
               ]
             }
           }

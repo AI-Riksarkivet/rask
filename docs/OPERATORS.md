@@ -65,6 +65,27 @@ dataset it opens or commits. Add one of these to the value while you look for a 
 - **What uses the memory?** `lance::events::memory=info` logs the peak memory of each write, update and index build, step
   by step. It logs nothing unless the process runs with `LANCE_MEMORY_OBSERVE=1`, which the chart does not set.
 
+### Which figure answers which question
+
+The services and the operator export these to the gateway as themselves: `service.version` names the build, and
+`service.instance.id` tells one process from another (the development gateway adds the pod as `k8s.pod.name`). The names
+are OpenTelemetry's; a Prometheus-shaped store writes `.` as `_` and adds the unit and `_total`. The development
+dashboards *Processes* and *Commits* draw them.
+
+| Question | Figure |
+| --- | --- |
+| Does a pod come near its memory limit? | `process.memory.usage` |
+| Is a pod short of processor time, or does something block it? | `process.cpu.time`, `eventloop.delay` |
+| Who does not answer a pod? | `dependency.answering`: 1 or 0 for each `dependency` |
+| Can the services still fetch the keys that verify tokens? | `oidc.fetch.failed`, by `issuer` |
+| Is the database slow, or refusing? | `db.client.operation.duration` by `db.operation.name`, with the server's code in `error.type` |
+| What became of the commits? | `catalog.commit.attempts` by `lance.catalog.outcome`: `landed`, `lost` (another writer came first) or `gave_up` (the last try lost too) |
+| Why does a door answer 409? | `problems.answered` by `error.type` |
+| Do writers wait for one another? | `catalog.commit_turn.wait.duration` by `lance.catalog.outcome` |
+| What did a slow insert wait for? | its trace: `catalog.write <operation>` is the write of the files, beside the turn, the commit and the database |
+| Does a timer run, and how long does a turn take? | its trace, `timer <name>`, and `timer.turns` by `outcome` |
+| Is telemetry itself lost? | `otel.sdk.processor.*` and `otel.sdk.exporter.*` with an `error.type`, and `otel.sdk.exporter.operation.duration` with an `http.response.status_code` of 400 or more for an export the gateway refused; the alert `TelemetryLost` reads them |
+
 ### How much memory a request takes
 
 The catalog runs reads, updates and merges in its own process, so the size of a row decides what one request can do. An
@@ -84,7 +105,7 @@ fewer would.
   whatever the size of a row.
 - **Work that does not fit runs on the caller's own compute**, with the credential the catalog vends.
 - **The budget is one request's.** Several heavy requests at once can still exceed the pod, and Kubernetes then ends it. Set
-  the limit for as many of them as you expect together.
+  the limit for as many of them as you expect together, and read `process.memory.usage` to see how near they come.
 
 ## 2 · What git declares: the estate in the chart, the tenants as resources
 
@@ -303,7 +324,7 @@ page in that time is answered 503 (code 17) and logged `openfga_census_deadline_
 maintenance logs `reconcile_source_unavailable` with source `fga:tuples`, its `reconcile_report` lists the eight
 categories built on the census as unavailable (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`,
 `untenanted_warehouses`, `ghost_tables`, `ghost_namespaces`, `ungoverned_tables`, `unlinked_objects`; their
-`maintenance_drift_items` series are absent, not 0), and the expired-trash purge waits, as it does whenever a category
+`maintenance_drift_items` series keep the last count), and the expired-trash purge waits, as it does whenever a category
 other than `ghost_namespaces`, `unlinked_objects` and `untenanted_warehouses` is unavailable. Those three judge only
 grants, which change neither the bytes the purge deletes nor the live tables it checks them against. No alert fires on
 it: read those log lines. The bound moves with the chart's `catalog.requestDeadlineSeconds`, which sets the catalog's
@@ -360,6 +381,9 @@ again after a wait that grows to `recheckSeconds` (300 by default) and no furthe
 - the operator's gauge `rask.operator.resources` counts the resources by `rask.operator.kind` and `rask.operator.ready`,
   and the alert `LakehouseResourcesNotReady` fires on a kind that has held one not Ready for 15 minutes. The replica holding
   the lease reports it, so with no operator running there is no series and no alert;
+- each reconcile is one trace of the operator's: the span `reconcile <Kind>`, with the resource in `k8s.namespace.name` and
+  `rask.operator.resource.name`, and beneath it the catalog calls it made. One that failed has the status `ERROR` and names
+  what failed in `error.type` (`CatalogUnavailable`, `Conflict`, …);
 - Argo CD calls a resource of a kind it does not know Healthy. `deploy/argocd/lakehouse-health.yaml` teaches it the four
   kinds, and the platform merges it into its `argocd-cm`
   (`kubectl -n argocd patch configmap argocd-cm --type merge --patch-file deploy/argocd/lakehouse-health.yaml`, or the same

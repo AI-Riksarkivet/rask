@@ -8,8 +8,8 @@ import json
 import logging
 import tempfile
 import time
-from collections.abc import Callable, Sequence
-from contextlib import ExitStack
+from collections.abc import Callable, Generator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from functools import partial
 from typing import Any, Final, override
@@ -36,20 +36,25 @@ from lance_namespace import (
     TableVersion,
     TableVersionNotFoundError,
 )
+from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict, JsonValue, SkipValidation
 
 from catalog.core import encoding, manifest_bytes, primary_keys
 from catalog.core.config import shared_lance_session
+from catalog.core.lance_refusals import refuses_the_write
 from catalog.core.namespace import disarm_commit_path_cleanup
 from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY, OPERATION_PROPERTY
 from catalog.core.table_objects import dataset_fs, delete_table_object, discard_detached_manifest, object_store_path
 from catalog.core.vending import classified_columns, labelled_fields
 from catalog.core.version_retention import recorded_branch
-from catalog.services import commit_rows, commit_turns, committed_files, contracts, table_claims
+from catalog.services import commit_attempts, commit_rows, commit_turns, committed_files, contracts, table_claims
+from catalog.services.commit_attempts import Ending, WrittenBy
 from catalog.services.tables.versions import commit_ref_key
 from lakehouse.lancekit import branch_layout, manifest_names
 from lakehouse.lancekit.commit_verdict import CommitVerdict, classify_commit_failure, is_retryable_conflict
 from lakehouse.lancekit.lance_session import open_dataset
+from lakehouse.problems.ns_errors import answers_as_fault
+from lakehouse.process.spans import mark_failed
 from lakehouse.records.committed_files import CommittedFiles
 from lakehouse.storage.options import StorageOptions
 
@@ -63,10 +68,12 @@ __all__ = [
     "committed_manifest_digest",
     "expressions_reading_a_label",
     "forget_unlanded_author",
+    "writing_data",
 ]
 
 
 log = logging.getLogger(__name__)
+tracer = trace.get_tracer(__name__)
 
 
 #: How many times a commit is planned in all.
@@ -183,10 +190,14 @@ def _land[T](
             if fenced is not None:
                 fenced.refuse_landed(dataset)
             next_turn = partial(_turn_for_the_next_attempt, table, ref, held, turn=turn, attempt=attempt)
-            outcome = _attempt_once(commit, dataset, plan, turn=turn, next_turn=next_turn)
+            outcome = _attempt_once(commit, dataset, plan, number=attempt + 1, turn=turn, next_turn=next_turn)
             turn = outcome.turn
             if outcome.landed is not None:
+                commit_attempts.record(WrittenBy.CATALOG, commit.operation, Ending.LANDED)
                 return outcome.landed
+            if attempt + 1 < _STAMPED_COMMIT_ATTEMPTS:
+                commit_attempts.record(WrittenBy.CATALOG, commit.operation, Ending.LOST)
+        commit_attempts.record(WrittenBy.CATALOG, commit.operation, Ending.GAVE_UP)
         raise ConcurrentModificationError(f"the commit lost the race for the next version {_STAMPED_COMMIT_ATTEMPTS} times; retry it")
 
 
@@ -262,6 +273,11 @@ class _StampedCommit(BaseModel):
     #: Whether to refuse a commit that changes a column's `rask.*` metadata.
     keeps_labels: bool = False
 
+    @property
+    def operation(self) -> str:
+        """The catalog's own name for the operation, as the commit is counted and traced by."""
+        return self.properties.get(OPERATION_PROPERTY, commit_attempts.OTHER)
+
 
 class _Attempt(BaseModel):
     """One attempt, written to the table as a detached version that no reader sees yet."""
@@ -307,17 +323,43 @@ class _PlantedFinalize(BaseModel):
     judged: str
 
 
+@contextmanager
+def writing_data(operation: str, *, attempt: int) -> Generator[None]:
+    """Trace the block, in which Lance writes a table's data, as the attempt number `attempt` of `operation`, from 1.
+
+    Lance writes from native code that no Python instrumentation sees. An error's text can quote the caller's values, so a
+    failed span has only its class. A lost race and a refusal of the request are no failures of the catalog.
+    """
+    attributes = {"lance.catalog.operation": operation, "lance.catalog.attempt": attempt}
+    with tracer.start_as_current_span(f"catalog.write {operation}", attributes=attributes, record_exception=False, set_status_on_exception=False) as span:
+        try:
+            yield
+        except Exception as exc:
+            if _fails_the_write(exc):
+                mark_failed(span, type(exc))
+            raise
+
+
+def _fails_the_write(exc: Exception) -> bool:
+    """Whether the door answers `exc` with a 5xx."""
+    if isinstance(exc, _PlannedOnAStaleVersion) or (isinstance(exc, NothingStaged) and exc.measured == 0):
+        return False
+    return answers_as_fault(exc) and not refuses_the_write(exc)
+
+
 def _attempt_once[T](
     commit: _StampedCommit,
     dataset: lance.LanceDataset,
     plan: Callable[[lance.LanceDataset], tuple[Transaction, T]],
     *,
+    number: int,
     turn: str | None,
     next_turn: Callable[[], str | None],
 ) -> _AttemptOutcome[T]:
     """Plan, check and commit once. A failure before the commit itself deletes everything that the attempt wrote."""
     try:
-        transaction, measured = plan(dataset)
+        with writing_data(commit.operation, attempt=number):
+            transaction, measured = plan(dataset)
     except _PlannedOnAStaleVersion:
         return _AttemptOutcome[T](landed=None, turn=next_turn())
     attempt = _commit_detached(commit, dataset, transaction, turn=turn)

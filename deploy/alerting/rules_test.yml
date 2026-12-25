@@ -1137,11 +1137,13 @@ tests:
         alertname: CatalogLineageEmitFailing
         exp_alerts: []
 
-  # Drift rises above a standing 989: fires.
+  # Drift rises above a standing 989 as a new replica takes the old one's place, so no series of its own rises: fires.
   - interval: 1m
     input_series:
-      - series: 'maintenance_drift_items{lance_maintenance_category="orphaned_trash"}'
-        values: "989+0x150 1010+0x60"
+      - series: 'maintenance_drift_items{service_instance_id="old", lance_maintenance_category="orphaned_trash"}'
+        values: "989+0x150 stale"
+      - series: 'maintenance_drift_items{service_instance_id="new", lance_maintenance_category="orphaned_trash"}'
+        values: "_x150 1010+0x100"
     alert_rule_test:
       - eval_time: 4h
         alertname: MaintenanceDriftRising
@@ -1974,6 +1976,58 @@ tests:
     alert_rule_test:
       - eval_time: 2h
         alertname: AuditRecordsNotReachingTheTrail
+        exp_alerts: []
+
+  # A first loss on a new series, one more on a series that lost before, and a first export the gateway refused: all fire.
+  # A loss of long ago, exports that were taken and failed exports of metric points: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'otel_sdk_exporter_span_exported_total{service_name="catalog", error_type="ReadTimeout"}'
+        values: "_x20 512+0x20"
+      - series: 'otel_sdk_exporter_span_exported_total{service_name="catalog"}'
+        values: "0+100x40"
+      - series: 'otel_sdk_processor_log_processed_total{service_name="maintenance", error_type="queue_full"}'
+        values: "3+0x24 4+0x16"
+      - series: 'otel_sdk_exporter_log_exported_total{service_name="rask-operator", error_type="ConnectionError"}'
+        values: "7+0x40"
+      - series: 'otel_sdk_exporter_metric_data_point_exported_total{service_name="rask-operator", error_type="ConnectionError"}'
+        values: "0+50x40"
+      - series: 'otel_sdk_exporter_operation_duration_seconds_count{service_name="rask-operator", otel_component_type="otlp_http_metric_exporter", http_response_status_code="503"}'
+        values: "0+1x40"
+      - series: 'otel_sdk_exporter_operation_duration_seconds_count{service_name="rask-operator", otel_component_type="otlp_http_span_exporter", http_response_status_code="200"}'
+        values: "0+4x40"
+      - series: 'otel_sdk_exporter_operation_duration_seconds_count{service_name="rask-operator", otel_component_type="otlp_http_span_exporter", http_response_status_code="401"}'
+        values: "_x20 1+0x20"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: TelemetryLost
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: TelemetryLost
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: fleet
+              service_name: catalog
+            exp_annotations:
+              summary: "catalog lost spans or log records"
+              description: "In the last quarter of an hour catalog lost spans or log records it had made: its queue was full, or the gateway refused an export or did not take it in time. They are in no store, so a trace or a log of that time may have gaps. Read on the service's own counters which it was: `error_type` on `otel_sdk_processor_*` (`queue_full`) and on `otel_sdk_exporter_*` (no answer from the gateway), and `http_response_status_code` on `otel_sdk_exporter_operation_duration_seconds_count` (the gateway's refusal). Then read the gateway's own log. Runbook: docs/runbooks/RUNBOOK-oncall.md#alerts-by-name"
+          - exp_labels:
+              severity: warning
+              service: fleet
+              service_name: maintenance
+            exp_annotations:
+              summary: "maintenance lost spans or log records"
+              description: "In the last quarter of an hour maintenance lost spans or log records it had made: its queue was full, or the gateway refused an export or did not take it in time. They are in no store, so a trace or a log of that time may have gaps. Read on the service's own counters which it was: `error_type` on `otel_sdk_processor_*` (`queue_full`) and on `otel_sdk_exporter_*` (no answer from the gateway), and `http_response_status_code` on `otel_sdk_exporter_operation_duration_seconds_count` (the gateway's refusal). Then read the gateway's own log. Runbook: docs/runbooks/RUNBOOK-oncall.md#alerts-by-name"
+          - exp_labels:
+              severity: warning
+              service: fleet
+              service_name: rask-operator
+            exp_annotations:
+              summary: "rask-operator lost spans or log records"
+              description: "In the last quarter of an hour rask-operator lost spans or log records it had made: its queue was full, or the gateway refused an export or did not take it in time. They are in no store, so a trace or a log of that time may have gaps. Read on the service's own counters which it was: `error_type` on `otel_sdk_processor_*` (`queue_full`) and on `otel_sdk_exporter_*` (no answer from the gateway), and `http_response_status_code` on `otel_sdk_exporter_operation_duration_seconds_count` (the gateway's refusal). Then read the gateway's own log. Runbook: docs/runbooks/RUNBOOK-oncall.md#alerts-by-name"
+      - eval_time: 45m
+        alertname: TelemetryLost
         exp_alerts: []
 
   # The gateway counts nothing: fires.

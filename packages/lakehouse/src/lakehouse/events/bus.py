@@ -22,7 +22,7 @@ from nats.errors import Error as NatsError
 from nats.js.api import Header, PubAck
 from nats.js.errors import NotFoundError
 from opentelemetry import trace
-from opentelemetry.trace import Link, Span, SpanKind, StatusCode
+from opentelemetry.trace import Link, Span, SpanKind
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -33,6 +33,7 @@ from lakehouse.governed.projected_token import read_token_file
 from lakehouse.process.correlation import continuing, current_trace_context
 from lakehouse.process.health import Dependency
 from lakehouse.process.lifecycle import closed_quietly
+from lakehouse.process.spans import mark_failed
 
 
 if TYPE_CHECKING:
@@ -716,7 +717,7 @@ async def _handed_on(delivery: Delivery, handle: Follow) -> None:
             # the process stopping.
             if isinstance(exc, asyncio.CancelledError) and being_cancelled():
                 raise
-            span.set_status(StatusCode.ERROR, type(exc).__name__)
+            mark_failed(span, type(exc))
             log.exception("bus_followed_message_not_handled", extra={"subject": delivery.subject, "sequence": delivery.sequence})
             outcome = "failed"
     record_delivery(delivery.subject, outcome)
@@ -870,11 +871,8 @@ async def publish_event(bus: Bus, envelope: CloudEvent, *, topic: str, timeout_s
             async with asyncio.timeout(timeout_seconds):
                 await bus.send(topic, body, message_id=envelope.id, timeout=timeout_seconds)
         except Exception as exc:
-            # The message may name the event's id, so with it no two failures would share a status.
-            failure = type(exc).__name__
-            span.set_status(StatusCode.ERROR, failure)
-            span.set_attribute("error.type", failure)
-            record_publish(attributes, perf_counter() - started, failure=failure)
+            mark_failed(span, type(exc))
+            record_publish(attributes, perf_counter() - started, failure=type(exc).__name__)
             raise
         record_publish(attributes, perf_counter() - started, failure=None)
 

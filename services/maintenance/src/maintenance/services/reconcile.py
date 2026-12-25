@@ -1,7 +1,8 @@
 """Reports where OpenFGA, the catalog and object storage disagree about which projects, warehouses and tables exist.
 
-Every path here only reads. The purge deletes bytes on the strength of this report, so whatever could not be read or was
-read in part must be said in it: a zero that means "not looked at" would let the purge run on an estate nobody checked.
+It only reads what it compares, and writes nothing but the report's counts (`maintenance.services.drift_counts`). The
+purge deletes bytes on the strength of this report, so whatever could not be read or was read in part must be said in it:
+a zero that means "not looked at" would let the purge run on an estate nobody checked.
 """
 
 import asyncio
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 import pyarrow.fs as pafs
 from fastapi.concurrency import run_in_threadpool
+from lance_namespace import LanceNamespaceError
 from pydantic import BaseModel, Field
 from sqlalchemy import TextClause, text
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -31,9 +33,9 @@ from lakehouse.records.warehouse_records import WarehouseRecord, standing_wareho
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions, object_client, on_s3
 from lakehouse.storage.uri import split_s3_uri
-from maintenance.core import metrics
 from maintenance.core.config import MaintenanceSettings, MaintenanceStore, shared_lance_session
 from maintenance.services.discovery import discover_datasets
+from maintenance.services.drift_counts import put_counts
 from maintenance.services.naming import TableIds
 
 
@@ -1124,7 +1126,7 @@ async def reconcile(
         bucket_client=bucket_client,
     )
     _skip_walk(found.report)
-    _publish(found.report)
+    await _publish(found.report, database)
     return found
 
 
@@ -1149,7 +1151,7 @@ async def reconcile_walking(
         bucket_client=bucket_client,
     )
     await run_in_threadpool(_walk_storage, found.report, settings, found.sources)
-    _publish(found.report)
+    await _publish(found.report, database)
     return found
 
 
@@ -1196,12 +1198,16 @@ async def _compare_stores(
     return Reconciled(report=report, sources=sources)
 
 
-def _publish(report: ReconcileReport) -> None:
-    """Record the finished report in the drift metric and the log. Call it after the walk, which adds categories."""
+async def _publish(report: ReconcileReport, database: Database) -> None:
+    """Record the finished report's counts, which every replica exports, and log it. Call it after the walk, which adds categories.
+
+    Counts the database does not take are logged, and the last ones stand until the next report.
+    """
     try:
-        metrics.record_drift(report.counts)
-    except Exception as exc:  # noqa: BLE001 — a failed metric must not fail the report
-        log.warning("drift_metric_not_recorded", extra={"error": f"{type(exc).__name__}: {exc}"})
+        async with database.writing() as session:
+            await put_counts(session, report.counts)
+    except LanceNamespaceError as exc:
+        log.warning("maintenance_drift_counts_not_recorded", extra={"error": f"{type(exc).__name__}: {exc}"[:300]})
     log.info(
         "reconcile_report",
         extra={

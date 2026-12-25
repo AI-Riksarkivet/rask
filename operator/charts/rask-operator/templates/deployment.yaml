@@ -53,6 +53,7 @@ spec:
             - { name: OTEL_EXPORTER_OTLP_PROTOCOL, value: "http/protobuf" }
             - { name: OTEL_METRIC_EXPORT_INTERVAL, value: "15000" }
             - { name: OTEL_EXPORTER_OTLP_COMPRESSION, value: "gzip" }
+            - { name: OTEL_GO_X_OBSERVABILITY, value: "true" }
             - { name: OTEL_SERVICE_NAME, value: rask-operator }
             - { name: RASK_OTLP_TOKEN_FILE, value: {{ $otlpToken }} }
             - { name: OTEL_RESOURCE_ATTRIBUTES, value: {{ include "rask-operator.otelResourceAttrs" $ | quote }} }

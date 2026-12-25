@@ -249,7 +249,7 @@ The fixture is **a local chart** (`deploy/fixtures/rustfs/chart`, `CHART=chart`,
 - **The image logs to files, not stdout.** It sets `RUSTFS_OBS_LOG_DIRECTORY=/logs` and
   `RUSTFS_OBS_ENVIRONMENT=production` (`rustfs@1.0.3:Dockerfile:115-119`), and in production the stdout mirror is off
   (`rustfs@1.0.3:crates/obs/src/telemetry/local.rs:78-80`). Set the directory to empty
-  (`rustfs@1.0.3:crates/obs/src/config.rs:286-293`) or `kubectl logs` and the Collector's filelog see nothing.
+  (`rustfs@1.0.3:crates/obs/src/config.rs:286-293`) or `kubectl logs` and the Collector's `file_log` see nothing.
 - **The console is on by default** (`rustfs@1.0.3:crates/config/src/constants/app.rs:52`) and the image sets its
   CORS to `*` (`Dockerfile:115`). Turn the console off.
 - **The store phones home at startup** to `https://version.rustfs.com/latest.json`

@@ -30,6 +30,7 @@ from pydantic import ValidationError
 from lakehouse.governed import secrets
 from lakehouse.governed.secrets import SecretStore, SecretStoreSettings
 from lakehouse.process.supervision import Supervisor
+from tests.ended_traces import ended_traces
 from tests.secret_store_double import SecretStoreDouble
 
 
@@ -94,18 +95,21 @@ def _presented(secret_store: SecretStoreDouble) -> list[str]:
 
 def test_a_services_loop_logs_in_again_once_half_the_lease_is_used_with_the_token_the_kubelet_holds_then(secret_store: SecretStoreDouble) -> None:
     """A store token lives 900 s and the kubelet rotates the projected token inside its 600 s life: a pass before 450 s
-    asks for no login, and the pass at 450 s logs in with the file as it is then."""
+    asks for no login, and the pass at 450 s logs in with the file as it is then. A login is traced; the token's question about
+    itself, asked every 15 s, is not."""
     clock = _Clock()
     first = _projected_token().read_text()
-    with closing(SecretStore(SecretStoreSettings(), clock=clock)) as store:
+    with ended_traces() as traces, closing(SecretStore(SecretStoreSettings(), clock=clock)) as store:
         store.log_in(retries=1)
         _projected_token().write_text("rotated-by-the-kubelet")
         clock.now += 449.0
         early = store.keep_logged_in()
         clock.now += 1.0
         due = store.keep_logged_in()
+        traced = [root.name for root in traces.roots()]
 
     assert (early, due, _presented(secret_store)) == (False, True, [first, "rotated-by-the-kubelet"])
+    assert (secret_store.lookup.call_count, traced) == (2, ["POST", "POST"]), "a trace was left by more than the two logins"
 
 
 def test_a_login_the_store_does_not_admit_leaves_the_held_token_in_use_until_its_lease_is_nearly_out(

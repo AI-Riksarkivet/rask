@@ -13,12 +13,12 @@ catalog and the maintenance worker export OTLP/HTTP straight to `observability.e
 - takes an export on OTLP/HTTP only with such a token (the `oidc` extension);
 - sends the `lance.audit` instrumentation scope to a GreptimeDB table of its own (`store.auditTable`, `lance_audit`) and
   every other signal to the shared tables;
-- reads every pod's stdout with the filelog receiver, and drops from rask's pods only the lines their SDK also exported;
+- reads every pod's stdout with the `file_log` receiver, and drops from rask's pods only the lines their SDK also exported;
 - scrapes OpenFGA's metrics port, found through Kubernetes service discovery;
 - takes OpenFGA's traces on an OTLP/gRPC receiver without authentication (`otlp/platform`, port 4317).
 
 A platform's gateway must do the first two; how it ships logs and scrapes is its own choice. It is a Deployment with one
-pod rather than a DaemonSet: filelog reads the node it lands on, which is right on a single development node.
+pod rather than a DaemonSet: `file_log` reads the node it lands on, which is right on a single development node.
 
 ## `apiVersion: rbac.authorization.k8s.io/v1`
 
@@ -48,10 +48,18 @@ for any other audience, is refused. An export proves which pod sent it; where it
 OpenFGA has no token of this audience to present, so its traces arrive here without authentication. The receiver feeds
 only the `traces` pipeline, so nothing unauthenticated can write a log line, let alone an audit record.
 
-## `exclude: [/var/log/pods/{{ .Release.Namespace }}_otel-collector-*/*/*.log]`
+## `exclude:`
 
 The Collector does not read its own log. An export error it logs would go out through the same failing path and be logged
-again.
+again. Nor does it read the store's: GreptimeDB logs what each write made it do, so its own log would be most of what it
+keeps (19,811 of about 24,000 container lines in a quarter of an hour on the development estate).
+
+## `- type: regex_parser`
+
+A container's line arrives with no severity, so nobody could ask for the errors. The expression finds the level where each
+program of the estate writes it: a JSON field, `level=`, a bracket or a word after the date, or the word that opens a
+Postgres line. A line that names none keeps no severity (`on_error: send_quiet`). The level is removed as a field once it
+is the record's severity.
 
 ## `filter/drop_app_file_logs:`
 
@@ -59,7 +67,7 @@ rask's pods export their logs over OTLP already, with the trace each belongs to,
 
 The pod's label alone cannot tell the two copies apart, because `k8sattributes` stamps `lance.dev/logs=otlp` on both. A
 filter on the label drops the original with its copy: every application log is lost while each pipeline reports healthy.
-`log.file.path` tells them apart, since filelog sets it and an OTLP record never carries it. The third condition drops only
+`log.file.path` tells them apart, since `file_log` sets it and an OTLP record never carries it. The third condition drops only
 lines that open with a date, the services' own format, or with `{"time":`, the operator's, so uvicorn's lines and a
 crash's output, which have no OTLP copy, are kept.
 
@@ -90,7 +98,7 @@ queue is on disk (`storage: file_storage`), so it also survives a restart of the
 in `service.extensions`: a queue that names an extension nobody registered passes `otelcol validate` and then stops the
 Collector at start with `no storage client extension found`.
 
-The queue shares its volume with filelog's read offsets, so `queue_size` and the volume's `sizeLimit` bound it; without a
+The queue shares its volume with `file_log`'s read offsets, so `queue_size` and the volume's `sizeLimit` bound it; without a
 bound a store outage would fill the node. `max_elapsed_time` ends a retry after five minutes, and the queue carries the data
 from there.
 
@@ -106,7 +114,7 @@ themselves (`_trace_every_request` in `lakehouse.service_app.factory`).
 
 ## `logs/audit:`
 
-Only the receiver that checks tokens feeds this pipeline. A line from `filelog` is container output, and anyone on the
+Only the receiver that checks tokens feeds this pipeline. A line from `file_log` is container output, and anyone on the
 network can reach `otlp/platform`, so taking either would let anything that can print or connect forge an audit record.
 
 ## `checksum/config: {{ include "observability.collectorConfig" . | sha256sum }}`
@@ -121,10 +129,10 @@ because a liveness probe that fires before readiness turns a slow start into a c
 
 ## `- { name: varlogpods, mountPath: /var/log/pods, readOnly: true }`
 
-filelog reads the node's container logs. On a node that runs Docker, `/var/log/pods` holds links into
+`file_log` reads the node's container logs. On a node that runs Docker, `/var/log/pods` holds links into
 `/var/lib/docker/containers`, so both are mounted.
 
 ## `- { name: offsets, emptyDir: { sizeLimit: 2Gi } }`
 
-The `file_storage` extension's directory: filelog's read offsets and the exporters' queues, writable through `fsGroup`
+The `file_storage` extension's directory: `file_log`'s read offsets and the exporters' queues, writable through `fsGroup`
 65534.

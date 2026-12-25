@@ -19,11 +19,13 @@ import weakref
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from enum import StrEnum
 from functools import partial
 from time import monotonic
 from typing import Final
 
 import psycopg
+from opentelemetry import metrics, trace
 from pydantic import BaseModel, ConfigDict, SkipValidation
 from pydantic import Field as Validated
 from sqlalchemy import Column, ColumnElement, DateTime, ForeignKey, Text, Uuid, extract, func, literal
@@ -35,6 +37,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.config import COMMIT_TURN_THREAD_WAITERS
 from lakehouse.database import SCHEMA, Database
+from lakehouse.process.spans import mark_failed
 
 
 __all__ = [
@@ -79,6 +82,34 @@ _MAX_DOUBLINGS: Final = 64
 
 #: The key of main, which Lance names by no branch.
 _MAIN: Final = ""
+
+
+tracer = trace.get_tracer(__name__)
+
+#: Boundaries up to `HOLD`: under the SDK's defaults every wait below 5 s would land in one bucket.
+_wait_duration = metrics.get_meter("lance.catalog").create_histogram(
+    "catalog.commit_turn.wait.duration",
+    unit="s",
+    description="How long a commit waited while another held the turn of its ref, or until it had the turn itself, by how the wait ended.",
+    explicit_bucket_boundaries_advisory=[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0],
+)
+
+
+class _WaitEnd(StrEnum):
+    """How a commit's wait for a turn ended. A wait that the database failed is not recorded."""
+
+    #: No other commit held the turn at the first look.
+    FREE = "free"
+    #: Another commit held it first, and then it was free.
+    WAITED = "waited"
+    #: Another commit still held it at the deadline.
+    OUTLASTED = "outlasted"
+    #: The commit was refused the wait or the turn: too many threads were waiting, or the table ended.
+    BUSY = "busy"
+
+
+def _record_wait(began: float, end: _WaitEnd) -> None:
+    _wait_duration.record(monotonic() - began, {"lance.catalog.outcome": end.value})
 
 
 def _ref_key(ref: str | None) -> str:
@@ -297,6 +328,14 @@ class _Watch:
         answered.set()
 
     async def _run(self) -> None:
+        """Read in a trace of the watch's own. Without this span each read would be a trace by itself."""
+        attributes = {"lance.catalog.table_uuid": str(self._turns.table_uuid)}
+        with tracer.start_as_current_span("catalog.commit_turn.watch", attributes=attributes, record_exception=False, set_status_on_exception=False) as span:
+            if (failure := await self._read_for_the_waiters()) is not None:
+                mark_failed(span, type(failure))
+
+    async def _read_for_the_waiters(self) -> Exception | None:
+        """Read until no waiter is left, and return what ended the reads before that."""
         # Whatever ends the reads, the waiters must be answered, or each would wait out its whole deadline.
         ended: Exception = _WatchEndedError(f"the watch of a commit turn on table {self._turns.table_uuid} ended")
         try:
@@ -311,7 +350,7 @@ class _Watch:
                 except Exception as exc:  # noqa: BLE001 — every waiter raises it, and a waiter after them starts again
                     self._publish(exc, read, began)
                     ended = exc
-                    return
+                    return exc
                 finally:
                     self._reading_since = None
                 self._publish(holder, read, began)
@@ -320,11 +359,13 @@ class _Watch:
         except Exception as exc:  # noqa: BLE001 — its waiters read again on a watch started anew, so none waits out its hold
             log.warning("commit_turn_watch_failed", extra={"table_uuid": str(self._turns.table_uuid), "reason": f"{type(exc).__name__}: {exc}"[:300]})
             ended.__cause__ = exc
+            return exc
         finally:
             if self._watches.get(self._key) is self:
                 del self._watches[self._key]
             self._ended = ended
             self._answered.set()
+        return None
 
     async def _pause(self, holder: Holder | None, attempt: int) -> int:
         """Sleep until the next read is due, the turn lapses or the watch is poked, and answer the next attempt's number."""
@@ -367,8 +408,9 @@ class TableTurns(BaseModel):
         async with self.database.reading() as session:
             return await _holder(session, self.table_uuid, ref)
 
-    async def _wait_out(self, ref: str, *, mine: str | None, doors_only: bool, until: float) -> None:
+    async def _wait_out(self, ref: str, *, mine: str | None, doors_only: bool, until: float) -> _WaitEnd:
         """Return once no commit but `mine` holds the turn, or at `until`, a time of `monotonic`."""
+        end = _WaitEnd.FREE
         watch = self._watch(ref)
         read = watch.join()
         try:
@@ -377,14 +419,15 @@ class TableTurns(BaseModel):
                     holder, answered = await watch.answer(read, until)
                 except _WaitOutlastedError:
                     log.warning("commit_turn_wait_outlasted", extra={"table_uuid": str(self.table_uuid), "ref": ref or None})
-                    return
+                    return _WaitEnd.OUTLASTED
                 except _WatchEndedError:
                     watch.leave()
                     watch = self._watch(ref)
                     read = watch.join()
                     continue
                 if not _holds(holder, mine, doors_only=doors_only):
-                    return
+                    return end
+                end = _WaitEnd.WAITED
                 read = answered + 1
         finally:
             watch.leave()
@@ -404,15 +447,24 @@ class TableTurns(BaseModel):
             ServiceUnavailableError: The catalog's database did not answer.
             InternalError: The database refused a read.
         """
-        deadline = monotonic() + HOLD.total_seconds() if until is None else until
+        began = monotonic()
+        try:
+            end = self._wait_in_thread(ref, mine=mine, until=began + HOLD.total_seconds() if until is None else until)
+        except CommitTurnBusyError:
+            _record_wait(began, _WaitEnd.BUSY)
+            raise
+        _record_wait(began, end)
+
+    def _wait_in_thread(self, ref: str | None, *, mine: str | None, until: float) -> _WaitEnd:
+        """Do what `wait` does until `until`, a time of `monotonic`, without recording the wait."""
         seats = _seats(self.database)
         if not seats.acquire(blocking=False):
             holder = self.database.read_blocking(partial(_holder, table_uuid=self.table_uuid, ref=_ref_key(ref)))
             if _holds(holder, mine, doors_only=False):
                 raise CommitTurnBusyError(f"{COMMIT_TURN_THREAD_WAITERS} threads of this process already wait for a commit turn")
-            return
+            return _WaitEnd.FREE
         try:
-            self.database.run_blocking(partial(self._wait_out, _ref_key(ref), mine=mine, doors_only=False, until=deadline))
+            return self.database.run_blocking(partial(self._wait_out, _ref_key(ref), mine=mine, doors_only=False, until=until))
         finally:
             seats.release()
 
@@ -441,7 +493,8 @@ class TableTurns(BaseModel):
         return await self._waited(ref, mine=mine, doors_only=True)
 
     async def _waited(self, ref: str | None, *, mine: str | None, doors_only: bool) -> bool:
-        await self._wait_out(_ref_key(ref), mine=mine, doors_only=doors_only, until=monotonic() + HOLD.total_seconds())
+        began = monotonic()
+        _record_wait(began, await self._wait_out(_ref_key(ref), mine=mine, doors_only=doors_only, until=began + HOLD.total_seconds()))
         if mine is None:
             return False
         async with self.database.reading() as session:
@@ -462,11 +515,20 @@ class TableTurns(BaseModel):
             ServiceUnavailableError: The catalog's database did not answer.
             InternalError: The database refused the take.
         """
-        token, deadline = uuids.uuid4().hex, monotonic() + HOLD.total_seconds()
-        while self.database.run_blocking(partial(self._taking, _ref_key(ref), token=token, handed_to=None)) != token:
-            if monotonic() >= deadline:
-                raise CommitTurnBusyError(f"another commit holds the turn on table {self.table_uuid}")
-            self.wait(ref, mine=token, until=deadline)
+        token, began = uuids.uuid4().hex, monotonic()
+        deadline = began + HOLD.total_seconds()
+        end = _WaitEnd.FREE
+        try:
+            while self.database.run_blocking(partial(self._taking, _ref_key(ref), token=token, handed_to=None)) != token:
+                if monotonic() >= deadline:
+                    end = _WaitEnd.OUTLASTED
+                    raise CommitTurnBusyError(f"another commit holds the turn on table {self.table_uuid}")
+                end = _WaitEnd.WAITED
+                self._wait_in_thread(ref, mine=token, until=deadline)
+        except CommitTurnBusyError:
+            _record_wait(began, end if end is _WaitEnd.OUTLASTED else _WaitEnd.BUSY)
+            raise
+        _record_wait(began, end)
         return token
 
     def hand(self, ref: str | None, writer: Writer) -> None:

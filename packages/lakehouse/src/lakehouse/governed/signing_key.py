@@ -19,6 +19,7 @@ from lakehouse.governed.principal import Principal
 from lakehouse.governed.secrets import SecretStore, SecretStoreUnansweredError
 from lakehouse.process.health import Dependency
 from lakehouse.process.probes import ReadyCheck
+from lakehouse.process.turns import loop_turn
 from lakehouse.schemas.health import Readiness, ReadinessStatus
 
 
@@ -235,7 +236,8 @@ class SigningKeyHolder[KeyT: SigningKeyLike]:
         while True:
             await asyncio.sleep(self._refresh_seconds if self.ready else self._retry_seconds)
             try:
-                await threads.run(self.resolve)
+                with loop_turn():
+                    await threads.run(self.resolve)
             except Exception:
                 # The loop must go on: the next pass is the only way a signer heals.
                 log.exception("signing_key_pass_failed", extra={"identity": self._identity})

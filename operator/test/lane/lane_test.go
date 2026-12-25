@@ -24,6 +24,8 @@ import (
 	"go.opentelemetry.io/otel"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -84,6 +86,8 @@ var (
 	chartRules []rbacv1.PolicyRule
 	// metrics reads what the lane's operator reports.
 	metrics = sdkmetric.NewManualReader()
+	// spans holds what the lane's operator traced.
+	spans = tracetest.NewInMemoryExporter()
 )
 
 func TestMain(m *testing.M) {
@@ -140,6 +144,7 @@ func start(ctx context.Context) (<-chan error, error) {
 	}
 
 	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics)))
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans)))
 
 	done := make(chan error, 1)
 	go func() {

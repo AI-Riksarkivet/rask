@@ -185,7 +185,7 @@ test -s /out/token`}).
 		WithEnvVariable("OTEL_METRICS_EXPORTER", "otlp").
 		WithEnvVariable("OTEL_LOGS_EXPORTER", "otlp").
 		WithEnvVariable("OTEL_METRIC_EXPORT_INTERVAL", "5000").
-		WithEnvVariable("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", "fastapi,sqlalchemy").
+		WithEnvVariable("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", "fastapi,sqlalchemy,system_metrics").
 		// The catalog's own output goes here too, for a failed run to print.
 		WithMountedCache(laneAuditDir, audit, dagger.ContainerWithMountedCacheOpts{Owner: "10001"}).
 		// Dagger sets its own OTLP endpoints in every exec, over the container's, which would send the trail to the engine.

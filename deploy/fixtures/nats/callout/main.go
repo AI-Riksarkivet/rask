@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -62,6 +63,10 @@ type refusal struct{ reason, serviceAccount string }
 func (r refusal) Error() string { return r.reason }
 
 func main() {
+	// Every call of the log package here reports a failure.
+	slog.SetLogLoggerLevel(slog.LevelError)
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+
 	url := flag.String("url", "", "NATS server URL")
 	creds := flag.String("creds", "", "the callout user's creds file")
 	ca := flag.String("ca", "", "CA bundle for the bus's TLS (optional)")
@@ -168,19 +173,20 @@ func (s *signer) handle(m *nats.Msg) {
 	resp := jwt.NewAuthorizationResponseClaims(req.UserNkey)
 	resp.Audience = req.Server.ID
 	resp.IssuerAccount = s.authAccount
-	event := map[string]string{"event": "bus_session_granted", "user": user, "service_account": sa}
+	event := map[string]string{"event": "bus_session_granted", "level": "info", "user": user, "service_account": sa}
 	if err != nil {
 		resp.Error = "authorization refused"
-		event["event"], event["user"], event["reason"] = "bus_session_refused", req.ConnectOptions.Name, err.Error()
+		event["event"], event["level"], event["reason"] = "bus_session_refused", "error", err.Error()
+		event["user"] = req.ConnectOptions.Name
 		var r refusal
 		if errors.As(err, &r) {
-			event["service_account"] = r.serviceAccount
+			event["level"], event["service_account"] = "warn", r.serviceAccount
 		}
 	} else {
 		resp.Jwt, err = s.issue(req.UserNkey, user)
 		if err != nil {
 			resp.Error = "authorization refused"
-			event["event"], event["reason"] = "bus_session_refused", err.Error()
+			event["event"], event["level"], event["reason"] = "bus_session_refused", "error", err.Error()
 		}
 	}
 	out, err := resp.Encode(s.issuer)

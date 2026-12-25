@@ -386,11 +386,11 @@ def test_an_unwired_grant_census_is_reported_not_assumed_clean(stores: _Stores, 
 
 
 def _fingerprint(estate: _Estate) -> dict[str, dict[str, str]]:
-    """Returns a hash of every file and object of the estate, and every row in the catalog's database."""
+    """Returns a hash of every file and object of the estate, and every row in the catalog's database but the report's own counts."""
     s3 = boto3.client("s3", endpoint_url=estate.stores.store_url, aws_access_key_id="unit", aws_secret_access_key="unit", region_name="us-east-1")
     keys = [entry["Key"] for entry in s3.list_objects_v2(Bucket=estate.bucket)["Contents"]]
     with psycopg.connect(estate.stores.database_url) as superuser:
-        tables = [name for (name,) in superuser.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'rask'")]
+        tables = [name for (name,) in superuser.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'rask' AND tablename <> 'drift_counts'")]
         rows = {name: str(superuser.execute(sql.SQL("SELECT t::text FROM {} t ORDER BY 1").format(sql.Identifier("rask", name))).fetchall()) for name in tables}
     return {
         "data": {str(p.relative_to(estate.data)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(estate.data.rglob("*")) if p.is_file()},
@@ -399,7 +399,7 @@ def _fingerprint(estate: _Estate) -> dict[str, dict[str, str]]:
     }
 
 
-def test_a_full_run_leaves_every_store_byte_identical(stores: _Stores, tmp_path: Path) -> None:
+def test_a_full_run_changes_nothing_but_its_own_counts(stores: _Stores, tmp_path: Path) -> None:
     """The estate has drift that a report could be tempted to repair."""
     estate = _Estate(tmp_path, stores)
     estate.fga.tuples["project:phantom"] = [("user:mallory", "admin")]

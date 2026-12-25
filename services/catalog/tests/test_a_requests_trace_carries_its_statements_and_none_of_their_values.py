@@ -5,16 +5,14 @@ quotes them in the text of a refusal, so that text must not travel either.
 """
 
 import logging
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from lance_namespace import InternalError
-from opentelemetry import trace
-from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from lance_namespace import ConcurrentModificationError, CreateTableVersionRequest, InternalError
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 from sqlalchemy.dialects.postgresql import insert
@@ -22,26 +20,16 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.config import get_settings
 from catalog.core.rows import PrincipalRow
+from catalog.services.table_claims import DoorTable
+from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.database import Database
 from tests.control_emitter_double import ControlEmitterDouble
+from tests.governed_catalog import ROWS
+from tests.pool_metrics import exported_statements
 
 
 NAME = "Alice Andersson"
 EMAIL = "alice.andersson@example.com"
-
-
-@pytest.fixture
-def spans() -> Iterator[InMemorySpanExporter]:
-    """Every span the process ends while the test runs. The tracer provider is the process's, so the exporter is shut at the
-    end and keeps nothing of a later test."""
-    if not isinstance(trace.get_tracer_provider(), TracerProvider):
-        trace.set_tracer_provider(TracerProvider())
-    provider = trace.get_tracer_provider()
-    assert isinstance(provider, TracerProvider)
-    exporter = InMemorySpanExporter()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    yield exporter
-    exporter.shutdown()
 
 
 def _database_spans(ended: tuple[ReadableSpan, ...]) -> list[ReadableSpan]:
@@ -132,7 +120,70 @@ def test_a_backend_call_is_a_failed_span_only_when_the_door_answers_a_fault(
     )
 
 
-def test_a_refused_statements_span_and_logged_error_name_its_failure_and_not_the_value_it_quotes(spans: InMemorySpanExporter, catalog_pool: Database) -> None:
+def test_each_write_of_a_tables_data_is_a_span_naming_its_operation_and_attempt(
+    administered: tuple[Any, ControlEmitterDouble],  # noqa: ANN401 — the conftest's GovernedCatalog
+    spans: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Lance writes the files in native code, so no other span shows that time. An attempt that lost its race wrote its data
+    all the same. A write whose request is answered as the caller's mistake is no failure of the catalog."""
+    catalog, _ = administered
+    assert catalog.create_in_the_estate("root", "db").status_code == 200
+    finalize = DoorTable.finalize_version
+    lost: list[int] = []
+
+    def loses_once(door: DoorTable, request: CreateTableVersionRequest) -> object:
+        if not lost:
+            lost.append(request.version)
+            raise ConcurrentModificationError("another commit took the version first")
+        return finalize(door, request)
+
+    def answered(action: str, **sent: Any) -> int:  # noqa: ANN401 — the request's own keywords
+        return catalog.client.post(f"/v1/table/lance_catalog$db$t/{action}", headers=catalog.bearer("root") | sent.pop("headers", {}), **sent).status_code
+
+    rows = {"content": ROWS, "headers": {"Content-Type": ARROW_STREAM_MEDIA_TYPE}}
+    statuses = [answered("create", **rows), answered("insert", **rows)]
+    with monkeypatch.context() as beaten:
+        beaten.setattr(DoorTable, "finalize_version", loses_once)
+        statuses.append(answered("update", json={"updates": [["id", "id + 10"]]}))
+    statuses += [answered("update", json={"updates": [["id", "7"]], "predicate": "id = 99"}), answered("delete", json={"predicate": "absent > 1"})]
+    for data_file in tmp_path.rglob("data/*.lance"):
+        if "__manifest" not in data_file.parts:  # the directory's own table, through which every name is found
+            data_file.write_bytes(b"torn")
+    # The client raises what the door answers with a 500.
+    with pytest.raises(OSError, match="Invalid range"):
+        answered("delete", json={"predicate": "id > 0"})
+
+    ended = spans.get_finished_spans()
+    requests = {span.context.trace_id for span in ended if span.kind is SpanKind.SERVER}
+    writes = [span for span in ended if span.name.startswith("catalog.write ")]
+    told = [
+        (span.name, dict(span.attributes or {}), span.status.status_code, span.status.description, span.events, span.context.trace_id in requests)
+        for span in writes
+    ]
+
+    def written(operation: str, attempt: int, failure: str | None = None) -> tuple[object, ...]:
+        attributes = {"lance.catalog.operation": operation, "lance.catalog.attempt": attempt} | ({"error.type": failure} if failure is not None else {})
+        return f"catalog.write {operation}", attributes, StatusCode.UNSET if failure is None else StatusCode.ERROR, failure, (), True
+
+    assert (statuses, told) == (
+        [200, 200, 200, 200, 400],
+        [
+            written("create_table", 1),
+            written("insert", 1),
+            written("update", 1),
+            written("update", 2),
+            written("update", 1),
+            written("delete", 1),
+            written("delete", 1, "OSError"),
+        ],
+    )
+
+
+def test_a_refused_statements_span_duration_and_logged_error_name_its_failure_and_not_the_value_it_quotes(
+    spans: InMemorySpanExporter, pool_metrics: InMemoryMetricReader, catalog_pool: Database
+) -> None:
     """A door logs the error with its traceback and its whole chain, so it is read here as a log formatter prints it."""
 
     async def recorded_twice(session: AsyncSession) -> None:
@@ -149,3 +200,7 @@ def test_a_refused_statements_span_and_logged_error_name_its_failure_and_not_the
         "the catalog's database refused: UniqueViolation (SQLSTATE 23505)",
         False,
     )
+    failure = {"db.response.status_code": "23505", "error.type": "23505"}
+    assert [{name: (span.attributes or {}).get(name) for name in failure} for span in refused] == [failure]
+    insertion = {"db.system.name": "postgresql", "db.operation.name": "INSERT"}
+    assert exported_statements(pool_metrics) == [({**insertion, **failure}, 1), (insertion, 1)]

@@ -163,11 +163,20 @@ The SDK's default follows the caller's `traceparent`, so a caller could switch o
 
 The SDK's default also takes a caller's `baggage` header, and sends it on with every call the service makes.
 
-## `- { name: OTEL_PYTHON_DISABLED_INSTRUMENTATIONS, value: "fastapi,sqlalchemy" }`
+## `- { name: OTEL_PYTHON_DISABLED_INSTRUMENTATIONS, value: "fastapi,sqlalchemy,system_metrics" }`
 
-The service instruments both itself: its FastAPI app, where it leaves the probes out, and its database engines. The
-launcher's instrumentation (0.66b2) would trace every other app of the process too, probes included, and would log an error
-at each start because it does not accept SQLAlchemy 2.1.
+The service starts all three itself: on its FastAPI app, where it leaves the probes out, on its database engines, and on its
+own process. The launcher's instrumentation (0.66b2) would trace every other app of the process too, probes included, would
+log an error at each start because it does not accept SQLAlchemy 2.1, and would report the whole host from every pod.
+
+## `- { name: OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED, value: "true" }`
+
+Off by default. With it the SDK counts the spans and log records it dropped on a full queue
+(`otel.sdk.processor.{span,log}.processed` with `error.type="queue_full"`) and each export
+(`otel.sdk.exporter.{span,log,metric_data_point}.exported`). An export that got no answer carries `error.type` there. One the
+gateway refused does not (opentelemetry-sdk 1.45.2): it is counted like one that was taken, and only
+`otel.sdk.exporter.operation.duration` tells them apart, by `http.response.status_code`, which an export that was taken
+does not carry.
 
 ## `- { name: OTEL_SEMCONV_STABILITY_OPT_IN, value: "http" }`
 

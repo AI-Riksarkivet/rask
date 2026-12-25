@@ -29,6 +29,7 @@ from catalog.api.dependencies import get_control_emitter
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import get_settings
+from catalog.services import commit_attempts
 from catalog.services.request_lease import LEASE
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
@@ -54,6 +55,7 @@ from tests import seeding
 from tests.app_state import app_of
 from tests.callers import person
 from tests.control_emitter_double import ControlEmitterDouble
+from tests.exported_points import Exported
 from tests.integration import residue_task
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors, described_by, maintain_tier_door
 from tests.integration.stock_commits import commit_first_version
@@ -523,16 +525,21 @@ def test_the_create_that_loses_a_declared_table_leaves_the_winner_whole(
     table = f"lance_catalog$db$r{uuid.uuid4().hex[:8]}"
     estate.door(table, "declare")
     won: list[Response] = []
+    exported = Exported()
 
     def _rival() -> None:
         rows = _ids(0, 3)
         won.append(estate.creating(table, rows, based=based) if beaten_by == "a-create" else commit_first_version(estate.client, estate.s3, table, rows))
 
     with pytest.MonkeyPatch.context() as racing:
+        racing.setattr(commit_attempts, "_attempts", exported.meter.create_counter("catalog.commit.attempts"))
         lands(racing, _rival)
         lost = estate.creating(table, _ids(3, 9), based=based)
 
     assert ([winner.status_code for winner in won], lost.status_code, lost.json().get("code")) == ([200], 409, ErrorCode.TABLE_ALREADY_EXISTS), lost.text
+    counted = {tuple(point.values()): count for point, count in exported.points("catalog.commit.attempts")}
+    winner = "catalog" if beaten_by == "a-create" else "client"
+    assert counted == {(winner, "create_table", "landed"): 1, ("catalog", "create_table", "lost"): 1}
     location = str(estate.client.post(f"/v1/table/{quote(table, safe='$')}/describe", json={}).json()["location"])
     standing = lance.dataset(location, storage_options=estate.key.in_clear())
     assert (len(standing.versions()), standing.to_table()) == (1, _ids(0, 3))

@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, FilePath, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import TextClause, event, text
 from sqlalchemy import exc as sa_exc
-from sqlalchemy.engine import ExceptionContext
+from sqlalchemy.engine import Connection, ExceptionContext, ExecutionContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import QueuePool
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -89,6 +89,16 @@ _STATE: Final = "db.client.connection.state"
 _ERROR_TYPE: Final = "error.type"
 #: Histogram bounds in seconds, up to twice the pool's default acquire timeout.
 _WAIT_BOUNDS: Final = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10)
+#: OpenTelemetry's attributes for a statement's duration, and the bounds in seconds it advises.
+_SYSTEM: Final = "db.system.name"
+_OPERATION: Final = "db.operation.name"
+_RESPONSE_STATUS: Final = "db.response.status_code"
+_STATEMENT_BOUNDS: Final = (0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10)
+#: The first words a statement is named by. Any other is `_OTHER`, so the metric's series stay few.
+_OPERATIONS: Final = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "SET", "LOCK"})
+_OTHER: Final = "_OTHER"
+#: The execution context's attribute that holds when its statement was sent.
+_SENT: Final = "_rask_sent"
 
 
 class DatabaseTls(StrEnum):
@@ -340,12 +350,13 @@ def _credential_refresh(_options: metrics.CallbackOptions) -> list[metrics.Obser
 
 
 class _PoolInstruments(BaseModel):
-    """What a transaction's wait for a connection is recorded on."""
+    """What a transaction's wait for a connection is recorded on, and each statement it runs."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     wait_time: metrics.Histogram
     timeouts: metrics.Counter
+    statements: metrics.Histogram
 
 
 def _pool_instruments(meter: metrics.Meter) -> _PoolInstruments:
@@ -391,6 +402,15 @@ def _pool_instruments(meter: metrics.Meter) -> _PoolInstruments:
             "db.client.connection.timeouts",
             unit="{timeout}",
             description="Transactions that got no connection from the pool on the catalog's database within the acquire timeout.",
+        ),
+        statements=meter.create_histogram(
+            "db.client.operation.duration",
+            unit="s",
+            description=(
+                "How long a statement on the catalog's database took, by its first word, its wait for a lock included. One that failed "
+                "carries error.type: its SQLSTATE, or the error's class where the server sent none."
+            ),
+            explicit_bucket_boundaries_advisory=list(_STATEMENT_BOUNDS),
         ),
     )
 
@@ -701,7 +721,39 @@ def _failed_without_values(context: ExceptionContext) -> None:
     failed = context.original_exception
     sqlstate = getattr(failed, "sqlstate", None)
     span.set_status(Status(StatusCode.ERROR, f"{type(failed).__name__} (SQLSTATE {sqlstate})" if sqlstate else type(failed).__name__))
+    span.set_attributes(_failure_attributes(failed))
     span.end()
+
+
+def _failure_attributes(failed: BaseException) -> dict[str, str]:
+    """What a refused statement failed with: the server's SQLSTATE, or the error's class where the server named none."""
+    sqlstate = getattr(failed, "sqlstate", None)
+    return {_ERROR_TYPE: type(failed).__name__} if sqlstate is None else {_ERROR_TYPE: sqlstate, _RESPONSE_STATUS: sqlstate}
+
+
+def _statement_sent(_connection: Connection, _cursor: object, _statement: str, _parameters: object, execution: ExecutionContext, _many: object) -> None:
+    vars(execution)[_SENT] = perf_counter()
+
+
+def _statement_answered(_connection: Connection, _cursor: object, statement: str, _parameters: object, execution: ExecutionContext, _many: object) -> None:
+    _record_statement(execution, statement)
+
+
+def _statement_failed(context: ExceptionContext) -> None:
+    # A failed login, commit, rollback or fetch has no statement.
+    if context.execution_context is not None and context.statement is not None:
+        _record_statement(context.execution_context, context.statement, failed=context.original_exception)
+
+
+def _record_statement(execution: ExecutionContext, statement: str, *, failed: BaseException | None = None) -> None:
+    """Record how long `statement` took, by its first word: its text, its table and its values stay in the process."""
+    if (sent := vars(execution).pop(_SENT, None)) is None:
+        return  # it failed before it was sent, or after it was answered and recorded
+    word = statement.split(maxsplit=1)[0].upper()
+    attributes = {_SYSTEM: "postgresql", _OPERATION: word if word in _OPERATIONS else _OTHER}
+    if failed is not None:
+        attributes |= _failure_attributes(failed)
+    _INSTRUMENTS.statements.record(perf_counter() - sent, attributes)
 
 
 def open_database(settings: DatabaseSettings, *, application_name: str) -> Database:
@@ -735,6 +787,9 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
     dialect = type(engine.sync_engine.dialect)
     if not event.contains(dialect, "handle_error", _failed_without_values):
         event.listen(dialect, "handle_error", _failed_without_values)
+    event.listen(engine.sync_engine, "before_cursor_execute", _statement_sent)
+    event.listen(engine.sync_engine, "after_cursor_execute", _statement_answered)
+    event.listen(engine.sync_engine, "handle_error", _statement_failed)
     measured = _MeasuredPool(
         connections=engine.pool,
         limit=settings.database_pool_size,

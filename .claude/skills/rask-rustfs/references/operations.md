@@ -35,7 +35,7 @@ Citations: `rustfs@1.0.3:<path>:<line>`, `docs:<path>`, rask paths bare.
   `rustfs@1.0.3:rustfs/src/config/cli.rs:1583-1590`). Default empty: no export. No `/metrics` route exists. The
   Thanos page scrapes `rustfs:9000/metrics` (contradiction: `docs:developer/integration/observability/thanos.md`).
 - In rask: unset. The fixture logs to stdout (`RUSTFS_OBS_LOG_DIRECTORY=""`), which the development gateway's
-  filelog tails; the gateway's OTLP/HTTP receiver admits only a ServiceAccount token of `observability.identity.audience`
+  `file_log` tails; the gateway's OTLP/HTTP receiver admits only a ServiceAccount token of `observability.identity.audience`
   (ADR 0215), which RustFS's exporter does not present. The OTLP exporter does not go through the outbound egress guard
   (no `egress` reference under `rustfs@1.0.3:crates/obs/src`, grep), so a private gateway address would need no
   `RUSTFS_OUTBOUND_ALLOW_ORIGINS` entry.
@@ -51,7 +51,7 @@ Citations: `rustfs@1.0.3:<path>:<line>`, `docs:<path>`, rask paths bare.
 - A bad log path: the docs say startup exits; the source falls back to stdout on permission denied only
   (`local.rs:558-567`). A read-only filesystem error is neither; leave the directory empty in the fixture.
 - `RUSTFS_OBS_USE_STDOUT` adds stdout span/metric exporters, forced on with no OTLP endpoint
-  (`crates/obs/src/config.rs:273-285`). Set it false whenever OTLP is on, or spans are re-ingested by filelog.
+  (`crates/obs/src/config.rs:273-285`). Set it false whenever OTLP is on, or spans are re-ingested by `file_log`.
 - Profiling export defaults to on and warns without a Pyroscope endpoint (`app.rs:367-368`; `otel.rs:553-590`). Off.
 - Sampler `ParentBased(TraceIdRatio(RUSTFS_OBS_SAMPLE_RATIO))`, W3C propagation, so the caller's decision governs
   (`otel.rs:377-396`). Name the service with `RUSTFS_OBS_SERVICE_NAME`.

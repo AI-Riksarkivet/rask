@@ -41,10 +41,12 @@ __all__ = [
     "caller_sql",
     "clean_lance_message",
     "column_op",
+    "lost_to_other_writers",
     "malformed_ref",
     "raise_if_store_outage",
     "ref_errors",
     "refuses_the_query",
+    "refuses_the_write",
     "shortened",
     "write_schema_errors",
 ]
@@ -411,6 +413,12 @@ _WRITE_SCHEMA_MARKER = "append with different schema:"
 _WRITE_GAVE_UP_MARKER = "too many concurrent writers"
 
 
+def _another_commit_is_in_the_way(exc: Exception) -> bool:
+    """Whether Lance did not commit the write because a commit landed that it cannot rebase the write over."""
+    verdict = classify_commit_failure(exc)
+    return verdict is CommitVerdict.INCOMPATIBLE or (verdict is CommitVerdict.RETRYABLE_CONFLICT and is_retryable_conflict(exc))
+
+
 @contextmanager
 def write_schema_errors() -> Generator[None]:
     """Give an in-process write the errors the native backend answers for the same failures.
@@ -425,8 +433,7 @@ def write_schema_errors() -> Generator[None]:
         yield
     except OSError as exc:
         message = str(exc).lower()
-        verdict = classify_commit_failure(exc)
-        if verdict is CommitVerdict.INCOMPATIBLE or (verdict is CommitVerdict.RETRYABLE_CONFLICT and is_retryable_conflict(exc)):
+        if _another_commit_is_in_the_way(exc):
             raise ConcurrentModificationError(f"{clean_lance_message(str(exc))} Nothing was written, so send the write again") from exc
         if _WRITE_GAVE_UP_MARKER in message:
             raise ConcurrentModificationError(
@@ -448,6 +455,25 @@ _COLUMN_BAD_REQUEST = re.compile(r"(?:LanceError\(Arrow\): )?(?:cannot drop all 
 #: Lance's file reader when `add_columns` reads a blob column for an expression. A query and an update read blobs another way
 #: (pylance 15.0.0).
 _READS_A_BLOB = "Invalid user input: there were more fields in the schema than provided column indices"
+
+
+def lost_to_other_writers(exc: Exception) -> bool:
+    """Whether `write_schema_errors` answers `exc` as a write that other commits kept from landing (409)."""
+    return _another_commit_is_in_the_way(exc) or _WRITE_GAVE_UP_MARKER in str(exc).lower()
+
+
+def refuses_the_write(exc: Exception) -> bool:
+    """Whether the write doors answer `exc`, raised as Lance wrote a table's data, with a 4xx."""
+    if not isinstance(exc, (ValueError, OSError)):
+        return False
+    message = str(exc)
+    return (
+        lost_to_other_writers(exc)
+        or _WRITE_SCHEMA_MARKER in message.lower()
+        or _COLUMN_BAD_REQUEST.match(message) is not None
+        or message.startswith(_READS_A_BLOB)
+        or _read(message, stores=True) is not None
+    )
 
 
 #: Messages that already list the table's columns.

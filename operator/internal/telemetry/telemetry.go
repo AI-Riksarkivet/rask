@@ -61,16 +61,9 @@ func Start(ctx context.Context, cfg Config) (*slog.Logger, Shutdown, error) {
 		return nil, nil, fmt.Errorf("describing the operator's resource: %w", err)
 	}
 
-	spans, err := otlptracehttp.New(ctx, otlptracehttp.WithHTTPClient(httpClient))
-	if err != nil {
-		return nil, nil, fmt.Errorf("starting the span exporter: %w", err)
-	}
-
-	tracer := sdktrace.NewTracerProvider(sdktrace.WithBatcher(spans), sdktrace.WithResource(res))
-
 	points, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithHTTPClient(httpClient))
 	if err != nil {
-		return nil, nil, errors.Join(fmt.Errorf("starting the metric exporter: %w", err), tracer.Shutdown(ctx))
+		return nil, nil, fmt.Errorf("starting the metric exporter: %w", err)
 	}
 
 	meter := sdkmetric.NewMeterProvider(
@@ -78,6 +71,15 @@ func Start(ctx context.Context, cfg Config) (*slog.Logger, Shutdown, error) {
 			sdkmetric.WithProducer(prometheus.NewMetricProducer(prometheus.WithGatherer(ctrlmetrics.Registry))))),
 		sdkmetric.WithResource(res),
 	)
+	// The exporters below count what they lose on the meter provider that is global when they are built.
+	otel.SetMeterProvider(meter)
+
+	spans, err := otlptracehttp.New(ctx, otlptracehttp.WithHTTPClient(httpClient))
+	if err != nil {
+		return nil, nil, errors.Join(fmt.Errorf("starting the span exporter: %w", err), meter.Shutdown(ctx))
+	}
+
+	tracer := sdktrace.NewTracerProvider(sdktrace.WithBatcher(spans), sdktrace.WithResource(res))
 
 	records, err := otlploghttp.New(ctx, otlploghttp.WithHTTPClient(httpClient))
 	if err != nil {
@@ -93,12 +95,12 @@ func Start(ctx context.Context, cfg Config) (*slog.Logger, Shutdown, error) {
 	)
 
 	otel.SetTracerProvider(tracer)
-	otel.SetMeterProvider(meter)
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
 
 	logger := slog.New(slog.NewMultiHandler(stdout, otelslog.NewHandler(scope, otelslog.WithLoggerProvider(logs))))
 	shutdown := func(ctx context.Context) error {
-		return errors.Join(tracer.Shutdown(ctx), meter.Shutdown(ctx), logs.Shutdown(ctx))
+		// The meter last, so what the other two lose now is still counted.
+		return errors.Join(tracer.Shutdown(ctx), logs.Shutdown(ctx), meter.Shutdown(ctx))
 	}
 
 	return logger, shutdown, nil

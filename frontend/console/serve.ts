@@ -155,4 +155,4 @@ process.on('SIGTERM', () => {
 	void server.stop().then(() => process.exit(0));
 });
 
-console.log(`console serving ${ROOT} on :${PORT}`);
+console.log(JSON.stringify({ level: 'info', message: `console serving ${ROOT} on :${PORT}` }));

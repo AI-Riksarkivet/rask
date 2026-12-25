@@ -42,7 +42,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from catalog.core.config import COMMIT_TURN_THREAD_WAITERS
 from catalog.core.expression_bounds import Built
 from catalog.core.modes import InsertMode
-from catalog.services import commit_rows, table_claims
+from catalog.services import commit_attempts, commit_rows, managed_versions, table_claims
 from catalog.services.commit_turns import TableTurns
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.commits import committed_manifest_digest
@@ -58,6 +58,7 @@ from lakehouse.storage.options import StorageOptions
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.database_credentials import IssuedCredential
 from tests.door_tables import door_table, judged
+from tests.exported_points import Exported
 from tests.postgres_fixtures import opened_pool
 from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
@@ -217,6 +218,54 @@ def test_a_restore_whose_attempt_loses_deletes_only_its_transaction_file(table: 
     uuids = {t.uuid for t in (restored.read_transaction(v["version"]) for v in restored.versions()) if t is not None}
     left = sorted(p.name for p in (root / "_transactions").iterdir() if p.name.split("-", 1)[1].removesuffix(".txn") not in uuids)
     assert (len(lost), version, sorted(restored.to_table(columns=["id"]).column("id").to_pylist()), left) == (1, 3, [1, 2, 3], [])
+
+
+def test_each_attempt_of_a_commit_is_counted_by_how_it_ended(table: DoorTable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every attempt is counted once, so the landed and the given up add up to the commits. A create's first version and a
+    plain append are committed by Lance itself, and are counted all the same."""
+    exported = Exported()
+    monkeypatch.setattr(commit_attempts, "_attempts", exported.meter.create_counter("catalog.commit.attempts"))
+    commit_attempts.create_series(managed_versions.LINEAGE_OPERATION.values())
+    at_the_start = {tuple(point.values()): count for point, count in exported.points("catalog.commit.attempts")}
+    finalize = table_claims.DoorTable.finalize_version
+    to_lose = 1
+
+    def loses(door: DoorTable, request: CreateTableVersionRequest) -> object:
+        nonlocal to_lose
+        if to_lose:
+            to_lose -= 1
+            raise ConcurrentModificationError("another commit took the version first")
+        return finalize(door, request)
+
+    monkeypatch.setattr(table_claims.DoorTable, "finalize_version", loses)
+
+    def update() -> object:
+        request = UpdateTableRequest(id=TABLE_ID, predicate="id >= 0", updates=[["id", "id + 10"]])
+        return update_table(table, StorageOptions(), request, transaction_properties={"rask.author": "alice", "rask.operation": "update"})
+
+    def create() -> object:
+        claims = table_claims.TableClaims(control_root="", storage_options={}, database=table.database)
+        rows, root = pa.table({"id": [1]}), str(tmp_path / "data")
+        return create_table(table.namespace, StorageOptions(), ["db", "made"], table=rows, root=root, mode="create", claims=claims, holder="db$made")
+
+    update()
+    to_lose = 1_000
+    with pytest.raises(ConcurrentModificationError):
+        update()
+    create()
+    body = encode_arrow_stream(pa.table({"id": pa.array([4], pa.int64())}))
+    stamp = {"rask.author": "alice", "rask.operation": "insert"}
+    insert_into_table(table, StorageOptions(), InsertIntoTableRequest(id=TABLE_ID), data=body, max_bytes=1 << 20, transaction_properties=stamp)
+
+    counted = {tuple(point.values()): count for point, count in exported.points("catalog.commit.attempts") if count}
+    expected = {
+        ("catalog", "update", "landed"): 1,
+        ("catalog", "update", "lost"): 10,
+        ("catalog", "update", "gave_up"): 1,
+        ("catalog", "create_table", "landed"): 1,
+        ("catalog", "insert", "landed"): 1,
+    }
+    assert (counted, {series: at_the_start.get(series) for series in expected}) == (expected, dict.fromkeys(expected, 0))
 
 
 def test_a_lost_finalize_whose_version_is_ambiguous_keeps_what_it_wrote(table: DoorTable, monkeypatch: pytest.MonkeyPatch) -> None:

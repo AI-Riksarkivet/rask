@@ -425,11 +425,11 @@ async def _finalize_the_judged_version(
         # Lance's own backoff spreads those two apart.
         kept = await commit.table.wait_for_doors_turn_in_loop(commit.ref.branch, mine=writer.token if writer is not None else None)
         response = await run_in_threadpool(partial(managed_versions.finalize, writer=writer, kept=kept), commit.table, commit.staged, body, so=commit.so)
-    except Exception:
-        # A retry of the same transaction relies on the first request's record, so only its creator deletes it. A cancelled
-        # request keeps it too, because its commit may still land in the thread it runs in.
+    except Exception as exc:
+        # A retry of the same transaction relies on the first request's record, so only the request that created it settles
+        # it. A cancelled request does not, because its commit may still land in the thread it runs in.
         if judged.created:
-            await run_in_threadpool(managed_versions.forget_unlanded_author, commit.table, commit.staged, commit.so)
+            await run_in_threadpool(managed_versions.settle_failure, commit.table, commit.staged, commit.so, failure=exc)
         raise
     return response
 

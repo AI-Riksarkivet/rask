@@ -4,7 +4,7 @@
 collector:
   # -- Render the Collector (Service `otel-collector`): OTLP/HTTP on 4318 for tokens of `identity.audience`, and OTLP/gRPC on 4317, unauthenticated, for OpenFGA's traces.
   enabled: true
-  # -- The Collector image (contrib distribution: the oidc extension, filelog, k8sattributes, prometheus).
+  # -- The Collector image (contrib distribution: the oidc extension, file_log, k8sattributes, prometheus).
   image: otel/opentelemetry-collector-contrib:0.157.0
   # -- Image of the init container that reads the cluster's ServiceAccount signing keys.
   keysImage: curlimages/curl:8.10.1

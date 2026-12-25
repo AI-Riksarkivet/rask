@@ -50,7 +50,7 @@ from stock_commits import varint_field as _varint_field
 from stock_commits import with_message_fields as _with_message_fields
 
 from catalog.core import manifest_bytes, primary_keys
-from catalog.services import commit_rows, commit_turns, contracts, table_claims
+from catalog.services import commit_attempts, commit_rows, commit_turns, contracts, table_claims
 from catalog.services.managed_versions import MAX_STAGED_MANIFEST_BYTES
 from catalog.services.tables import commits
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
@@ -62,6 +62,7 @@ from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
+from tests.exported_points import Exported
 from tests.integration import store_requests
 from tests.lineage_emitter_double import LineageEmitterDouble
 from tests.measured_pools import measured_pool
@@ -1407,28 +1408,32 @@ def test_a_commit_whose_answer_is_lost_lands_once_and_the_client_gets_its_versio
 ) -> None:
     """After a failed attempt Lance reads the target version back and keeps it as its own if the inline transaction equals the
     one it staged. So the catalog must finalize the transaction unchanged: with another uuid Lance takes the version for
-    another writer's and commits the same fragment twice."""
-    from catalog.services import managed_versions
+    another writer's and commits the same fragment twice.
 
-    finalize = managed_versions.finalize
+    A store answers a conflict for a put it already took when its client sent the put again, and such a commit has landed."""
+    finalize = table_claims.DoorTable.finalize_staged_version
     answered: list[int] = []
 
-    def answer_lost_after_the_finalize(*args: Any, **kwargs: Any) -> Any:
-        landed = finalize(*args, **kwargs)
-        assert landed.version is not None
-        answered.append(landed.version.version)
+    def taken_then_answered_as_a_conflict(
+        table: table_claims.DoorTable, request: lance_namespace.CreateTableVersionRequest, *, writer: commit_turns.Writer | None, kept: bool
+    ) -> object:
+        landed = finalize(table, request, writer=writer, kept=kept)
+        answered.append(request.version)
         if len(answered) == 1:
-            raise lance_namespace.ServiceUnavailableError("the answer to a finalized commit was lost on its way back")
+            raise lance_namespace.ConcurrentModificationError("the store answered a conflict for the put it had taken")
         return landed
 
     stock = _created(served)
-    monkeypatch.setattr(managed_versions, "finalize", answer_lost_after_the_finalize)
+    exported = Exported()
+    monkeypatch.setattr(commit_attempts, "_attempts", exported.meter.create_counter("catalog.commit.attempts"))
+    monkeypatch.setattr(table_claims.DoorTable, "finalize_staged_version", taken_then_answered_as_a_conflict)
 
     written = lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
 
     table = _opened(stock)
     assert (written.version, answered, [entry["version"] for entry in table.versions()]) == (2, [2], [1, 2])
     assert _rows(table) == [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
+    assert {tuple(point.values()): count for point, count in exported.points("catalog.commit.attempts")} == {("client", "insert", "landed"): 1}
     # The request whose answer was lost failed after its version landed, so its author record stands.
     transaction = table.read_transaction(2)
     assert transaction is not None
@@ -1692,9 +1697,13 @@ def test_a_stock_writer_beside_a_writer_appending_through_insert_in_a_tight_loop
     assert ([writer.failed for writer in writers], sorted(ids)) == ([[], []], sorted([0, *writers[0].landed, *writers[1].landed]))
 
 
-def test_a_stock_schema_change_that_loses_to_a_writer_appending_through_insert_holds_that_writer_no_turn(served: Served) -> None:
+def test_a_stock_schema_change_that_loses_to_a_writer_appending_through_insert_holds_that_writer_no_turn(
+    served: Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """`add_columns` commits a Merge, which Lance does not retry when it loses to an append. A turn held for it would make the
     other writer wait 30 s for a retry that never comes."""
+    exported = Exported()
+    monkeypatch.setattr(commit_attempts, "_attempts", exported.meter.create_counter("catalog.commit.attempts"))
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     lance.write_dataset(_row(0), namespace_client=stock, table_id=_APPENDED_TO, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
@@ -1722,6 +1731,8 @@ def test_a_stock_schema_change_that_loses_to_a_writer_appending_through_insert_h
     finally:
         writer.stop()
     assert writer.failed == []
+    changes = [point for point, _ in exported.points("catalog.commit.attempts") if point["lance.catalog.operation"] == "add_columns"]
+    assert changes == [{"lance.catalog.writer": "client", "lance.catalog.operation": "add_columns", "lance.catalog.outcome": "lost"}]
 
 
 def _turns(stock: lance_namespace.LanceNamespace, database: Database) -> commit_turns.TableTurns:
@@ -1752,6 +1763,8 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     lance.write_dataset(_row(0), namespace_client=stock, table_id=_APPENDED_TO, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
+    exported = Exported()
+    monkeypatch.setattr(commit_attempts, "_attempts", exported.meter.create_counter("catalog.commit.attempts"))
     competitor = served.stock()
     waited = table_claims.DoorTable.wait_for_doors_turn_in_loop
     beaten: list[str] = []
@@ -1778,6 +1791,8 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
     landed = lance.dataset(namespace_client=stock, table_id=_APPENDED_TO)
     ids = landed.to_table(columns=["id"]).column("id").to_pylist()
     assert (at_the_retry[:1], sorted(ids)) == ([True], [0, 1, 2])
+    inserts = {(point["lance.catalog.writer"], point["lance.catalog.outcome"]): count for point, count in exported.points("catalog.commit.attempts")}
+    assert inserts == {("catalog", "landed"): 1, ("client", "lost"): 1, ("client", "landed"): 1}
     # Each version keeps its commit's author record, and the attempt whose finalize lost deleted its own.
     table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_APPENDED_TO)).properties or {})[UUID_PROPERTY])
     recorded = _record_of(catalog_database, table_uuid)

@@ -559,6 +559,36 @@ groups:
             queue filled or was refused (its `Failed to export logs` lines), or the gateway's sender filter does not
             list the service's ServiceAccount.
 
+      # The SDK counts what it could not hand over, by the class of the failure. A loss series is born at its first loss,
+      # hence each counter's second arm. The Python SDK (1.45.2) counts an export the gateway refused as exported, so the last
+      # two arms read the export's duration by status code, where the Go SDK gives an export that was taken its 200. Metric
+      # points are left out: a failed export of cumulative figures loses nothing the next one does not carry.
+      - alert: TelemetryLost
+        expr: >-
+          (sum by (service_name) (increase(otel_sdk_exporter_span_exported_total{error_type!=""}[15m])) > 0)
+          or (sum by (service_name) (otel_sdk_exporter_span_exported_total{error_type!=""} unless otel_sdk_exporter_span_exported_total{error_type!=""} offset 15m) > 0)
+          or (sum by (service_name) (increase(otel_sdk_exporter_log_exported_total{error_type!=""}[15m])) > 0)
+          or (sum by (service_name) (otel_sdk_exporter_log_exported_total{error_type!=""} unless otel_sdk_exporter_log_exported_total{error_type!=""} offset 15m) > 0)
+          or (sum by (service_name) (increase(otel_sdk_processor_span_processed_total{error_type!=""}[15m])) > 0)
+          or (sum by (service_name) (otel_sdk_processor_span_processed_total{error_type!=""} unless otel_sdk_processor_span_processed_total{error_type!=""} offset 15m) > 0)
+          or (sum by (service_name) (increase(otel_sdk_processor_log_processed_total{error_type!=""}[15m])) > 0)
+          or (sum by (service_name) (otel_sdk_processor_log_processed_total{error_type!=""} unless otel_sdk_processor_log_processed_total{error_type!=""} offset 15m) > 0)
+          or (sum by (service_name) (increase(otel_sdk_exporter_operation_duration_seconds_count{otel_component_type=~"otlp_http_(span|log)_exporter", http_response_status_code=~"[345].."}[15m])) > 0)
+          or (sum by (service_name) (otel_sdk_exporter_operation_duration_seconds_count{otel_component_type=~"otlp_http_(span|log)_exporter", http_response_status_code=~"[345].."} unless otel_sdk_exporter_operation_duration_seconds_count{otel_component_type=~"otlp_http_(span|log)_exporter", http_response_status_code=~"[345].."} offset 15m) > 0)
+        labels:
+          severity: warning
+          service: fleet
+        annotations:
+          summary: "{{ $labels.service_name }} lost spans or log records"
+          description: >-
+            In the last quarter of an hour {{ $labels.service_name }} lost spans or log records it had made: its queue was
+            full, or the gateway refused an export or did not take it in time. They are in no store, so a trace or a log
+            of that time may have gaps. Read on the service's own counters which it was: `error_type` on
+            `otel_sdk_processor_*` (`queue_full`) and on `otel_sdk_exporter_*` (no answer from the gateway), and
+            `http_response_status_code` on `otel_sdk_exporter_operation_duration_seconds_count` (the gateway's refusal).
+            Then read the gateway's own log.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#alerts-by-name
+
       # With no admitted series the rule above has nothing to compare and stays quiet. `absent()` stands in a rule of its own
       # because GreptimeDB answers 500 to it inside a set operator.
       - alert: AuditAdmissionsUncounted
@@ -683,9 +713,11 @@ groups:
             docs/runbooks/RUNBOOK-oncall.md#a-subscriber-retries-without-end
 
       # Reads the rise and not the level: an estate may carry old drift nobody on call can clear, and the alert would never
-      # stop firing.
+      # stop firing. Every replica exports the same counts, so the highest is the count, whichever replicas have been replaced.
       - alert: MaintenanceDriftRising
-        expr: delta(maintenance_drift_items[2h]) > 0
+        expr: >-
+          max by (lance_maintenance_category) (maintenance_drift_items)
+          - max by (lance_maintenance_category) (maintenance_drift_items offset 2h) > 0
         for: 30m
         labels:
           severity: warning

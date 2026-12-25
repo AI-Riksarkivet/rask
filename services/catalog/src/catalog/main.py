@@ -40,7 +40,7 @@ from catalog.core.namespace import NamespaceConnections
 from catalog.core.scan_bounds import PROCESS_BATCH_ROWS
 from catalog.core.schema import require_schema
 from catalog.core.vending import EncryptionAtRest, make_vendor
-from catalog.services import commit_authors, committed_files, owed_publisher, warehouses
+from catalog.services import commit_attempts, commit_authors, committed_files, managed_versions, owed_publisher, warehouses
 from catalog.services.owed_control import make_catalog_control
 from catalog.services.owed_lineage import JOB_NAMESPACE, LineageWiring, make_emitter
 from catalog.services.owed_publisher import PUBLISH_TIMEOUT_SECONDS, OwedPublisher
@@ -60,6 +60,7 @@ from lakehouse.process.health import Dependency, HealthWatch
 from lakehouse.process.lifecycle import mark_draining, mark_started, mark_starting
 from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.supervision import Supervisor
+from lakehouse.process.turns import loop_turn, turn_failed
 from lakehouse.schemas.health import Readiness
 from lakehouse.service_app.body_limit import BulkBodies
 from lakehouse.service_app.factory import build_service_app
@@ -148,6 +149,7 @@ async def _ensure_estate_warehouse(app: FastAPI) -> None:
         # An alert on an increase misses the first failure unless the series already stands at 0.
         _failed_tries.add(0, {"lance.catalog.kind": kind})
 
+    @loop_turn()
     async def ensure() -> None:
         namespace = await run_in_threadpool(connections.connection, settings)
         await run_in_threadpool(warehouses.ensure_catalog_row, namespace, settings.estate_warehouse)
@@ -162,6 +164,7 @@ async def _ensure_estate_warehouse(app: FastAPI) -> None:
     await holding(ensure)
 
 
+@loop_turn()
 async def _backfill_warehouse_grants(app: FastAPI) -> None:
     """Write the grants that existing warehouses lack. A failure is logged and changes nothing."""
     try:
@@ -170,6 +173,7 @@ async def _backfill_warehouse_grants(app: FastAPI) -> None:
         )
     except Exception as exc:
         log.warning("warehouse_grant_backfill_error", extra={"error": str(exc)}, exc_info=exc)
+        turn_failed(type(exc))
         return
     if seen:
         log.info("warehouse_grant_backfill_done", extra={"warehouses": seen, "tuples": written, "failures": len(failures)})
@@ -362,6 +366,7 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
     owed_publisher.create_series()
     commit_authors.create_series()
     committed_files.create_series()
+    commit_attempts.create_series(managed_versions.LINEAGE_OPERATION.values())
     app.state.control_emitter = make_catalog_control(
         enabled=settings.control_emit_enabled,
         publisher=publisher,

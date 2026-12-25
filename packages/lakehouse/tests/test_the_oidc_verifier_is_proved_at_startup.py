@@ -15,8 +15,10 @@ only the background refresh fetches again. A request that fetched on a cache's e
 fetch for itself, hold a worker thread for up to the fetch timeout, and answer 503 although the keys had not changed.
 """
 
+import asyncio
 import base64
 from collections.abc import Iterator
+from functools import partial
 from typing import Any
 
 import httpx
@@ -24,6 +26,9 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from lakehouse.governed import oidc
+from lakehouse.process.supervision import Supervisor
+from tests.ended_traces import ended_traces, failure_of
+from tests.loopback import free_ports
 
 
 ISSUER = "https://idp.example.test"
@@ -67,6 +72,28 @@ def test_refresh_tries_every_configured_issuer(monkeypatch: pytest.MonkeyPatch) 
 
     assert [issuer for issuer, _reason in failures] == [ISSUER]
     assert seen == [f"{ISSUER}/.well-known/openid-configuration", f"{SECOND}/.well-known/openid-configuration", f"{SECOND}/jwks"]
+
+
+@pytest.mark.asyncio
+async def test_a_background_refresh_is_one_trace_which_fails_when_an_issuer_did(dex_issuer: Any) -> None:
+    """A refresh reads two documents of each issuer, and a failed one raises nothing the trace could show by itself."""
+    (closed,) = free_ports(1)
+    verifier = oidc.OIDCVerifier([dex_issuer.issuer, f"http://127.0.0.1:{closed}"], "rask", 0, allow_insecure=True)
+
+    with ended_traces() as traces:
+        async with Supervisor() as loops, asyncio.timeout(10):
+            loops.keep("oidc-keys", partial(verifier.refresh_forever, loops.threads))
+            while not traces.roots():
+                await asyncio.sleep(0.01)
+        root = traces.roots()[0]
+        fetches = [span.name for span in traces.under(root)]
+
+    assert (root.name, dict(root.attributes or {}), failure_of(root), fetches) == (
+        "loop oidc-keys",
+        {"loop": "oidc-keys", "error.type": "ProviderUnavailableError"},
+        "ProviderUnavailableError",
+        ["GET", "GET", "GET"],
+    )
 
 
 @pytest.fixture

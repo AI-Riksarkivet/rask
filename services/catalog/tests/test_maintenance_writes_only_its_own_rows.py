@@ -27,11 +27,14 @@ _ITS_OWN: Final[tuple[LiteralString, ...]] = (
     "UPDATE rask.cadence_stamps SET maintained_at = maintained_at WHERE false",
     "INSERT INTO rask.maintenance_outcomes SELECT gen_random_uuid(), now(), true, NULL, NULL, 0 WHERE false",
     "UPDATE rask.maintenance_outcomes SET ok = ok WHERE false",
+    "SELECT count(*) FROM rask.drift_counts",
+    "INSERT INTO rask.drift_counts SELECT 'c', 0 WHERE false",
+    "UPDATE rask.drift_counts SET items = items WHERE false",
     "SELECT count(*) FROM rask.maintenance_policies",
     "INSERT INTO rask.events_owed (event_id, topic, body, state) VALUES ('e', 'lineage', '{}', 'owed')",
 )
-#: The governance rows the catalog alone writes, records maintenance never reads, and the delete of a stamp, which goes
-#: with its table's row.
+#: The governance rows the catalog alone writes, records maintenance never reads, the delete of a stamp, which goes with
+#: its table's row, and the delete of a drift count, which nothing deletes.
 _NOT_ITS_OWN: Final[tuple[LiteralString, ...]] = (
     "DELETE FROM rask.cadence_stamps WHERE false",
     "INSERT INTO rask.maintenance_policies SELECT 'table', 'k', 'n' WHERE false",
@@ -41,6 +44,7 @@ _NOT_ITS_OWN: Final[tuple[LiteralString, ...]] = (
     "UPDATE rask.governed_objects SET protected = protected WHERE false",
     "DELETE FROM rask.governed_objects WHERE false",
     "DELETE FROM rask.maintenance_outcomes WHERE false",
+    "DELETE FROM rask.drift_counts WHERE false",
     "SELECT count(*) FROM rask.contracts",
     "SELECT count(*) FROM rask.roles",
     "SELECT count(*) FROM rask.principals",
@@ -59,6 +63,7 @@ _THE_CATALOG_DOES_NOT_WRITE: Final[tuple[LiteralString, ...]] = (
     "UPDATE rask.maintenance_outcomes SET ok = ok WHERE false",
     "UPDATE rask.cadence_stamps SET maintained_at = maintained_at WHERE false",
     "SELECT count(*) FROM rask.cadence_stamps",
+    "SELECT count(*) FROM rask.drift_counts",
 )
 
 

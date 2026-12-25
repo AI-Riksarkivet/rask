@@ -12,6 +12,7 @@ import pytest
 from lance_namespace import ConcurrentModificationError, CreateNamespaceRequest, InsertIntoTableRequest, connect
 from tables_by_name import open_by_name
 
+from catalog.services import commit_attempts
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import insert_into_table
 from lakehouse.arrow_ipc import encode_arrow_stream
@@ -19,6 +20,7 @@ from lakehouse.database import Database
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table, judged
+from tests.exported_points import Exported
 
 
 TABLE_ID = ["wh", "busy"]
@@ -45,6 +47,8 @@ def test_an_append_lance_gives_up_on_is_answered_as_a_conflict_to_retry(tmp_path
         raise OSError(_GAVE_UP)
 
     monkeypatch.setattr(lance.LanceDataset, "insert", gives_up)
+    exported = Exported()
+    monkeypatch.setattr(commit_attempts, "_attempts", exported.meter.create_counter("catalog.commit.attempts"))
 
     with pytest.raises(ConcurrentModificationError, match="send the write again"):
         insert_into_table(
@@ -53,7 +57,10 @@ def test_an_append_lance_gives_up_on_is_answered_as_a_conflict_to_retry(tmp_path
             InsertIntoTableRequest(id=TABLE_ID, mode="append"),
             data=encode_arrow_stream(pa.table({"id": pa.array([2], pa.int64())})),
             max_bytes=1 << 20,
-            transaction_properties={},
+            transaction_properties={"rask.operation": "insert"},
         )
 
     assert open_by_name(namespace, StorageOptions(), TABLE_ID).to_table().to_pydict() == {"id": [1]}
+    assert exported.points("catalog.commit.attempts") == [
+        ({"lance.catalog.writer": "catalog", "lance.catalog.operation": "insert", "lance.catalog.outcome": "gave_up"}, 1)
+    ]

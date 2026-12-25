@@ -14,6 +14,7 @@ from sqlmodel import SQLModel
 
 import catalog
 import lakehouse
+import maintenance
 from lakehouse.database import SCHEMA
 from tests.postgres_server import PostgresDatabase
 
@@ -57,8 +58,8 @@ def _spelled(database: PostgresDatabase, schema: str) -> dict[str, set[str]]:
 
 
 def _import_every_model() -> None:
-    """Import every module of both packages, so every row model is registered. A revision imports only under Alembic."""
-    for package in (catalog, lakehouse):
+    """Import every module of the three packages, so every row model is registered. A revision imports only under Alembic."""
+    for package in (catalog, lakehouse, maintenance):
         for module in pkgutil.walk_packages(package.__path__, f"{package.__name__}."):
             if not module.name.startswith("catalog.migrations"):
                 importlib.import_module(module.name)

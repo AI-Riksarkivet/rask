@@ -5,6 +5,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Final
 
+from lakehouse.process.turns import loop_turn, turn_failed
 from maintenance.core.metrics import record_consumer_backlog, record_consumer_unsampled, record_stream_depth, record_stream_unsampled
 from maintenance.services.queue import QueueUnavailableError, TaskQueue
 from maintenance.services.queue_wire import (
@@ -38,6 +39,7 @@ def create_unsampled_series(consumers: Collection[tuple[str, str]]) -> None:
         record_consumer_unsampled(consumer=durable, reads=0)
 
 
+@loop_turn()
 async def sample_queue(queue: TaskQueue, consumers: Collection[tuple[str, str]] = SAMPLED_CONSUMERS) -> int:
     """Set the gauges of each sampled stream and of each of `consumers`, and return how many reads went unanswered.
 
@@ -50,6 +52,7 @@ async def sample_queue(queue: TaskQueue, consumers: Collection[tuple[str, str]] 
         except QueueUnavailableError as exc:
             log.warning("maintenance_queue_unsampled", extra={"stream": stream, "error": str(exc)[:300]})
             record_stream_unsampled(stream=stream, reads=1)
+            turn_failed(type(exc))
             unread += 1
             continue
         record_stream_unsampled(stream=stream, reads=0)
@@ -60,6 +63,7 @@ async def sample_queue(queue: TaskQueue, consumers: Collection[tuple[str, str]] 
         except QueueUnavailableError as exc:
             log.warning("maintenance_queue_unsampled", extra={"consumer": durable, "error": str(exc)[:300]})
             record_consumer_unsampled(consumer=durable, reads=1)
+            turn_failed(type(exc))
             unread += 1
             continue
         record_consumer_unsampled(consumer=durable, reads=0)

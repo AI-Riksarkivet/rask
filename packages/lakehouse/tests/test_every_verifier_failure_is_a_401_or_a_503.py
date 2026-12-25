@@ -63,6 +63,7 @@ from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.process import paced_refetch
 from lakehouse.process.paced_refetch import PacedRefetch
 from tests.app_state import app_of
+from tests.exported_points import Exported
 
 
 AUDIENCE = "rask"
@@ -791,6 +792,27 @@ def test_a_key_set_the_idp_has_since_fixed_is_believed_at_the_next_paced_refetch
 
     assert status == 200, body
     assert idp.fetches[JWKS_PATH] == 3
+
+
+def test_each_fetch_that_failed_is_counted_under_its_issuer_from_zero(idp: _IdP, rsa_key: rsa.RSAPrivateKey, monkeypatch: pytest.MonkeyPatch) -> None:
+    """While the held keys still verify, no request fails, so this counter alone shows an IdP that stopped answering."""
+    exported = Exported()
+    monkeypatch.setattr(oidc, "_failed_fetches", exported.meter.create_counter("oidc.fetch.failed"))
+    absent = f"{idp.issuer}/absent"  # answers 404
+    verifier = OIDCVerifier([idp.issuer, absent], AUDIENCE, cache_ttl=300, allow_insecure=True)
+
+    def counted() -> dict[object, int | float]:
+        return {attributes["issuer"]: value for attributes, value in exported.points("oidc.fetch.failed")}
+
+    at_first = counted()
+    verifier.refresh()
+    in_the_background = counted()
+    idp.faults[JWKS_PATH] = _Fault.CLOSED_BEFORE_ANSWERING
+    for token in (_token(idp, rsa_key, "RS256", kid="novel"), _token(idp, rsa_key, "RS256", iss=absent)):
+        with pytest.raises(oidc.ProviderUnavailableError):
+            verifier.verify(token)
+
+    assert (at_first, in_the_background, counted()) == ({idp.issuer: 0, absent: 0}, {idp.issuer: 0, absent: 1}, {idp.issuer: 1, absent: 2})
 
 
 class _RefreshFault(StrEnum):

@@ -364,7 +364,7 @@ func (r *LakehouseWarehouseReconciler) SetupWithManager(mgr ctrl.Manager) error 
 	if err := namingAProject(mgr, &raskv1alpha1.LakehouseWarehouse{}, r.sameID, r.ofProject).
 		WithOptions(retrying(r.Recheck)).
 		Watches(&raskv1alpha1.LakehouseGrant{}, handler.EnqueueRequestsFromMapFunc(warehouseGranted), builder.WithPredicates(gone())).
-		Complete(r); err != nil {
+		Complete(traced("LakehouseWarehouse", r)); err != nil {
 		return fmt.Errorf("registering the lakehousewarehouse controller: %w", err)
 	}
 

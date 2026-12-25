@@ -8,23 +8,27 @@ from functools import partial
 from typing import Final, get_args
 
 from fastapi.concurrency import run_in_threadpool
+from lance_namespace import LanceNamespaceError
 
 from lakehouse.database import Database
 from lakehouse.events.bus import BusSettings
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.governed.secrets import SecretStore
 from lakehouse.process.supervision import EndProcess, Supervisor, end_process
+from lakehouse.process.turns import loop_turn
 from lakehouse.records.maintenance_outcomes import WORKER_LOST
 from maintenance.core.config import MaintenanceQueue, MaintenanceSettings
 from maintenance.core.lineage_emit import MaintenanceEmitter
-from maintenance.core.metrics import create_orphan_check_series, create_signature_refused_series, create_task_series
+from maintenance.core.metrics import create_orphan_check_series, create_signature_refused_series, create_task_series, record_drift
 from maintenance.services.arrival import Arrivals
 from maintenance.services.audit import run_audit, run_scan
+from maintenance.services.drift_counts import read_counts
 from maintenance.services.orphan_check import FLOOR, run_orphan_check
 from maintenance.services.queue import QueueUnavailableError, TaskQueue
 from maintenance.services.queue_sampler import ARRIVALS_SAMPLED, SAMPLE_SECONDS, SAMPLED_CONSUMERS, create_unsampled_series, sample_queue
 from maintenance.services.queue_wire import BUS_USER, Task, TaskKind
 from maintenance.services.queue_worker import Worker
+from maintenance.services.reconcile import CATEGORIES
 from maintenance.services.store_events import StoreEvents
 from maintenance.services.table_pass import TableTask, emit_pass_lineage, emit_zero_baselines, record_failed_pass, run_table_pass
 from maintenance.services.trash_task import run_trash_task
@@ -188,6 +192,7 @@ async def _worker_on(
         loops.keep("maintenance-arrivals", worker.run_arrivals)
         loops.keep("maintenance-cadences", partial(_keep_cadences, worker, queue, settings))
         loops.keep("maintenance-queue-sampler", partial(_sample_queue, worker, queue, sampled))
+        loops.keep("maintenance-drift-counts", partial(_export_drift, worker, database))
         try:
             yield
         finally:
@@ -212,7 +217,8 @@ async def _keep_cadences(worker: Worker, queue: TaskQueue, settings: Maintenance
         if worker.stopping():
             return
         try:
-            await _assert_cadences(queue, settings)
+            with loop_turn():
+                await _assert_cadences(queue, settings)
         except QueueUnavailableError as exc:
             log.warning("maintenance_cadences_unasserted", extra={"error": str(exc)[:300]})
 
@@ -221,3 +227,20 @@ async def _sample_queue(worker: Worker, queue: TaskQueue, consumers: Collection[
     while not worker.stopping():
         await sample_queue(queue, consumers)
         await worker.pause(SAMPLE_SECONDS)
+
+
+_DRIFT_READ_SECONDS: Final = 60.0
+
+
+async def _export_drift(worker: Worker, database: Database) -> None:
+    """Export the drift report's last counts, which any replica may have written; an unanswered read keeps the last figures."""
+    while not worker.stopping():
+        try:
+            with loop_turn():
+                async with database.reading() as session:
+                    counts = await read_counts(session, CATEGORIES)
+        except LanceNamespaceError as exc:
+            log.warning("maintenance_drift_counts_unread", extra={"error": f"{type(exc).__name__}: {exc}"[:300]})
+        else:
+            record_drift(counts)
+        await worker.pause(_DRIFT_READ_SECONDS)

@@ -342,8 +342,18 @@ _EXPORTING = {
     "OTEL_METRIC_EXPORT_INTERVAL": "15000",
     "OTEL_TRACES_SAMPLER": "always_on",
     "OTEL_PROPAGATORS": "tracecontext",
-    "OTEL_PYTHON_DISABLED_INSTRUMENTATIONS": "fastapi,sqlalchemy",
+    "OTEL_PYTHON_DISABLED_INSTRUMENTATIONS": "fastapi,sqlalchemy,system_metrics",
+    "OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED": "true",
     "OTEL_SEMCONV_STABILITY_OPT_IN": "http",
+}
+#: What a process says of its own memory, processor time, threads, open files and garbage collections.
+_OF_THE_PROCESS = {"process.memory.usage", "process.cpu.time", "process.thread.count", "process.open_file_descriptor.count", "cpython.gc.collections"}
+#: What the SDK counts of the spans and records that left it, and of those it lost.
+_OF_THE_TELEMETRY = {
+    "otel.sdk.processor.span.processed",
+    "otel.sdk.processor.log.processed",
+    "otel.sdk.exporter.span.exported",
+    "otel.sdk.exporter.log.exported",
 }
 
 
@@ -351,7 +361,8 @@ def test_a_stopped_server_has_exported_each_request_it_served_and_no_probe(tmp_p
     """uvicorn ends its process by the SIGTERM it took, so the SDK's own flush at exit never runs.
 
     The thing read is named `livez`, which only an expression that holds the whole path tells from the probe. A request on
-    the serving port is a line of the access log, and one on the probes' own port is none.
+    the serving port is a line of the access log, and one on the probes' own port is none. The process measures itself, and
+    never the host it runs on.
     """
     launcher, probes_port = [str(Path(sys.executable).with_name("opentelemetry-instrument"))], _free_port()
     with otlp_receiver() as gateway:
@@ -370,7 +381,10 @@ def test_a_stopped_server_has_exported_each_request_it_served_and_no_probe(tmp_p
         # `GET` is the call the route made.
         assert {span.name for span in gateway.spans} == {"GET /ping", "GET /things/{name}", "GET"}
         (served,) = [span for span in gateway.spans if span.name == "GET /things/{name}"]
-        assert "http.server.request.duration" in {metric.name for metric in gateway.metrics}
+        measured = {metric.name for metric in gateway.metrics}
+        assert "http.server.request.duration" in measured
+        assert {name for name in measured if name.startswith(("process.", "system.", "cpython."))} == _OF_THE_PROCESS
+        assert measured >= _OF_THE_TELEMETRY
         assert [text for logger, text in records if logger == "lakehouse.armed"] == ["thing_read", "torn_down"]
         assert [record.trace_id for _, record in gateway.records if record.body.string_value == "thing_read"] == [served.trace_id]
         assert [record for record in records if record[0] == "httpx"] == []

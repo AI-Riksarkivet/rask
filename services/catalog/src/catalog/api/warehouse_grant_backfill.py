@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from opentelemetry import metrics
 
 from catalog.api.authz import warehouse_grants
+from lakehouse.process.turns import turn_failed
 from lakehouse.records.warehouse_records import standing_warehouses
 
 
@@ -64,4 +65,5 @@ async def backfill(settings: Settings, client: OpenFgaClient | None, *, database
             failures.append(f"{warehouse_id}: {exc}")
             _failed.add(1)
             log.warning("warehouse_grant_backfill_failed", extra={"warehouse": warehouse_id, "error": str(exc)}, exc_info=exc)
+            turn_failed(type(exc))
     return (seen, written, failures)

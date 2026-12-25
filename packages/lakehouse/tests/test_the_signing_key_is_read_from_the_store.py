@@ -19,6 +19,7 @@ from lakehouse.governed.signing_key import SigningKeyHolder, SigningKeyUnavailab
 from lakehouse.process.lifecycle import mark_started
 from lakehouse.process.probes import make_probes_router
 from lakehouse.process.supervision import EndProcess, Supervisor
+from tests.ended_traces import ended_traces, failure_of
 from tests.secret_store_double import SecretStoreDouble
 
 
@@ -203,13 +204,18 @@ async def test_a_signer_whose_refresh_pass_faults_resolves_its_key_on_the_next_p
         try:
             assert _held_kid(holder) is None, "the signer held a key the store would not give it"
             store.seed.mock(side_effect=seed_answer)
-
-            await _reaches(holder, "a", "the key the pass after a failed one read")
+            with ended_traces() as traces:
+                await _reaches(holder, "a", "the key the pass after a failed one read")
+                await holder.stop()  # ends the pass's span, which outlives the key it brought by a moment
+                passes = [(root.name, (root.attributes or {}).get("loop"), failure_of(root), len(traces.under(root))) for root in traces.roots()]
         finally:
             await holder.stop()
 
     failed = [record for record in caplog.records if record.getMessage() == "signing_key_pass_failed"]
     assert (len(failed), ended) == (1, [])
+    # Each pass is one trace, in which the seed and the published list were read.
+    loop = f"signing-key-{IDENTITY}"
+    assert passes[:2] == [(f"loop {loop}", loop, "RuntimeError", 1), (f"loop {loop}", loop, None, 2)]
 
 
 @pytest.mark.parametrize(

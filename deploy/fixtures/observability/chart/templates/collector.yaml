@@ -131,15 +131,40 @@ data:
       otlp/platform:
         protocols:
           grpc: { endpoint: 0.0.0.0:4317 }
-      filelog:
+      file_log:
         include: [/var/log/pods/*/*/*.log]
-        exclude: [/var/log/pods/{{ .Release.Namespace }}_otel-collector-*/*/*.log]
+        exclude:
+          - /var/log/pods/{{ .Release.Namespace }}_otel-collector-*/*/*.log
+          - /var/log/pods/{{ .Release.Namespace }}_greptimedb-*/*/*.log
         include_file_path: true
         start_at: end
         storage: file_storage
         retry_on_failure: { enabled: true }
         operators:
           - type: container
+          - type: regex_parser
+            regex: '^(?:\{(?:[^{}]*,)? *"level": *"|time=(?:"[^"]*"|\S+) level=|\[\d+\] \d{4}/\d\d/\d\d [\d:.]+ \[|(?:\x1b\[[\d;]*m)*\[?\d{4}-\d\d-\d\d[T ][\d:.,]+Z?(?:\x1b\[[\d;]*m)*[ \t]+(?:UTC \[\d+\] )?(?:\x1b\[[\d;]*m)*\[?|\[)?(?P<level>(?i:trace|trc|debug|dbg|info|inf|notice|warning|warn|wrn|error|err|critical|fatal|ftl|panic|log|detail|hint|context|statement))\b[\]:" \t\x1b]'
+            on_error: send_quiet
+            severity:
+              parse_from: attributes.level
+              mapping:
+                trace: trc
+                debug: dbg
+                info: [inf, notice, log, detail, hint, context, statement]
+                warn: [warning, wrn]
+                error: err
+                fatal: [critical, ftl, panic]
+          # klog, the log format of Kubernetes components, states the level as one letter before the date.
+          - type: regex_parser
+            if: attributes.level == nil
+            regex: '^(?P<level>[IWEF])\d{4} \d\d:\d\d:\d\d\.\d+'
+            on_error: send_quiet
+            severity:
+              parse_from: attributes.level
+              mapping: { info: i, warn: w, error: e, fatal: f }
+          - type: remove
+            field: attributes.level
+            if: attributes.level != nil
       prometheus:
         config:
           scrape_configs:
@@ -236,7 +261,7 @@ data:
           processors: [memory_limiter, k8sattributes, deltatocumulative, batch]
           exporters: [otlphttp]
         logs:
-          receivers: [otlp, filelog]
+          receivers: [otlp, file_log]
           processors: [memory_limiter, attributes/sender, k8sattributes, filter/drop_app_file_logs, filter/drop_audit, batch]
           exporters: [otlphttp]
         logs/audit:

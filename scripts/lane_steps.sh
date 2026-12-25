@@ -4,7 +4,7 @@
 
 # A log line that fails a lane: an error, in the services' format (`lakehouse.process.log_handler`) or uvicorn's, or at any
 # level a report that a change was made and the record it owed was not.
-HELD_ERROR=' (ERROR|CRITICAL) |^(ERROR|CRITICAL):| — (event_not_owed|provenance_not_recorded|event_owed_not_marked|rename_undoing_not_recorded|trash_refusal_not_recorded|drift_metric_not_recorded)( |$)'
+HELD_ERROR=' (ERROR|CRITICAL) |^(ERROR|CRITICAL):| — (event_not_owed|provenance_not_recorded|event_owed_not_marked|rename_undoing_not_recorded|trash_refusal_not_recorded|maintenance_drift_counts_not_recorded)( |$)'
 
 FORWARDS=()
 stop_forwards() {

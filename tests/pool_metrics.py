@@ -34,7 +34,9 @@ def exported_pools(reader: InMemoryMetricReader) -> dict[str, ExportedPool]:
     for metric in (metric for resource in (data.resource_metrics if data is not None else ()) for scope in resource.scope_metrics for metric in scope.metrics):
         for point in metric.data.data_points:
             attributes = point.attributes or {}
-            pool = pools.setdefault(str(attributes["db.client.connection.pool.name"]), ExportedPool())
+            if (name := attributes.get("db.client.connection.pool.name")) is None:
+                continue  # a statement's, which is counted for all pools together
+            pool = pools.setdefault(str(name), ExportedPool())
             match metric.name, point:
                 case "db.client.connection.count", NumberDataPoint():
                     pool.connections[str(attributes["db.client.connection.state"])] = int(point.value)
@@ -49,3 +51,18 @@ def exported_pools(reader: InMemoryMetricReader) -> dict[str, ExportedPool]:
                 case "database.credential.refresh", NumberDataPoint():
                     pool.credential_refresh = int(point.value)
     return pools
+
+
+def exported_statements(reader: InMemoryMetricReader) -> list[tuple[dict[str, object], int]]:
+    """The attributes of each kind of statement measured, and how many ran, ordered by attributes."""
+    data = reader.get_metrics_data()
+    found = [
+        (dict(point.attributes or {}), point.count)
+        for resource in (data.resource_metrics if data is not None else ())
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == "db.client.operation.duration"
+        for point in metric.data.data_points
+        if isinstance(point, HistogramDataPoint)
+    ]
+    return sorted(found, key=lambda kind: sorted((key, str(value)) for key, value in kind[0].items()))

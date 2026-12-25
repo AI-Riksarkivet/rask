@@ -16,11 +16,14 @@ import pytest_asyncio
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import HistogramDataPoint, InMemoryMetricReader, NumberDataPoint
 from psycopg import sql
+from sqlalchemy import literal
+from sqlmodel import select
 
 from catalog.services import timer_windows
 from catalog.services.timer_windows import Outcome, Timer, Turn
 from lakehouse.database import Database, open_database
 from tests.database_credentials import IssuedCredential
+from tests.ended_traces import ended_traces, failure_of
 from tests.postgres_fixtures import pool_settings
 from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
@@ -142,15 +145,17 @@ async def test_work_whose_lock_the_server_ended_is_cancelled_and_another_replica
             cancelled.set()
             raise
 
-    running = asyncio.create_task(Timer("relay", period=PERIOD, work=long_work, database=pool, holder="pod-1").turn())
-    await asyncio.wait_for(started.wait(), timeout=10)
-    with psycopg.connect(postgres_database.url, autocommit=True) as connection:
-        connection.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'catalog-timers-lock'")
-    ended = await asyncio.wait_for(running, timeout=10)
+    with ended_traces() as traces:
+        running = asyncio.create_task(Timer("relay", period=PERIOD, work=long_work, database=pool, holder="pod-1").turn())
+        await asyncio.wait_for(started.wait(), timeout=10)
+        with psycopg.connect(postgres_database.url, autocommit=True) as connection:
+            connection.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'catalog-timers-lock'")
+        ended = await asyncio.wait_for(running, timeout=10)
+        failures = [failure_of(root) for root in traces.roots()]
     ran: list[str] = []
     after = await _next_window(_replica(pool, ran, holder="pod-2"), ended)
 
-    assert (ended.outcome, cancelled.is_set()) == (Outcome.FAILED, True)
+    assert (ended.outcome, cancelled.is_set(), failures) == (Outcome.FAILED, True, ["CancelledError"])
     assert (after.outcome, ran) == (Outcome.RAN, ["pod-2"])
 
 
@@ -270,6 +275,35 @@ async def test_a_window_the_database_will_not_read_runs_nothing_and_is_read_agai
 
     assert (turn.outcome, ran) == (Outcome.UNREAD, [])
     assert 0 < turn.wait < 600
+
+
+@pytest.mark.asyncio
+async def test_a_turn_is_one_trace_that_names_its_timer_and_how_it_ended(pool: Database, postgres_database: PostgresDatabase) -> None:
+    """The calls of a turn and of its work, each a trace of its own, would not say which timer made them."""
+    ran: list[str] = []
+
+    async def work() -> None:
+        async with pool.reading() as session:
+            await session.exec(select(literal("the work's own read")))
+
+    with ended_traces() as traces:
+        await Timer("relay", period=600, work=work, database=pool, holder="pod-1").turn()
+        await _replica(pool, ran, holder="pod-2", period=600).turn()
+        await _replica(pool, ran, name="reclaim", holder="pod-1", period=600, fails=True).turn()
+        with psycopg.connect(postgres_database.url, autocommit=True) as connection:
+            connection.execute(sql.SQL("REVOKE SELECT ON rask.timer_windows FROM {}").format(sql.Identifier(ROLES.catalog)))
+        await _replica(pool, ran, holder="pod-1", period=600).turn()
+        roots = traces.roots()
+        statements = [len([span for span in traces.under(root) if "db.statement" in (span.attributes or {})]) for root in roots]
+
+    told = [(root.name, (root.attributes or {}).get("timer"), (root.attributes or {}).get("outcome"), failure_of(root)) for root in roots]
+    assert told == [
+        ("timer relay", "relay", "ran", None),
+        ("timer relay", "relay", "elsewhere", None),
+        ("timer reclaim", "reclaim", "failed", "OSError"),
+        ("timer relay", "relay", "unread", "InternalError"),
+    ]
+    assert statements[0] > statements[2] > statements[1] > 0, f"the work's read is not in its turn's trace: {statements}"
 
 
 @pytest.mark.asyncio

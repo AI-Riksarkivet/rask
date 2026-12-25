@@ -14,11 +14,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from moto.server import ThreadedMotoServer
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel
 
 from catalog.api.dependencies import get_control_emitter
 from catalog.services.erasure import ErasureReport, ref_heads
 from tests.control_emitter_double import ControlEmitterDouble
+from tests.ended_traces import ended_spans
 from tests.governed_catalog import GovernedCatalog, governed_catalog_app
 from tests.moto_iam import iam_enforced
 from tests.postgres_server import PostgresDatabase
@@ -48,6 +50,13 @@ def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Served]:
     from stock_commits import Served, local_root, serve_catalog
 
     yield from serve_catalog(Served(url="", root=tmp_path / "root"), local_root(tmp_path), monkeypatch)
+
+
+@pytest.fixture
+def spans() -> Iterator[InMemorySpanExporter]:
+    """Every span the process ends while the test runs."""
+    with ended_spans() as exporter:
+        yield exporter
 
 
 class Key(BaseModel):

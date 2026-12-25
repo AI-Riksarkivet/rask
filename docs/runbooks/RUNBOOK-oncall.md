@@ -805,6 +805,14 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   producing it now; a gating category also blocks the trash purge. First check: the `reconcile_drift` log line for the
   category, which names the objects.
 
+**Telemetry itself:**
+
+- `TelemetryLost` (warning): a service lost spans or log records in the last quarter of an hour, and no store has them.
+  First check, on its own counters: `error_type` on `otel_sdk_processor_*` (`queue_full`: it made more than the gateway
+  took) and on `otel_sdk_exporter_*` (the gateway did not answer), and `http_response_status_code` on
+  `otel_sdk_exporter_operation_duration_seconds_count` (the gateway refused: 401 is the service's token, 503 the gateway
+  itself). Then the gateway. A pod killed before it handed over its last records counts nothing.
+
 **The audit trail:**
 
 - `AuditRecordsNotReachingTheTrail` (critical): the services emitted more audit records in an hour than the OTLP gateway

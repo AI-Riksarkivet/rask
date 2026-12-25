@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Self
 
 import httpx
+from opentelemetry.instrumentation.utils import suppress_instrumentation
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from tenacity import (
@@ -469,7 +470,9 @@ class SecretStore:
 
         `False` is its 403: it dropped the token or never issued it, or the role's policy does not grant the question.
         """
-        answer = self._client.get(f"/v1/{_ASKS_ABOUT_ITSELF}", headers=_under(login), timeout=self._left(deadline))
+        # Untraced, as every health read is: the loop asks this at each pass.
+        with suppress_instrumentation():
+            answer = self._client.get(f"/v1/{_ASKS_ABOUT_ITSELF}", headers=_under(login), timeout=self._left(deadline))
         if answer.status_code == httpx.codes.FORBIDDEN:
             return False
         answer.raise_for_status()
