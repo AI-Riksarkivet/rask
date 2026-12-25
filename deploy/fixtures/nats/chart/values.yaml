@@ -12,7 +12,7 @@ rask:
 # connection's ServiceAccount token with a TokenReview and signs a short session for the user the table
 # `<rask>-nats-permissions` binds to that account. It holds every signing seed in its pod.
 signer:
-  image: localhost:5000/bus-signer:982268b7e
+  image: localhost:5000/bus-signer:d2aea683c
   replicas: 2
 
 nats:
