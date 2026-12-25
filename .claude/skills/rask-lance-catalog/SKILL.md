@@ -80,16 +80,20 @@ Two contracts stack here, and confusing them is how bugs happen:
   the one on the destination is written only once the name is registered there, because a namespace's removal ends
   every object its `child` edges name (`object_grants.end_removed_subtree`) and a table between its two names is in
   neither namespace's listing. An undone rename returns the edge before its step is cleared, and so does a
-  move whose answer OpenFGA lost. The arrival (`object_grants._arrive_at_destination`) writes the `child` edge while the
-  rename is still owed on the row ([[LH-586]]), so no rival rename, drop or cascade acts on the table between its
-  registration and its edges being whole. A `parent` edge already at the destination is an earlier attempt's and is
-  finished by renaming there again, and so is the move of a table found inheriting from the namespace it is named in
-  and the one it enters both (`_settle_an_unmoved_edge` takes the first away); one anywhere else refuses the rename
-  409 code 14 with nothing moved. **A refused registration writes no tuple, and no door writes a second parent**
-  ([[LH-586]], owner 2026-11-11): a RegisterTable answered 409 changes no grant, whatever its table lacks, and a
-  create that keeps a table, or its owner's Overwrite, writes no tuple either, so none puts the readers of the namespace
-  a rename left, or died leaving, back on the table. **A table's grants are written before the table** ([[LH-588]]):
-  create and declare write them (owner, `parent` and `child`, under the uuid the door minted) once the table's row
+  move whose answer OpenFGA lost; where OpenFGA does not answer that either, the step stays owed and the catalog's timer
+  returns the edge once it does (`tables.rename._withdraw`, `name_steps._withdraw`). A refused move is no proof that the
+  edge is right, since an earlier unanswered one may have landed meanwhile: the request and the timer read the edge
+  (`object_grants.end_rename_at`), and while it names the namespace the table is not in the step stays owed for the next
+  tick. A request returns no edge once the old name is gone, since the timer then finishes the rename. The arrival (`object_grants._arrive_at_destination`)
+  writes the `child` edge while the rename is still owed on the row ([[LH-586]]), so no rival rename, drop or cascade acts
+  on the table between its registration and its edges being whole. A `parent` edge already at the destination is
+  an earlier attempt's and is finished by renaming there again, and so is the move of a table found inheriting from the
+  namespace it is named in and the one it enters both (`_settle_an_unmoved_edge` takes the first away); one anywhere
+  else refuses the rename 409 code 14 with nothing moved. **A refused registration writes no tuple, and no door
+  writes a second parent** ([[LH-586]], owner 2026-11-11): a RegisterTable answered 409 changes no grant, whatever
+  its table lacks, and a create that keeps a table, or its owner's Overwrite, writes no tuple either, so none puts the
+  readers of the namespace a rename left, or died leaving, back on the table. **A table's grants are written before the
+  table** ([[LH-588]]): create and declare write them (owner, `parent` and `child`, under the uuid the door minted) once the table's row
   holds the location under that uuid and before the backend records the table (`object_grants.GrantsBeforeWrite`, the `before_register` of
   `tables.creation.declare_table`); register writes them once its row holds the location and before its native register
   (`object_grants.seed_before_write`). Every refusal and failed write takes them back (`object_grants.take_back_seed`), unless

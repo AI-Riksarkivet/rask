@@ -39,11 +39,12 @@ class Reparent(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    #: Moves it to the destination, before the name moves. When this raises, it must have undone what it moved.
+    #: Moves it to the destination, before the name moves. `ConcurrentModificationError` means that nothing moved, and
+    #: `ServiceUnavailableError` that it may have, so call `put_back`.
     leave: SkipValidation[Callable[[], None]]
     #: Records the table as a child of the destination, once its name is registered there.
     arrive: SkipValidation[Callable[[], None]]
-    #: Returns it to the source, when the rename is undone.
+    #: Returns it to the source, when the rename is undone. When this raises, it may not have been returned.
     put_back: SkipValidation[Callable[[], None]]
     #: The object the table inherits from before the move.
     left: str
@@ -204,22 +205,32 @@ def _move_inheritance_to_the_destination(move: _Move, reparent: Reparent | None)
         return None
     try:
         reparent.leave()
-    except Exception:
+    except ConcurrentModificationError:
         _withdraw(move, None)
+        raise
+    except Exception:
+        _withdraw(move, reparent.put_back)
         raise
     return reparent.put_back
 
 
 def _withdraw(move: _Move, put_back: Callable[[], None] | None) -> None:
-    """Put the inheritance back, then clear the rename from the row, or leave it to the catalog if the old name is not there.
+    """Put the inheritance back, then clear the rename from the row.
 
-    A failure is logged, so that the caller can raise what made it undo the rename.
+    The rename is left to the catalog if the old name is not there or the inheritance could not be put back. A failure is
+    logged, so that the caller can raise what made it undo the rename.
     """
     if put_back is not None:
+        if not table_claims.resolves_at(move.ns, move.segments, move.marked.path):
+            # The catalog may finish this rename. A move back that OpenFGA carried out after that would stay.
+            table_claims.leave_to_the_catalog(move.database, move.marked)
+            return
         try:
             put_back()
         except Exception as exc:
             log.exception("rename_parent_not_put_back", extra={"source": move.source_id, "destination": move.dest_id, "error": str(exc)[:300]})
+            table_claims.leave_to_the_catalog(move.database, move.marked)
+            return
     table_claims.put_back(move.ns, move.database, move.marked)
 
 

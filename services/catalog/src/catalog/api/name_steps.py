@@ -311,20 +311,28 @@ def _register(ns: LanceNamespace, segments: list[str], location: str) -> None:
 
 
 async def _finish(settling: _Settling, owed: table_claims.Marked, detail: RenameDetail) -> bool:
-    """Finish a rename that landed: its parent edges in OpenFGA, then the table's row under the new name."""
+    """Finish a rename that landed: its parent edges in OpenFGA, then the table's row under the new name.
+
+    Raises:
+        ServiceUnavailableError: The table may still inherit from the namespace it left.
+    """
     if settling.client is not None and detail.left is not None and detail.entered is not None:
         obj = fga_ids.table_object(owed.row.uuid)
-        await fga_writes.move_parent(settling.client, obj=obj, source=detail.left, destination=detail.entered, actor=ACTOR, origin="rename")  # noqa: TID251
+        await object_grants.end_rename_at(settling.client, obj=obj, to=detail.entered, away=detail.left, actor=ACTOR)
         await fga_writes.unname_child(settling.client, obj=obj, parent=detail.left, actor=ACTOR, origin="rename")  # noqa: TID251
         await fga_writes.name_child(settling.client, obj=obj, parent=detail.entered, actor=ACTOR, origin="rename")  # noqa: TID251
     return await run_in_threadpool(partial(table_claims.settle, settling.database, owed, name=CATALOG_DELIMITER.join(detail.destination)))
 
 
 async def _withdraw(settling: _Settling, owed: table_claims.Marked, detail: RenameDetail) -> bool:
-    """Withdraw a rename that did not land: put its parent edges in OpenFGA back, then clear the step."""
+    """Withdraw a rename that did not land: put its parent edges in OpenFGA back, then clear the step.
+
+    Raises:
+        ServiceUnavailableError: The table may still inherit from the namespace it was to enter.
+    """
     if settling.client is not None and detail.left is not None and detail.entered is not None:
         obj = fga_ids.table_object(owed.row.uuid)
-        await fga_writes.move_parent(settling.client, obj=obj, source=detail.entered, destination=detail.left, actor=ACTOR, origin="rename")  # noqa: TID251
+        await object_grants.end_rename_at(settling.client, obj=obj, to=detail.left, away=detail.entered, actor=ACTOR)
         await fga_writes.name_child(settling.client, obj=obj, parent=detail.left, actor=ACTOR, origin="rename")  # noqa: TID251
     return await run_in_threadpool(table_claims.settle, settling.database, owed)
 

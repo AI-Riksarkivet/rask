@@ -43,6 +43,7 @@ __all__ = [
     "ParentChangedError",
     "complete_namespace_arrival",
     "end_removed_subtree",
+    "end_rename_at",
     "name_namespace_child",
     "namespaces_above",
     "orphaned_children",
@@ -453,9 +454,30 @@ class GrantsBeforeWrite:
         await self.take_back(reason="not_written")
 
 
-async def _parents_of(authz: Authorization, obj: str) -> list[str]:
+async def _parents_of(client: OpenFgaClient, obj: str) -> list[str]:
     """The objects that the `parent` edges of `obj` name, sorted. An object at rest has one."""
-    return sorted(held.user for held in await fga_reads.read_object_tuples(authz.client, obj) if held.relation == "parent")
+    return sorted(held.user for held in await fga_reads.read_object_tuples(client, obj) if held.relation == "parent")
+
+
+async def end_rename_at(client: OpenFgaClient, *, obj: str, to: str, away: str, actor: str) -> None:
+    """Make the `parent` edge of `obj` name `to` and not `away`, where its rename between the two has ended.
+
+    An edge that names neither was moved by another writer. That is logged and left as it is. The `child` edges are the
+    caller's to change.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer, or an earlier move that it had not answered landed only now. The
+            object may inherit from `away`, so its row must keep the rename for the catalog to settle.
+    """
+    if await fga_writes.move_parent(client, obj=obj, source=away, destination=to, actor=actor, origin="rename"):  # noqa: TID251
+        return
+    parents = await _parents_of(client, obj)
+    if to in parents and away in parents and await fga_writes.leave_parent(client, obj=obj, parent=away, actor=actor, origin="rename"):  # noqa: TID251
+        return
+    if away in parents:
+        raise ServiceUnavailableError(f"{obj} still inherits from {away}: another change of what it inherits from landed meanwhile")
+    if to not in parents:
+        log.error("rename_parent_edge_not_restored", extra={"object": obj, "to": to, "away": away, "parents": parents})
 
 
 async def _leave_source(authz: Authorization, *, obj: str, source: str, destination: str) -> None:
@@ -467,15 +489,12 @@ async def _leave_source(authz: Authorization, *, obj: str, source: str, destinat
 
     Raises:
         ConcurrentModificationError: The edge did not name `source`, and no earlier unfinished rename explains it.
-        ServiceUnavailableError: OpenFGA did not answer. The edges were put back as far as it answered then.
+            Nothing was moved.
+        ServiceUnavailableError: OpenFGA did not answer. The edges may have moved, so call `_return_to_source`.
     """
-    try:
-        if not await fga_writes.move_parent(authz.client, obj=obj, source=source, destination=destination, actor=authz.subject, origin="rename"):  # noqa: TID251
-            await _settle_an_unmoved_edge(authz, obj=obj, source=source, destination=destination)
-        await fga_writes.unname_child(authz.client, obj=obj, parent=source, actor=authz.subject, origin="rename")  # noqa: TID251
-    except ServiceUnavailableError:
-        await _return_to_source(authz, obj=obj, source=source, destination=destination)
-        raise
+    if not await fga_writes.move_parent(authz.client, obj=obj, source=source, destination=destination, actor=authz.subject, origin="rename"):  # noqa: TID251
+        await _settle_an_unmoved_edge(authz, obj=obj, source=source, destination=destination)
+    await fga_writes.unname_child(authz.client, obj=obj, parent=source, actor=authz.subject, origin="rename")  # noqa: TID251
 
 
 async def _settle_an_unmoved_edge(authz: Authorization, *, obj: str, source: str, destination: str) -> None:
@@ -488,7 +507,7 @@ async def _settle_an_unmoved_edge(authz: Authorization, *, obj: str, source: str
         ConcurrentModificationError: The edge names something else, or another write changed it meanwhile.
         ServiceUnavailableError: OpenFGA did not answer.
     """
-    parents = await _parents_of(authz, obj)
+    parents = await _parents_of(authz.client, obj)
     if parents == [destination]:
         return
     inherits_from_both = parents == sorted([source, destination])
@@ -517,18 +536,12 @@ async def _arrive_at_destination(authz: Authorization, *, obj: str, destination:
 async def _return_to_source(authz: Authorization, *, obj: str, source: str, destination: str) -> None:
     """Undo `_leave_source`, whether or not its move committed.
 
-    A failure is logged and not raised. The table then inherits from `destination` while its name is in `source`, so the
-    readers of `source` cannot read it until it is renamed into `destination` again.
+    Raises:
+        ServiceUnavailableError: The table may still inherit from `destination` while its name is in `source`, so its row
+            must keep the rename for the catalog to withdraw.
     """
-    try:
-        if not await fga_writes.move_parent(authz.client, obj=obj, source=destination, destination=source, actor=authz.subject, origin="rename"):  # noqa: TID251
-            parents = await _parents_of(authz, obj)
-            if parents != [source]:
-                log.error("rename_parent_edge_not_restored", extra={"object": obj, "source": source, "destination": destination, "parents": parents})
-                return
-        await fga_writes.name_child(authz.client, obj=obj, parent=source, actor=authz.subject, origin="rename")  # noqa: TID251
-    except ServiceUnavailableError as exc:
-        log.error("rename_parent_edge_not_restored", extra={"object": obj, "source": source, "destination": destination, "error": str(exc)})
+    await end_rename_at(authz.client, obj=obj, to=source, away=destination, actor=authz.subject)
+    await fga_writes.name_child(authz.client, obj=obj, parent=source, actor=authz.subject, origin="rename")  # noqa: TID251
 
 
 async def parent_edge_mover(context: AuthzContext, *, resolver: Resolver, obj: str, source: list[str], destination: list[str]) -> rename.Reparent | None:

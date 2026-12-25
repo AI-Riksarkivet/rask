@@ -20,7 +20,7 @@ import psycopg
 import pyarrow as pa
 import pytest
 from fastapi import Request
-from lance_namespace import LanceNamespace, ServiceUnavailableError
+from lance_namespace import DeregisterTableRequest, LanceNamespace, ServiceUnavailableError
 from lance_namespace.errors import ErrorCode
 from openfga_sdk import OpenFgaClient
 
@@ -34,10 +34,13 @@ from tests.postgres_server import PostgresDatabase
 
 
 class _RivalBefore:
-    """The real namespace, landing `rival` once, just before the first call of `method` reaches it."""
+    """The real namespace, landing `rival` once, just before the first call of `method` reaches it.
 
-    def __init__(self, ns: LanceNamespace, method: str, rival: Callable[[], object]) -> None:
-        self._ns, self._method, self._rival, self._pending = ns, method, rival, True
+    With `landed`, the call lands first, for a rival that raises in place of its answer.
+    """
+
+    def __init__(self, ns: LanceNamespace, method: str, rival: Callable[[], object], *, landed: bool = False) -> None:
+        self._ns, self._method, self._rival, self._landed, self._pending = ns, method, rival, landed, True
 
     def __getattr__(self, name: str) -> Any:
         real = getattr(self._ns, name)
@@ -48,6 +51,8 @@ class _RivalBefore:
             # Disarmed before the rival sends anything: its own request reaches the backend through this too.
             if self._pending:
                 self._pending = False
+                if self._landed:
+                    real(*args, **kwargs)
                 self._rival()
             return real(*args, **kwargs)
 
@@ -187,8 +192,8 @@ class _Scene(NamedTuple):
         return _object(self.estate, "namespace", name)
 
 
-def _land_before(scene: _Scene, method: str, rival: Callable[[], object]) -> None:
-    """Land `rival` once, just before the rename's first call of the backend's `method`."""
+def _land_before(scene: _Scene, method: str, rival: Callable[[], object], *, landed: bool = False) -> None:
+    """Land `rival` once, just before the rename's first call of the backend's `method`, or after it lands with `landed`."""
     # The app module builds its settings at import, so it is imported once the fixture has pinned the environment.
     from catalog.api.dependencies import get_namespace
     from catalog.core.config import get_settings
@@ -199,7 +204,7 @@ def _land_before(scene: _Scene, method: str, rival: Callable[[], object]) -> Non
     async def _racing(request: Request) -> LanceNamespace:
         # One wrapper for the test: the rival's own request resolves its namespace through here too.
         if not racing:
-            racing.append(_RivalBefore(await get_namespace(request, get_settings()), method, rival))
+            racing.append(_RivalBefore(await get_namespace(request, get_settings()), method, rival, landed=landed))
         return cast("LanceNamespace", racing[0])
 
     app.dependency_overrides[get_namespace] = _racing
@@ -217,11 +222,12 @@ def _the_destination_is_replaced_as_the_name_is_registered(scene: _Scene) -> Non
     _land_before(scene, "register_table", _dropped_and_made_again)
 
 
-def _the_backend_does_not_detach_the_source(scene: _Scene) -> None:
-    def _unanswered() -> None:
-        # Whatever the backend raises here is compensated alike; a typed error is one the door answers.
-        raise ServiceUnavailableError("the store did not answer")
+def _unanswered() -> None:
+    # Whatever the backend raises is compensated alike; a typed error is one the door answers.
+    raise ServiceUnavailableError("the store did not answer")
 
+
+def _the_backend_does_not_detach_the_source(scene: _Scene) -> None:
     _land_before(scene, "deregister_table", _unanswered)
 
 
@@ -280,6 +286,53 @@ def _openfga_gives_no_answer_as_the_child_edge_is_taken_away(scene: _Scene) -> N
     _answering(scene, _deletes_unanswered)
 
 
+def _the_catalog_ticks(scene: _Scene) -> Any:
+    """Run the catalog's timer once, which reaches OpenFGA past what `_answering` put before it."""
+    from catalog.api import owed_steps
+    from catalog.api.ticks import Tick
+    from catalog.core.config import get_settings
+
+    client = scene.estate.client
+    assert client.portal is not None
+    return client.portal.call(owed_steps.tick, Tick(app_of(client), get_settings()))
+
+
+def _openfga_takes_the_move_and_no_write_after_it(scene: _Scene) -> Callable[[], object]:
+    moved: list[bool] = []
+
+    async def _none_once_moved(send: Callable[[], Any], body: Any) -> object:
+        if moved:
+            raise TimeoutError
+        answer = await send()
+        if body.writes and body.deletes:
+            moved.append(True)
+        return answer
+
+    _answering(scene, _none_once_moved)
+    return partial(_the_catalog_ticks, scene)
+
+
+def _the_source_is_detached_unanswered_and_a_move_back_would_land_late(scene: _Scene) -> Callable[[], None]:
+    moves: list[Callable[[], Any]] = []
+
+    async def _back_late(send: Callable[[], Any], body: Any) -> object:
+        if body.writes and body.deletes:
+            moves.append(send)
+            if len(moves) > 1:
+                raise TimeoutError
+        return await send()
+
+    def _once_answered() -> None:
+        # Neither name resolves, so the catalog finishes the rename.
+        _the_catalog_ticks(scene)
+        for back in moves[1:]:
+            scene.estate.client.portal.call(back)
+
+    _answering(scene, _back_late)
+    _land_before(scene, "deregister_table", _unanswered, landed=True)
+    return _once_answered
+
+
 def _a_rival_rename_lands_as_it_arrives(scene: _Scene) -> None:
     assert scene.estate.create_in_the_estate("alice", "third").status_code == 200
     arriving, pending = (scene.table, "child", scene.space("lance_catalog$managed")), [True]
@@ -329,16 +382,11 @@ def _an_earlier_rename_moved_the_parent_edge_and_went_no_further(scene: _Scene) 
     _a_rename_into_managed_dies_as_it_reaches_the_backend(scene)
     # The dead rename still owes its step, so no other change of the name runs until the catalog's timer settles it, once
     # the request's lease is out. The source still resolves, so the rename is withdrawn.
-    from catalog.api import owed_steps
-    from catalog.api.ticks import Tick
-    from catalog.core.config import get_settings
     from catalog.services.request_lease import LEASE
 
     (owed,) = seeding.owed_tables(scene.database_url)
     seeding.age_table_step(scene.database_url, owed, by=2 * LEASE)
-    client = scene.estate.client
-    assert client.portal is not None
-    client.portal.call(owed_steps.tick, Tick(app_of(client), get_settings()))
+    _the_catalog_ticks(scene)
 
 
 def _an_earlier_rename_detached_its_source_and_went_no_further(scene: _Scene) -> None:
@@ -346,20 +394,75 @@ def _an_earlier_rename_detached_its_source_and_went_no_further(scene: _Scene) ->
     # Neither name resolves once the lease is out, so the catalog's timer registers the destination and finishes the
     # rename. A request asking again then names a table that is gone, and is refused like any name its caller holds
     # nothing on.
-    from catalog.api import owed_steps
-    from catalog.api.ticks import Tick
-    from catalog.core.config import get_settings
     from catalog.services.request_lease import LEASE
 
     (owed,) = seeding.owed_tables(scene.database_url)
     seeding.age_table_step(scene.database_url, owed, by=2 * LEASE)
-    client = scene.estate.client
-    assert client.portal is not None
-    assert client.portal.call(owed_steps.tick, Tick(app_of(client), get_settings())).settled == 1
+    assert _the_catalog_ticks(scene).settled == 1
 
 
 def _it_inherits_from_both_namespaces(scene: _Scene) -> None:
     scene.estate.store.write(_edges(scene.table, scene.space("lance_catalog$managed"))[0])
+
+
+def _it_inherits_from_both_and_leaving_one_gets_no_answer(scene: _Scene) -> None:
+    pending = [True]
+
+    async def _first_delete_unanswered(send: Callable[[], Any], body: Any) -> object:
+        # It never reaches the store, so the table still inherits from both when the rename is undone.
+        if pending and body.deletes and not body.writes:
+            pending.clear()
+            raise TimeoutError
+        return await send()
+
+    _it_inherits_from_both_namespaces(scene)
+    _answering(scene, _first_delete_unanswered)
+
+
+def _a_lost_move_lands_as_the_next_is_refused(scene: _Scene, *, lost: tuple[int, ...], ticks: int) -> Callable[[], None]:
+    """OpenFGA answers none of the `lost` moves of the edge, counted from 1 across the request and the catalog's timer. It
+    refuses the move after them, and carries out the first of them right then."""
+    fga = app_of(scene.estate.client).state.fga
+    write, moves = fga.write, list[Callable[[], Any]]()
+
+    async def _late(body: Any, *args: Any, **kwargs: Any) -> object:
+        if not (body.writes and body.deletes):
+            return await write(body, *args, **kwargs)
+        moves.append(partial(write, body, *args, **kwargs))
+        nth = len(moves)
+        if nth in lost:
+            raise TimeoutError
+        try:
+            return await moves[-1]()
+        finally:
+            if nth == lost[-1] + 1:
+                await moves[lost[0] - 1]()
+
+    def _once_answered() -> None:
+        for _ in range(ticks):
+            _the_catalog_ticks(scene)
+
+    scene.monkeypatch.setattr(fga, "write", _late)
+    return _once_answered
+
+
+def _a_move_back_lands_as_the_catalog_finishes_the_rename(scene: _Scene) -> Callable[[], None]:
+    from catalog.api.dependencies import namespace_for_table
+    from catalog.api.ticks import Tick
+    from catalog.core.config import get_settings
+
+    source = ["lance_catalog", "open", "t"]
+    ticked = _a_lost_move_lands_as_the_next_is_refused(scene, lost=(2,), ticks=2)
+    _land_before(scene, "deregister_table", _unanswered)
+
+    def _once_detached() -> None:
+        # The unanswered detach lands once the request has given up, so neither name resolves and the catalog finishes.
+        client = scene.estate.client
+        request = Tick(app_of(client), get_settings()).request
+        client.portal.call(namespace_for_table, request, get_settings(), source).deregister_table(DeregisterTableRequest(id=source))
+        ticked()
+
+    return _once_detached
 
 
 @pytest.mark.parametrize(
@@ -429,6 +532,60 @@ def _it_inherits_from_both_namespaces(scene: _Scene) -> None:
             id="a-move-that-openfga-stops-answering-part-way-is-put-back",
         ),
         pytest.param(
+            _openfga_takes_the_move_and_no_write_after_it,
+            (503, ErrorCode.SERVICE_UNAVAILABLE.value),
+            "lance_catalog$open$t",
+            {"lance_catalog$open"},
+            {"lance_catalog$open"},
+            {"erin"},
+            id="a-move-the-request-cannot-put-back-is-put-back-by-the-catalog",
+        ),
+        pytest.param(
+            partial(_a_lost_move_lands_as_the_next_is_refused, lost=(1,), ticks=1),
+            (503, ErrorCode.SERVICE_UNAVAILABLE.value),
+            "lance_catalog$open$t",
+            {"lance_catalog$open"},
+            {"lance_catalog$open"},
+            {"erin"},
+            id="a-move-landing-as-the-request-is-refused-its-move-back-is-put-back-by-the-catalog",
+        ),
+        pytest.param(
+            partial(_a_lost_move_lands_as_the_next_is_refused, lost=(1, 2), ticks=2),
+            (503, ErrorCode.SERVICE_UNAVAILABLE.value),
+            "lance_catalog$open$t",
+            {"lance_catalog$open"},
+            {"lance_catalog$open"},
+            {"erin"},
+            id="a-move-landing-as-the-catalog-is-refused-its-move-back-is-put-back-at-the-next-tick",
+        ),
+        pytest.param(
+            _a_move_back_lands_as_the_catalog_finishes_the_rename,
+            (503, ErrorCode.SERVICE_UNAVAILABLE.value),
+            "lance_catalog$managed$t",
+            {"lance_catalog$managed"},
+            {"lance_catalog$managed"},
+            {"dave"},
+            id="a-move-back-landing-as-the-catalog-finishes-the-rename-is-undone-at-the-next-tick",
+        ),
+        pytest.param(
+            _it_inherits_from_both_and_leaving_one_gets_no_answer,
+            (503, ErrorCode.SERVICE_UNAVAILABLE.value),
+            "lance_catalog$open$t",
+            {"lance_catalog$open"},
+            {"lance_catalog$open"},
+            {"erin"},
+            id="a-table-inheriting-from-both-as-its-rename-is-undone-is-left-inheriting-from-the-one-it-is-named-in",
+        ),
+        pytest.param(
+            _the_source_is_detached_unanswered_and_a_move_back_would_land_late,
+            (503, ErrorCode.SERVICE_UNAVAILABLE.value),
+            "lance_catalog$managed$t",
+            {"lance_catalog$managed"},
+            {"lance_catalog$managed"},
+            {"dave"},
+            id="a-rename-that-may-have-detached-its-source-sends-no-edge-back",
+        ),
+        pytest.param(
             _an_earlier_rename_moved_the_parent_edge_and_went_no_further,
             (200, None),
             "lance_catalog$managed$t",
@@ -469,7 +626,7 @@ def _it_inherits_from_both_namespaces(scene: _Scene) -> None:
 def test_however_a_rename_into_another_namespace_ends_the_table_inherits_from_the_namespace_it_is_named_in(
     estate: Any,
     monkeypatch: pytest.MonkeyPatch,
-    found: Callable[[_Scene], None],
+    found: Callable[[_Scene], Callable[[], object] | None],
     answer: tuple[int, int | None],
     named: str,
     parents: set[str],
@@ -479,9 +636,11 @@ def test_however_a_rename_into_another_namespace_ends_the_table_inherits_from_th
 ) -> None:
     location = str(_create_table(estate, "lance_catalog$open$t")["location"])
     scene = _Scene(estate, monkeypatch, _object(estate, "table", "lance_catalog$open$t"), catalog_database.url)
-    found(scene)
+    once_answered = found(scene)
 
     answered = _move(estate, "lance_catalog$open$t", "lance_catalog$managed")
+    if once_answered is not None:
+        once_answered()
 
     assert (answered.status_code, answered.json().get("code")) == answer, answered.text
     assert _object(estate, "table", named) == scene.table, f"the table is not the one named {named}"
@@ -491,6 +650,7 @@ def test_however_a_rename_into_another_namespace_ends_the_table_inherits_from_th
     assert {parent for parent, relation, child in held if relation == "parent" and child == scene.table} == {scene.space(name) for name in parents}
     assert {parent for child, relation, parent in held if relation == "child" and child == scene.table} == {scene.space(name) for name in children}
     assert {reader for reader in ("dave", "erin") if _post(estate, f"/v1/table/{named}/describe", reader, json={}).status_code == 200} == readers
+    assert seeding.owed_tables(catalog_database.url) == [], "the table's row still owes the rename"
 
 
 def _a_rename_left_it_half_moved(scene: _Scene) -> set[tuple[str, str, str]]:
