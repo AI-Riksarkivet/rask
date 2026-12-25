@@ -24,6 +24,21 @@ To check an estate, read the catalog's log and the root's `tuple_migration` tupl
 - `openfga_tuple_migration_step_skipped`: a migration lacked an input. `waiting` lists the ones held back behind it.
 - `openfga_tuple_migrations_current`: logged at each boot.
 
+## 2026-12-25: a rung asks its parent once
+
+```text
+MODIFIES_TUPLES: FALSE
+ADDS_TUPLES:     FALSE
+```
+
+- **Changed:** on `namespace`, `table` and `materialized_view` an `_effective` relation names the grants above it on the
+  same object, where it read their `_effective` relations, and `manage_grants`, on `warehouse` too, reads the grant
+  `owner`. Every question about a user or a role is answered as before: what those relations add from the parent, the
+  relation's own `from parent` holds already.
+- **Why:** each relation asked the parent again, on every level. Refusing `can_get_metadata` on a table three namespaces
+  deep took 965 reads of OpenFGA's datastore and takes 67.
+- **Tuples:** none.
+
 ## 2026-12-22: `RegisterTable` also asks a right on the warehouse, and `registrar` is its rung
 
 ```text

@@ -15,6 +15,12 @@ model
 # is what a `can_*` reads. `visible_below` reads the bare rungs and recurses down, so a container is seen by whoever holds
 # a grant beneath it. Over the effective twins, each descendant would walk back up to the project on every refusal.
 #
+# Below the warehouse a twin reads the bare rungs on its own object, and itself on the parent, where it already holds the
+# rungs above it. It never reads another twin on its own object: that one would ask the parent once more, on every level.
+# To refuse `can_get_metadata` on a table three namespaces deep takes 67 reads of the datastore this way, and 965 with each
+# twin reading the next one up (OpenFGA 1.18.3). `manage_grants` reads the bare `owner` for the same reason. A view's
+# `refresher_effective` reads the parent's `writer_effective`, since a namespace has no refresher.
+#
 # The ladder, each rung holding the ones after it:
 #   owner      grants, and everything below
 #   modifier   the lifecycle: drop, restore, rename, protection, refs, labels, contract. Grants nothing.
@@ -224,7 +230,7 @@ type warehouse
     # Who hands out and takes back access, with or without a data rung. `can_administer from project` must stay:
     # turning the switch off asks `manage_grants`, and without this clause a managed warehouse could be left with nobody
     # who holds it.
-    define manage_grants: [user, role#assignee] or (owner_effective but not managed_access_inheritance) or can_administer from project
+    define manage_grants: [user, role#assignee] or (owner but not managed_access_inheritance) or can_administer from project
     # The grant option: hand on a rung you hold, and nothing above it. Managed access has to withdraw it here too, or an
     # owner who also holds it keeps granting through the second branch of `can_grant_*`.
     define pass_grants: [user, role#assignee] but not managed_access_inheritance
@@ -286,31 +292,31 @@ type namespace
     define owner: [user, role#assignee]
     define owner_effective: owner or owner_effective from parent
     define modifier: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define modifier_effective: modifier or owner_effective or modifier_effective from parent
+    define modifier_effective: modifier or owner or modifier_effective from parent
     define writer: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define writer_effective: writer or modifier_effective or writer_effective from parent
+    define writer_effective: writer or modifier or owner or writer_effective from parent
     define reader: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define reader_effective: reader or writer_effective or reader_effective from parent
+    define reader_effective: reader or writer or modifier or owner or reader_effective from parent
     define describer: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define describer_effective: describer or reader_effective or describer_effective from parent
+    define describer_effective: describer or reader or writer or modifier or owner or describer_effective from parent
     define creator: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define creator_effective: creator or writer_effective or creator_effective from parent
+    define creator_effective: creator or writer or modifier or owner or creator_effective from parent
     define maintainer: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define maintainer_effective: maintainer or modifier_effective or maintainer_effective from parent
+    define maintainer_effective: maintainer or modifier or owner or maintainer_effective from parent
     define maintenance: maintenance from parent
     define classifier: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define classifier_effective: classifier or owner_effective or classifier_effective from parent
+    define classifier_effective: classifier or owner or classifier_effective from parent
     # Asked here for a create that carries a classification, since the table has no object yet.
     define can_classify: classifier_effective
     define tagger: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define tagger_effective: tagger or owner_effective or tagger_effective from parent
+    define tagger_effective: tagger or owner or tagger_effective from parent
 
     # ---- the grant axis ----
     define managed_access: [user:*, role:*]
     define managed_access_inheritance: managed_access or managed_access_inheritance from parent
     # `from parent` in both subtractions: a namespace's own flag binds what is beneath it, and its owner keeps granting on
     # it. The two must match.
-    define manage_grants: [user, role#assignee] or (owner_effective but not managed_access_inheritance from parent) or manage_grants from parent
+    define manage_grants: [user, role#assignee] or (owner but not managed_access_inheritance from parent) or manage_grants from parent
     # Not inherited: a grant option on the warehouse would make a delegate on every table beneath.
     define pass_grants: [user, role#assignee] but not managed_access_inheritance from parent
 
@@ -360,24 +366,24 @@ type table
     define owner: [user, role#assignee]
     define owner_effective: owner or owner_effective from parent
     define modifier: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define modifier_effective: modifier or owner_effective or modifier_effective from parent
+    define modifier_effective: modifier or owner or modifier_effective from parent
     define writer: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define writer_effective: writer or modifier_effective or writer_effective from parent
+    define writer_effective: writer or modifier or owner or writer_effective from parent
     define reader: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define reader_effective: reader or writer_effective or reader_effective from parent
+    define reader_effective: reader or writer or modifier or owner or reader_effective from parent
     define describer: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define describer_effective: describer or reader_effective or describer_effective from parent
+    define describer_effective: describer or reader or writer or modifier or owner or describer_effective from parent
     define maintainer: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define maintainer_effective: maintainer or modifier_effective or maintainer_effective from parent
+    define maintainer_effective: maintainer or modifier or owner or maintainer_effective from parent
     define maintenance: maintenance from parent
     define classifier: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define classifier_effective: classifier or owner_effective or classifier_effective from parent
+    define classifier_effective: classifier or owner or classifier_effective from parent
     define tagger: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define tagger_effective: tagger or owner_effective or tagger_effective from parent
+    define tagger_effective: tagger or owner or tagger_effective from parent
 
     # ---- the grant axis ----
     # A table has no `managed_access` of its own, or an owner could take their table out of the container's policy.
-    define manage_grants: [user, role#assignee] or (owner_effective but not managed_access_inheritance from parent) or manage_grants from parent
+    define manage_grants: [user, role#assignee] or (owner but not managed_access_inheritance from parent) or manage_grants from parent
     define pass_grants: [user, role#assignee] but not managed_access_inheritance from parent
 
     # ---- actions ----
@@ -461,9 +467,9 @@ type materialized_view
     define owner: [user, role#assignee]
     define owner_effective: owner or owner_effective from parent
     define refresher: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define refresher_effective: refresher or owner_effective or writer_effective from parent
+    define refresher_effective: refresher or owner or writer_effective from parent
     define reader: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
-    define reader_effective: reader or refresher_effective or reader_effective from parent
+    define reader_effective: reader or refresher or owner or reader_effective from parent
 
     # ---- actions ----
     define visible_below: owner or refresher or reader

@@ -513,7 +513,7 @@ def test_expand_returns_the_tree_and_records_the_depth(
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
 ) -> None:
     """A derived rung is followed through its computed usersets down to the grant that answers it."""
-    openfga_store.write(("user:dex~alice", "reader", TABLE))
+    openfga_store.write(("user:dex~alice", "reader", TABLE), (NAMESPACE, "parent", TABLE))
     body = AccessExpandRequest(object=TABLE, relation="can_read_data", depth=3)
 
     response = _on(
@@ -524,10 +524,10 @@ def test_expand_returns_the_tree_and_records_the_depth(
     assert response.tree is not None
     tree = response.tree.model_dump(exclude_none=True)
     assert tree["leaf"]["computed"] == f"{TABLE}#reader_effective"
-    reader, from_writer, _ = tree["leaf"]["expanded"][0]["union"]
+    reader, *_, from_parent = tree["leaf"]["expanded"][0]["union"]
     assert reader["leaf"]["expanded"] == [{"name": f"{TABLE}#reader", "leaf": {"users": ["user:dex~alice"]}}]
-    # The third level is where the depth asked ends the walk: the writer rungs below it are marked, not followed.
-    assert [branch["leaf"]["continues"] for branch in from_writer["leaf"]["expanded"][0]["union"]] == [True, True, True]
+    # The third level is where the depth asked ends the walk: what the parent's rung leads to is marked, not followed.
+    assert [branch["leaf"]["continues"] for branch in from_parent["leaf"]["expanded"][0]["union"]] == [True] * 5
     assert rec.calls[0][:2] == ("access_expand", "success")
 
 

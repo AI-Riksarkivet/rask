@@ -621,9 +621,9 @@ class OpenFgaServer:
         failures: list[str] = []
         for attempt in range(3):
             http_port, grpc_port = free_port(), free_port()
-            # A file, because nobody reads the running server's stderr and a full pipe would block it.
+            # A file, because nobody reads the running server's output and a full pipe would block it. Its log is on stdout.
             log = log_dir / f"openfga-{attempt}.log"
-            with log.open("wb") as stderr:
+            with log.open("wb") as output:
                 process = subprocess.Popen(  # noqa: S603 - argv is a literal around the pinned binary the fixture resolved
                     [
                         binary,
@@ -635,8 +635,8 @@ class OpenFgaServer:
                         "--log-level=warn",
                         *(flags or _IN_MEMORY_WITH_CACHES),
                     ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=stderr,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
                     env={**os.environ, **(settings or {})},
                 )
             url = f"http://127.0.0.1:{http_port}"
@@ -674,6 +674,14 @@ def openfga(tmp_path_factory: pytest.TempPathFactory) -> Iterator[OpenFgaServer]
     """One OpenFGA per worker; a test takes a store of its own on it with `openfga_store`."""
     server = OpenFgaServer(_openfga_binary(), tmp_path_factory.mktemp("openfga"))
     yield server
+    server.close()
+
+
+@pytest.fixture
+def openfga_logging_requests(tmp_path: pathlib.Path) -> Iterator[OpenFgaStore]:
+    """A store on an OpenFGA with no caches, which logs each request and its datastore reads as JSON to `tmp_path`'s `openfga-*.log`."""
+    server = OpenFgaServer(_openfga_binary(), tmp_path, flags=("--datastore-engine=memory", "--log-level=info", "--log-format=json"))
+    yield OpenFgaStore(server.url)
     server.close()
 
 

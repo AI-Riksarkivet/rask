@@ -128,7 +128,10 @@ spell it through `user_object`.
 `namespace`, `table` and `materialized_view` the bare name (`reader`) holds only what was granted on the object: grant
 doors write it and list it. `reader_effective` adds the rungs that imply it and what flows from the parent, and no
 `can_*` reads a bare data rung. A check that means "holds it here" asks a `can_*` or a twin, never the bare rung; a new rung ships
-as both relations. The ladder is owner > modifier > writer > reader > describer (ADR 0227): `describer` is the rung for
+as both relations. Below the warehouse a twin reads the bare rungs on its own object and itself on the parent
+(`writer or modifier or owner or writer_effective from parent`), never another twin on its own object, and `manage_grants`
+reads the bare `owner`: each twin read there asks the parent once more on every level ([[LH-649]]; the header of `model.fga`
+says what that costs). The ladder is owner > modifier > writer > reader > describer (ADR 0227): `describer` is the rung for
 seeing (`can_get_metadata`, listings), `modifier` the rung for the lifecycle, and neither grants; a new `can_*` that
 means "sees" reads `describer_effective` and one that means "lifecycle" reads `modifier_effective`. Beside the ladder,
 `creator` on a warehouse or namespace (held by every writer through `creator_effective`) is what `can_create_table` and

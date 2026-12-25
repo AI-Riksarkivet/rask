@@ -598,8 +598,8 @@ async def expand(
     )
 
 
-#: The most hops `expand_tree` follows, each of which costs requests. The model's longest chain, from a role through
-#: project, warehouse and two namespaces to a table, is 5.
+#: The most levels `expand_tree` follows, each of which costs requests. A grant further up is not shown, and the leaf that
+#: leads to it is marked `continues`.
 MAX_EXPAND_TREE_DEPTH: Final = 6
 
 
@@ -628,8 +628,8 @@ class _ExpandWalk:
     async def walk(self, rel: str, target: str, *, depth: int, path: frozenset[str]) -> dict[str, Any]:
         """Expand `rel` on `target`, and every leaf of the answer that goes on somewhere."""
         key = f"{target}#{rel}"
-        # Only what is on the path to this node makes a cycle. Two branches often reach the same relation (`writer` and
-        # `reader` both lead to `owner`), and each must show it.
+        # Only what is on the path to this node makes a cycle. Two branches often reach the same relation (under
+        # `can_create_tag`, `modifier_effective` and `tagger_effective` both lead to `owner`), and each must show it.
         if key in path:
             return {"name": key, "cycle": True}
         node = await expand(
@@ -681,7 +681,7 @@ class _ExpandWalk:
 
 
 def _mark_continuing(leaf: dict[str, Any]) -> None:
-    """Mark a leaf that goes on somewhere the walk has no hops left to follow."""
+    """Mark a leaf that goes on somewhere the walk has no levels left to follow."""
     if leaf.get("computed") is not None or leaf.get("tuple_to_userset") is not None:
         leaf["continues"] = True
 

@@ -621,8 +621,8 @@ the rule:
   (`catalog.services.object_labels`, `catalog/api/v1/endpoints/labels.py`); a rename keeps them, and the object's end,
   the definition's delete and the project's delete each delete them by cascade. The listing is a keyset read of the
   project's own rows (`labels_listing`) through `visible_pages.judged_rows`. No door reads a label to decide. Pinned by `tests/integration/test_a_project_defines_labels_its_owners_attach.py`.
-- **A table's data contract is checked on every commit, and nowhere else** (ADR 0212, [[LH-594]]). A table's owner
-  sets an ODCS v3 document at `POST /management/v1/table/{id}/contract/set` (`can_set_contract`, `owner_effective`;
+- **A table's data contract is checked on every commit, and nowhere else** (ADR 0212, [[LH-594]]). A table's modifier
+  sets an ODCS v3 document at `POST /management/v1/table/{id}/contract/set` (`can_set_contract`, `modifier_effective`;
   `contract/describe` at `can_get_metadata`, `contract/delete` at `can_set_contract`; `catalog/api/v1/endpoints/contracts.py`,
   `catalog/services/contracts.py`). The document is read strictly: a `quality` rule, `slaProperties` or `unique` on a
   column that is no primary key is refused 406 (the catalog scans no data and runs no timer), a field outside the
