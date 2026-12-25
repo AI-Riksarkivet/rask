@@ -390,7 +390,8 @@ def _replica_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bus: _Bus
     return settings, pod
 
 
-#: A database that does not exist. The tasks of these replicas do nothing, so nothing connects to it.
+#: A database that does not exist. The tasks of these replicas do nothing, so only the drift counts' loop reads from it, and
+#: a replica outlives a read that fails.
 _NO_DATABASE: Final = DatabaseSettings.model_validate(
     {
         "database_host": "database.invalid",

@@ -239,7 +239,7 @@ async def _export_drift(worker: Worker, database: Database) -> None:
             with loop_turn():
                 async with database.reading() as session:
                     counts = await read_counts(session, CATEGORIES)
-        except LanceNamespaceError as exc:
+        except (LanceNamespaceError, OSError) as exc:  # an OSError when the pool's credential files cannot be read
             log.warning("maintenance_drift_counts_unread", extra={"error": f"{type(exc).__name__}: {exc}"[:300]})
         else:
             record_drift(counts)
