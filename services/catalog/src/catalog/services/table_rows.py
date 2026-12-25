@@ -59,7 +59,7 @@ type NameStep = Literal["rename", "deregister"]
 #: The start given to a step its request hands over, so that its lease has already passed.
 _LEASE_PASSED: Final = datetime(1970, 1, 1, tzinfo=UTC)
 #: The steps of a live table's name. Those of the trash belong to `catalog.services.trashing`.
-_NAME_STEPS: Final = ("create", "register", "rename", "deregister")
+NAME_STEPS: Final[tuple[ClaimingStep | NameStep, ...]] = ("create", "register", "rename", "deregister")
 #: The key in a create's detail that says its request is dropping the name it declared, because the first write failed.
 WITHDRAWING: Final = "withdrawing"
 
@@ -356,7 +356,7 @@ async def standing_beneath(session: AsyncSession, canonical_id: str) -> list[Tab
 
 async def left_owed(session: AsyncSession, *, older_than: timedelta, limit: int) -> list[TableRow]:
     """At most `limit` tables whose name step has been owed for longer than `older_than`, the longest owed first."""
-    stale = and_(col(Row.owed_step).in_(_NAME_STEPS), col(Row.owed_since) < func.statement_timestamp() - older_than)
+    stale = and_(col(Row.owed_step).in_(NAME_STEPS), col(Row.owed_since) < func.statement_timestamp() - older_than)
     found = await session.exec(select(Row).where(stale).order_by(col(Row.owed_since), col(Row.object_uuid)).limit(limit))
     return [table_row(row) for row in found.all()]
 

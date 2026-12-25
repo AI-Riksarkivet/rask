@@ -235,7 +235,8 @@ Two contracts stack here, and confusing them is how bugs happen:
   asks (a read, a write, a create in its parent, both names of a rename, a grant, a revoke), is told as a 404, and a
   `mode=Skip` namespace drop as a success, alike for an absent and a hidden name, so the answer never
   depends on whether the name holds an object ([[LH-236]], [[LH-643]], `decisions.refuse_as_absent`, called only by
-  `require_rung` and `require_trashed`; the audit record stays a denial of the relation asked): seeing a namespace is not
+  `require_rung` and `require_trashed`; the audit record stays a denial of the relation asked,
+  except that a skipped drop of a name that holds nothing refused nothing and records none): seeing a namespace is not
   seeing its children, since the model grants `can_get_metadata` upward from any one child. A caller who sees the object
   keeps the 403 naming the relation. A rung asked on an OpenFGA id (a clone's source, the estate verb) and the batch doors
   keep their 403. It converts for a caller
@@ -465,8 +466,10 @@ door, and a warehouse-owner cannot ride a create into project admin. **A project
 it to** ([[LH-587]]): the list answers the estate admin (`can_list_all_projects`) every tenant and anyone else the projects they are a `member`
 of (`projects.list_projects`), and `GET /management/v1/projects/{id}` decides over the same two doors
 (`door_gates.require_any_relation`: `can_list_all_projects` on the estate root, or `member` on the project), so the trail
-holds one ALLOW naming the door that opened the read, or a DENY on each for a caller holding neither, who is answered
-the missing project's 404. Pinned by `services/catalog/tests/test_a_project_is_read_by_those_its_list_shows_it_to.py`.
+holds one ALLOW naming the door that opened the read, or for a caller holding neither, who is answered the missing
+project's 404, one DENY on the project naming both in `audit.any_of`. A DENY stands where a request, or a named
+part of a batch, was refused for what its caller may do. A refusal on another ground records none, and neither does a check
+whose "no" only narrows an answer or sends the request on to another check (`decisions.holds_any`, `declared.declares`). Pinned by `services/catalog/tests/test_a_project_is_read_by_those_its_list_shows_it_to.py`.
 
 Check order at every create door: **identity (401) → shape (`InvalidInput` 400, the warehouse rule above
 included) → authz (403, or 404 for a parent missing or hidden beneath something the caller sees) → parent exists (404, reached with authorization
@@ -771,7 +774,7 @@ estate's first administrator or the operator its role. The model is `catalog.ser
   takes the timer's lock and claims the window on the catalog's database, and only the replica holding both runs it
   (`catalog.services.timer_windows`). It releases what the declaring identity marked (only while git names none), then
   converges the estate's grants, each step in `_attempt`, so one failure is logged (`declaration_converge_failed`),
-  counted (`catalog.declaration_converge.failed`, by `lance.catalog.object`) and leaves the rest; a file that cannot be
+  counted (`catalog.declaration_converge.failed`, by `lance.catalog.step`) and leaves the rest; a file that cannot be
   read as a declaration converges and releases nothing (`declaration_unreadable`). A tick that changed or failed
   anything logs `declaration_converged` with what it did (`ConvergeTick`). Its actor and subject are
   `catalog.api.declared.DECLARATION` (`system:declaration`).

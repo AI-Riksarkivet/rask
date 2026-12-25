@@ -63,7 +63,8 @@ def setup_logging() -> None:
     """Set the process's log level and attach the stdout handler to the root logger; safe to call again.
 
     The root's own level never goes below INFO, so `DEBUG` opens only the lakehouse's loggers: a library's DEBUG may write a
-    credential, as botocore's writes request headers.
+    credential, as botocore's writes request headers. httpx writes a line per call at INFO, which each health read would
+    repeat, so it never goes below WARNING.
 
     Raises:
         pydantic.ValidationError: `RASK_LOG_LEVEL` names no level.
@@ -71,6 +72,7 @@ def setup_logging() -> None:
     level = logging.getLevelNamesMapping()[LogSettings().level]
     for name in _LAKEHOUSE_LOGGERS:
         logging.getLogger(name).setLevel(level)
+    logging.getLogger("httpx").setLevel(max(level, logging.WARNING))
     root = logging.getLogger()
     root.setLevel(max(level, logging.INFO))
     if not any(h.get_name() == _HANDLER_NAME for h in root.handlers):

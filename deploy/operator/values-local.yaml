@@ -11,6 +11,8 @@ catalog:
 # The observability fixture's Collector (deploy/fixtures/observability).
 observability:
   endpoint: http://otel-collector.observability:4318
+  # The one the lakehouse's chart gives its services on this estate.
+  environment: rask
 
 watchNamespaces:
   rask-load:

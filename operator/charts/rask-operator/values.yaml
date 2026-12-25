@@ -34,6 +34,8 @@ observability:
   endpoint: ""
   # -- The audience the gateway verifies the operator's token for.
   audience: rask-otlp
+  # -- Value of the `deployment.environment.name` resource attribute. Empty: the release's namespace.
+  environment: ""
   # -- NetworkPolicy egress rules ({to, ports}) admitting the operator to the gateway. Required under networkPolicy.enabled when `endpoint` is set.
   egress: []
 

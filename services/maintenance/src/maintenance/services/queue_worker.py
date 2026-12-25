@@ -372,6 +372,7 @@ class Worker:
         """Run `task` in a trace of its own, whose span is an error only when the run fails on its `final` delivery."""
         attributes = {
             "messaging.system": "nats",
+            "messaging.operation.name": "process",
             "messaging.operation.type": "process",
             "messaging.destination.name": TASKS_STREAM,
             "maintenance.task.kind": task.kind,

@@ -10,6 +10,7 @@ A tick may be repeated, or overlap another. A grant that fails is left to the ne
 import logging
 from collections.abc import Awaitable, Callable
 from functools import partial
+from typing import Literal, get_args
 
 from fastapi.concurrency import run_in_threadpool
 from openfga_sdk import OpenFgaClient
@@ -32,11 +33,24 @@ from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
 
 log = logging.getLogger(__name__)
 
+#: The kinds of work of a tick, which the failure counter is labelled by. The object a failure is about is in the log only.
+type Step = Literal["read_declaration", "release", "read_grants", "grant", "revoke", "revoke_own_roles", "revoke_declaring_role"]
+
 _failed = metrics.get_meter("lance.catalog").create_counter(
     "catalog.declaration_converge.failed",
-    unit="{object}",
-    description="Grants of the mounted estate declaration a converge tick could not write or revoke; the next tick tries again.",
+    unit="{step}",
+    description="Steps of converging the mounted estate declaration a tick could not finish, by step; the next tick tries again.",
 )
+
+
+def create_series() -> None:
+    """Export the failures of every step at 0, or an alert on the rate would miss the first one."""
+    for step in get_args(Step.__value__):
+        _count_failed(step, 0)
+
+
+def _count_failed(step: Step, failures: int = 1) -> None:
+    _failed.add(failures, {"lance.catalog.step": step})
 
 
 class ConvergeTick(BaseModel):
@@ -64,17 +78,18 @@ class _Converger:
     async def run(self, declared: Declaration) -> ConvergeTick:
         """Release what git no longer manages, then write and revoke grants."""
         await self._attempt("release", partial(self._release, declared))
-        await self._attempt("grants", partial(self._grants, declared))
+        await self._attempt("read_grants", partial(self._grants, declared))
         return self.tick
 
-    async def _attempt(self, what: str, step: Callable[[], Awaitable[None]]) -> bool:
-        """Run `step`, and say whether it ran to its end."""
+    async def _attempt(self, step: Step, work: Callable[[], Awaitable[None]], *, on: str | None = None) -> bool:
+        """Run `work`, and say whether it ran to its end; `on` names what it is about."""
         try:
-            await step()
+            await work()
         except Exception:
             # One object's failure must not keep the others from this tick.
+            what = step if on is None else f"{step}:{on}"
             log.warning("declaration_converge_failed", extra={"object": what}, exc_info=True)
-            _failed.add(1, {"lance.catalog.object": what})
+            _count_failed(step)
             self.tick.failed.append(what)
             return False
         return True
@@ -111,17 +126,17 @@ class _Converger:
         for grant in sorted(wanted, key=_order):
             if (grant.user, grant.relation) in held[grant.object]:
                 continue
-            if not await self._attempt(f"grant:{grant.object}#{grant.relation}", partial(self._grant, self._client, grant)):
+            if not await self._attempt("grant", partial(self._grant, self._client, grant), on=f"{grant.object}#{grant.relation}"):
                 ungranted.add(grant.object)
         for grant in sorted(recorded - wanted, key=_order):
             if grant.object in ungranted:
                 continue
-            await self._attempt(f"revoke:{grant.object}#{grant.relation}", partial(self._revoke, self._client, grant))
+            await self._attempt("revoke", partial(self._revoke, self._client, grant), on=f"{grant.object}#{grant.relation}")
         for obj in self._estate_objects:
-            await self._attempt(f"own:{obj}", partial(self._revoke_undeclared_own_roles, self._client, obj, wanted))
+            await self._attempt("revoke_own_roles", partial(self._revoke_undeclared_own_roles, self._client, obj, wanted), on=obj)
         root = self._settings.fga_root_object
         if root not in ungranted:
-            await self._attempt(f"declaring:{root}", partial(self._revoke_undeclared_declaring_role, self._client, wanted))
+            await self._attempt("revoke_declaring_role", partial(self._revoke_undeclared_declaring_role, self._client, wanted), on=root)
 
     @property
     def _estate_objects(self) -> tuple[str, str]:
@@ -213,8 +228,8 @@ async def tick(ctx: Tick) -> ConvergeTick:
         declared = await run_in_threadpool(declaration.load, settings.declaration_file)
     except declaration.DeclarationUnreadableError:
         log.exception("declaration_unreadable", extra={"path": settings.declaration_file})
-        _failed.add(1, {"lance.catalog.object": "declaration"})
-        return ConvergeTick(failed=["declaration"])
+        _count_failed("read_declaration")
+        return ConvergeTick(failed=["read_declaration"])
     client = await get_fga_client(request)
     database = await get_database(request)
     resolver = Resolver(request, settings)

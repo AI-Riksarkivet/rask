@@ -34,7 +34,9 @@ app.kubernetes.io/component: {{ $component }}
 
 {{- define "rask.otelResourceAttrs" -}}
 {{- $o := .Values.observability -}}
-{{- printf "service.namespace=rask,deployment.environment.name=%s,service.version=%s" ($o.environment | default .Release.Namespace) .Chart.AppVersion -}}
+{{- $image := include "lance.catalogImage" . -}}
+{{- $version := last (splitList (contains "@" $image | ternary "@" ":") $image) -}}
+{{- printf "service.namespace=rask,deployment.environment.name=%s,service.version=%s" ($o.environment | default .Release.Namespace) $version -}}
 {{- end -}}
 
 {{- define "lance.fullname" -}}{{ .Release.Name }}{{- end -}}
@@ -590,10 +592,11 @@ spec:
 
 - { name: OTEL_LOGS_EXPORTER, value: "otlp" }
 
-- { name: OTEL_METRIC_EXPORT_INTERVAL, value: "5000" }
-- { name: OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED, value: "true" }
-{{/**/}}
-- { name: OTEL_PYTHON_FASTAPI_EXCLUDED_URLS, value: "/livez,/readyz,/healthz,/api/health,/metrics" }
+- { name: OTEL_METRIC_EXPORT_INTERVAL, value: "15000" }
+- { name: OTEL_EXPORTER_OTLP_COMPRESSION, value: "gzip" }
+- { name: OTEL_TRACES_SAMPLER, value: "always_on" }
+- { name: OTEL_PROPAGATORS, value: "tracecontext" }
+- { name: OTEL_PYTHON_DISABLED_INSTRUMENTATIONS, value: "fastapi,sqlalchemy" }
 - { name: OTEL_SEMCONV_STABILITY_OPT_IN, value: "http" }
 - { name: OTEL_RESOURCE_ATTRIBUTES, value: "{{ include "rask.otelResourceAttrs" $root }}" }
 {{- end -}}

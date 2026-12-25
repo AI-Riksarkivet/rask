@@ -374,8 +374,8 @@ def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: 
         assert (left.unreadable, [record.getMessage() for record in caplog.records if record.name == "catalog.api.commit_reconcile"]) == (0, []), left
 
     assert [amount for amount, _ in counted.added] == [1, 1, 1, 1, 1, 1]
-    # One entry for each insert without a key, in order. The second is the one whose author the database refused.
-    assert [amount for amount, _ in unrecorded.added] == [0, 1, 0, 0, 0]
+    # The series at the catalog's start, then the one insert whose author the database refused.
+    assert [amount for amount, _ in unrecorded.added] == [0, 1]
     assert [dict(attributes or {}) for _, attributes in counted.added] == [
         {"lance.catalog.operation": "create_table"},
         {"lance.catalog.operation": "insert"},

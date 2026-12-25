@@ -18,14 +18,16 @@ import pytest
 from fastapi.testclient import TestClient
 from lance_namespace import ServiceUnavailableError
 
-from catalog.api import declaration_converge
+from catalog.api import declaration_converge, name_steps
 from catalog.api.ticks import Tick
+from catalog.services import commit_authors, committed_files
 from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction
 from lakehouse.governed.auth import tuple_migrations
 from lakehouse.governed.auth.write_model import model_document
 from tests import seeding
 from tests.app_state import app_of
+from tests.exported_points import Exported
 from tests.governed_catalog import CATALOG_ACCOUNT
 from tests.postgres_server import PostgresDatabase
 
@@ -262,8 +264,26 @@ def test_another_estate_admin_in_git_moves_both_grants_and_the_audit_trail_names
     }
 
 
-def test_an_estate_admin_whose_successor_could_not_be_granted_keeps_the_estate(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Alice is revoked only once Carol is granted. Otherwise a failed grant would leave nobody to administer the estate."""
+@pytest.fixture
+def exported(monkeypatch: pytest.MonkeyPatch) -> Exported:
+    """What a catalog started after it exports of each count of what its timers and commits could not do."""
+    exported = Exported()
+    for module, instrument, name in (
+        (declaration_converge, "_failed", "catalog.declaration_converge.failed"),
+        (name_steps, "_failed", "catalog.name_steps.failed"),
+        (commit_authors, "_unrecorded", "catalog.commit_authors.unrecorded"),
+        (committed_files, "_unrecorded", "catalog.committed_files.unrecorded"),
+    ):
+        monkeypatch.setattr(module, instrument, exported.meter.create_counter(name))
+    return exported
+
+
+def test_an_estate_admin_whose_successor_could_not_be_granted_keeps_the_estate(exported: Exported, estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Alice is revoked only once Carol is granted. Otherwise a failed grant would leave nobody to administer the estate.
+
+    An alert reads the increase of the count, which misses the first failure of a series that starts with it. So every
+    step's series stands at 0 from the catalog's start.
+    """
     estate.declare(admins=[f"{IDP}~alice"])
     estate.tick()
     alice, carol = fga_ids.user_object(f"{IDP}~alice"), fga_ids.user_object(f"{IDP}~carol")
@@ -281,6 +301,13 @@ def test_an_estate_admin_whose_successor_could_not_be_granted_keeps_the_estate(e
 
     held = {(user, relation, obj) for user, relation, obj in estate.store.tuples() if obj in (ROOT, ESTATE_WAREHOUSE) and relation in ("admin", "owner")}
     assert (answer.grants_revoked, held) == (0, {(alice, "admin", ROOT), (alice, "owner", ESTATE_WAREHOUSE)})
+    assert exported.points("catalog.declaration_converge.failed") == [
+        ({"lance.catalog.step": step}, 2 if step == "grant" else 0)
+        for step in ("grant", "read_declaration", "read_grants", "release", "revoke", "revoke_declaring_role", "revoke_own_roles")
+    ]
+    assert exported.points("catalog.name_steps.failed") == [({"lance.catalog.step": step}, 0) for step in ("create", "deregister", "register", "rename")]
+    assert exported.points("catalog.commit_authors.unrecorded") == [({}, 0)]
+    assert exported.points("catalog.committed_files.unrecorded") == [({}, 0)]
 
 
 def _seeded_under_a_wider_model(estate: Estate, held: set[tuple[str, str]]) -> None:
@@ -384,7 +411,7 @@ def test_a_declaration_granting_what_it_may_not_converges_nothing(estate: Estate
 
     answer = estate.tick()
 
-    assert (answer.failed, estate.store.tuples()) == (["declaration"], held)
+    assert (answer.failed, estate.store.tuples()) == (["read_declaration"], held)
 
 
 def test_a_stack_that_authenticates_nobody_still_refuses_a_re_post_of_a_warehouse_git_declares(open_estate: Estate) -> None:

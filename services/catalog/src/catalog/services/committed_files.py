@@ -24,12 +24,16 @@ from lakehouse.table_paths import store_place
 
 log = logging.getLogger(__name__)
 
-#: Zero is added on success, so that the series exists before the first miss and the alert's `increase()` sees that miss.
 _unrecorded = metrics.get_meter("lance.catalog").create_counter(
     "catalog.committed_files.unrecorded",
     unit="{commit}",
     description="Commits a write door landed whose added files the catalog could not record, so maintenance never checks them.",
 )
+
+
+def create_series() -> None:
+    """Export the count at 0, or an alert on the rate would miss the first commit whose files went unrecorded."""
+    _unrecorded.add(0)
 
 
 def added(
@@ -134,8 +138,6 @@ def record_landed(
         if not is_fault(exc):
             raise
         count_unrecorded(table_location, after.version, f"{type(exc).__name__}: {exc}")
-        return transaction
-    _unrecorded.add(0)
     return transaction
 
 

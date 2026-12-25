@@ -217,11 +217,13 @@ async def _vend_on_spec_door(
         if bases is None or isinstance(vendor, ModeBVendor):
             return None
         tier = await write_doors.spec_vend_tier(context, resolver=resolver, ns=ns, segments=segments, table_uuid=table_uuid, door=door)
+        subject, resource = caller_subject(context.token), fga_ids.table_object(table_uuid)
         if tier is None:
             if asked:
-                raise PermissionDeniedError(f"can_read_data required on table:{fga_ids.canonical_object_id(segments)} to vend credentials")
+                name = fga_ids.canonical_object_id(segments)
+                audit(AuditAction.AUTHZ, AuditOutcome.DENY, relation="can_read_data", subject=subject, resource=resource, table=name)
+                raise PermissionDeniedError(f"can_read_data required on table:{name} to vend credentials")
             return None
-        subject = caller_subject(context.token)
         options = await run_in_threadpool(partial(_mint, location, tier=tier, bases=bases, vendor=vendor, session_name=role_session_name(subject)))
     except LanceNamespaceError:
         if asked:
@@ -229,15 +231,7 @@ async def _vend_on_spec_door(
         log.warning("spec_vend_skipped", extra={"door": door, "table": "/".join(segments)}, exc_info=True)
         return None
     if options is not None:
-        resource = fga_ids.table_object(table_uuid)
-        audit(
-            AuditAction.VEND_CREDENTIALS,
-            AuditOutcome.SUCCESS,
-            subject=caller_subject(context.token),
-            resource=resource,
-            tier=tier,
-            door=door,
-        )
+        audit(AuditAction.VEND_CREDENTIALS, AuditOutcome.SUCCESS, subject=subject, resource=resource, tier=tier, door=door)
     return options
 
 
@@ -1219,9 +1213,10 @@ async def _last_maintenance_pass(context: AuthzContext, resolver: Resolver, data
         return None
     if await resolver.trashed("table", segments) and (authz := decisions.authorization(context)) is not None:
         allowed = await decisions.check_recording_outage(authz.client, user=authz.subject, relation="can_get_metadata", obj=live)
-        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW if allowed else AuditOutcome.DENY, relation="can_get_metadata", subject=authz.subject, resource=live)
         if not allowed:
+            # The request is answered without the pass and not refused, so no denial is audited.
             return None
+        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation="can_get_metadata", subject=authz.subject, resource=live)
     async with database.reading() as session:
         record = await maintenance_outcomes.read_outcome(session, live.partition(":")[2])
     return None if record is None else LastMaintenancePass.of(record)

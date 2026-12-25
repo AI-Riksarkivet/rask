@@ -185,12 +185,9 @@ def record_reclaimed(*, versions_removed: int, bytes_removed: int = 0) -> None:
 def record_refused(datasets: int, refused_by: str | None = None) -> None:
     """Record how many datasets a pass refused, by the gate that refused them (`DatasetResult.refused_by`).
 
-    A zero carries no label, since no gate refused anything.
+    A pass that refused nothing names no gate, and its zero carries no label.
     """
-    if datasets and refused_by:
-        _refused.add(datasets, {"lance.maintenance.refused_by": refused_by})
-        return
-    _refused.add(datasets)
+    _refused.add(datasets, {"lance.maintenance.refused_by": refused_by} if refused_by else None)
 
 
 _tasks_completed = _meter.create_counter(
@@ -330,6 +327,7 @@ def create_task_series(kinds: tuple[str, ...]) -> None:
     for outcome in get_args(ArrivalOutcome.__value__):
         _arrivals_settled.add(0, {"lance.maintenance.outcome": outcome})
     _schedules_not_queued.add(0)
+    _datasets_swept.add(0)
     for outcome in get_args(BucketEventsOutcome.__value__):
         _store_event_buckets_checked.add(0, {"lance.maintenance.outcome": outcome})
     for refused_by in get_args(CatalogRefusal.__value__):

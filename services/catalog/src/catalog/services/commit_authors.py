@@ -16,13 +16,17 @@ from lakehouse.process.supervision import is_fault
 
 log = logging.getLogger(__name__)
 
-#: Every such commit adds to it, 0 when the author was recorded, so the series exists before the first miss.
 _unrecorded = metrics.get_meter("lance.catalog").create_counter(
     "catalog.commit_authors.unrecorded",
     unit="{commit}",
     description="Versions Lance committed itself whose author the catalog could not record once they landed. A lost "
     "announcement of one is counted as unauthored and is signed for nobody.",
 )
+
+
+def create_series() -> None:
+    """Export the count at 0, or an alert on the rate would miss the first commit without an author."""
+    _unrecorded.add(0)
 
 
 def record_landed(record: Callable[[str, int], object], transaction: Transaction | None, *, version: int, table_location: str) -> None:
@@ -45,8 +49,6 @@ def record_landed(record: Callable[[str, int], object], transaction: Transaction
         if not is_fault(exc):
             raise
         _count_unrecorded(table_location, version, f"{type(exc).__name__}: {exc}")
-        return
-    _unrecorded.add(0)
 
 
 def _count_unrecorded(table_location: str, version: int, reason: str) -> None:

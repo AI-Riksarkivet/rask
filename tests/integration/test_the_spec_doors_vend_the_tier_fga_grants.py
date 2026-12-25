@@ -95,17 +95,19 @@ def estate(governed_catalog: GovernedCatalog) -> Iterator[tuple[GovernedCatalog,
 
 
 @pytest.mark.parametrize(
-    ("door", "rungs", "body", "tier", "read_only"),
+    ("door", "rungs", "body", "tier", "denied", "read_only"),
     [
-        pytest.param("describe", ("reader",), {}, "read", False, id="a-reader-gets-the-read-tier"),
-        pytest.param("describe", ("writer",), {}, "write", False, id="a-writer-gets-the-write-tier"),
-        pytest.param("describe", ("reader", "maintainer"), {}, "write", False, id="a-reader-who-maintains-gets-the-write-tier"),
-        pytest.param("describe", ("maintainer",), {}, 403, False, id="a-maintainer-who-may-not-read-is-refused"),
-        pytest.param("describe", ("writer",), {"vend_credentials": True}, "write", False, id="an-explicit-ask-gets-the-same-tier"),
-        pytest.param("describe", ("writer",), {"vend_credentials": False}, None, False, id="asking-for-none-gets-none"),
-        pytest.param("describe", (), {"vend_credentials": True}, 403, False, id="no-rung-that-asks-is-refused"),
-        pytest.param("declare", ("writer",), {}, "write", False, id="a-declarer-gets-the-write-tier"),
-        pytest.param("describe", ("writer",), {"vend_credentials": True}, "read", True, id="a-writer-in-a-read-only-window-gets-the-read-tier"),
+        pytest.param("describe", ("reader",), {}, "read", None, False, id="a-reader-gets-the-read-tier"),
+        pytest.param("describe", ("writer",), {}, "write", None, False, id="a-writer-gets-the-write-tier"),
+        pytest.param("describe", ("reader", "maintainer"), {}, "write", None, False, id="a-reader-who-maintains-gets-the-write-tier"),
+        pytest.param("describe", ("maintainer",), {}, None, "can_get_metadata", False, id="a-maintainer-who-may-not-read-is-refused"),
+        pytest.param("describe", ("writer",), {"vend_credentials": True}, "write", None, False, id="an-explicit-ask-gets-the-same-tier"),
+        pytest.param("describe", ("writer",), {"vend_credentials": False}, None, None, False, id="asking-for-none-gets-none"),
+        pytest.param("describe", (), {"vend_credentials": True}, None, "can_get_metadata", False, id="no-rung-that-asks-is-refused"),
+        pytest.param("describe", ("describer",), {"vend_credentials": True}, None, "can_read_data", False, id="one-who-may-not-read-is-refused-its-ask"),
+        pytest.param("describe", ("describer",), {}, None, None, False, id="one-who-sees-and-asks-for-none-is-refused-nothing"),
+        pytest.param("declare", ("writer",), {}, "write", None, False, id="a-declarer-gets-the-write-tier"),
+        pytest.param("describe", ("writer",), {"vend_credentials": True}, "read", None, True, id="a-writer-in-a-read-only-window-gets-the-read-tier"),
     ],
 )
 def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - parametrized
@@ -115,9 +117,11 @@ def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - param
     door: str,
     rungs: tuple[str, ...],
     body: dict[str, bool],
-    tier: str | int | None,
+    tier: str | None,
+    denied: str | None,
     read_only: bool,
 ) -> None:
+    """`denied` is the relation a refused caller lacks, and the one denial the trail then holds."""
     catalog, vendor = estate
     if read_only:
         monkeypatch.setenv("LANCE_MAINTENANCE_READ_ONLY", "true")
@@ -133,7 +137,11 @@ def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - param
     with caplog.at_level(logging.INFO, logger="lance.audit"):
         response = catalog.client.post(f"/v1/table/{name}/{door}", json=body, headers=catalog.bearer("alice"))
 
-    if tier == 403:
+    denials = [r for r in caplog.records if (getattr(r, "audit.action", None), getattr(r, "audit.outcome", None)) == ("authz", "deny")]
+    assert [(getattr(r, "audit.relation"), getattr(r, "audit.resource"), getattr(r, "audit.table")) for r in denials] == (
+        [] if denied is None else [(denied, obj, name)]
+    )
+    if denied is not None:
         assert (response.status_code, response.json()["code"]) == (403, 15), response.text
         assert not vendor.vend.called
         return

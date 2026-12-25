@@ -43,6 +43,12 @@ refusals in the namespace's codes, and code 4 says only that a table is missing)
 authn success/failure, authz allow/deny (single, batch, and warehouse gates), credential vending — emits a
 structured event (who / what / resource / outcome) on the dedicated `lance.audit` logger, exported over
 OTLP under that instrumentation scope to the platform's gateway (in development into GreptimeDB) and queryable by `audit.action` / `audit.outcome` / `audit.subject`.
+An `authz` record with outcome `deny` stands where a request, or a named part of a batch, was refused for what its caller may
+do: `audit.relation` names the right it lacked, or `audit.any_of` every right asked where any one of several would have admitted
+the caller, and `audit.reason` more of the ground where there is more to say. A refusal on another ground leaves none: an action
+the root namespace does not have, a relation its type does not grant, or a request into a deactivated warehouse, whose caller was
+admitted first. One denied request is not answered as a refusal: a drop with `mode` `Skip` of a namespace its caller may neither
+drop nor see is answered 200, as for a namespace that is not there, so the answer does not tell that it exists.
 Every record carries `audit.format` (`2.2`), an id of its own (`audit.id`, a version 7 UUID, so a record stored twice is told
 from two events), the request's trace (`audit.trace_id`) and the door it came through
 (`audit.route`: its method and route template, `POST /v1/table/{id}/drop`, never the path sent; `-` for a record made

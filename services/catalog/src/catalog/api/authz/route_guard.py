@@ -249,10 +249,11 @@ async def _decide_on_object(request: Request, context: AuthzContext, resolver: R
         record_undeclared(path, fga_type, suffix, user=token.subject, obj=fga_ids.addressed_object(fga_type, segments))
         raise
     rung = rung_on(relation, fga_type, segments, suffix=suffix)
+    skips = fga_type == "namespace" and suffix == "drop" and await skips_what_is_absent(request)
     try:
-        await require_rung(client, resolver, user=token.subject, rung=rung)
+        await require_rung(client, resolver, user=token.subject, rung=rung, absent_succeeds=skips)
     except NamespaceNotFoundError:
-        if suffix != "drop" or not await skips_what_is_absent(request):
+        if not skips:
             raise
         # The endpoint answers its `Skip` success, under the caller's key, and finds no namespace to drop.
         resolver.hide_namespace(segments)

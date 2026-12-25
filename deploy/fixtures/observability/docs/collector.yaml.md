@@ -102,7 +102,7 @@ exporter.
 ## `traces:`
 
 There is no filter here. The kubelet's probe requests are the noise worth dropping, and rask's services leave them out
-themselves (`OTEL_PYTHON_FASTAPI_EXCLUDED_URLS` in rask's `lance.otelEnv`).
+themselves (`_trace_every_request` in `lakehouse.service_app.factory`).
 
 ## `logs/audit:`
 

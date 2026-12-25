@@ -30,8 +30,9 @@ class AuditOutcome(StrEnum):
 class AuditAction(StrEnum):
     """Every action a lakehouse service records.
 
-    A verdict on one object is `AUTHZ`, with the relation it decided in `audit.relation`. A listing that judges its own
-    candidates records one `AUTHZ_LISTING` per page, with how many it judged and how many it served.
+    A verdict on one object is `AUTHZ`, with the relation it decided in `audit.relation`, or in `audit.any_of` every relation
+    asked of a caller refused for holding none of several. A listing that judges its own candidates records one
+    `AUTHZ_LISTING` per page, with how many it judged and how many it served.
     """
 
     AUTHN = "authn"
@@ -88,6 +89,15 @@ class AuditAction(StrEnum):
 
 type Reason = Annotated[str, Field(description="Why the action ended as it did, or which path led to it.")]
 type Relation = Annotated[str, Field(description="The relation of the authorization model that was asked, granted or taken back.")]
+type AnyOf = Annotated[
+    str,
+    Field(
+        description=(
+            "In a refusal, the relations asked where any one of several would have admitted: each as `<relation>@<object>`, separated by commas. "
+            "A type alone stands for any object of it. `audit.relation` is then absent."
+        )
+    ),
+]
 type Grantee = Annotated[str, Field(description="Whom the grant or the question is about: a principal, or a role's members.")]
 type TableName = Annotated[str, Field(description="The table's name when the record was made.")]
 type NamespaceName = Annotated[str, Field(description="The namespace's name when the record was made.")]
@@ -121,10 +131,14 @@ class Authn(AuditRecord):
 
 
 class Authz(AuditRecord):
-    """One relation was decided on one object."""
+    """A request, or a named part of a batch, was admitted or refused for what its caller may do.
+
+    A refusal on another ground leaves no record, and neither does a check whose "no" refused nothing.
+    """
 
     action: Literal[AuditAction.AUTHZ]
     relation: Relation | None = None
+    any_of: AnyOf | None = None
     reason: Reason | None = None
     table: TableName | None = None
     namespace: NamespaceName | None = None

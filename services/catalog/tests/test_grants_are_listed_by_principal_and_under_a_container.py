@@ -4,12 +4,14 @@ Asking about somebody else needs `can_read_assignments` on the project, and show
 caller may read. Asking about oneself needs membership.
 """
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
+from lakehouse.governed.audit import AUDIT_LOGGER
 from tests.governed_catalog import ROWS
 
 
@@ -214,14 +216,17 @@ def test_a_grant_held_in_a_time_box_is_listed_with_when_it_ends(estate: Any) -> 
 def test_a_dropped_objects_grants_are_listed_as_trashed_and_one_revoked_by_name_does_not_come_back(
     recoverable: None,
     estate: Any,  # noqa: ANN401 — the GovernedCatalog above
+    caplog: pytest.LogCaptureFixture,
     kind: str,
     name: str,
     refused: int,
 ) -> None:
     """An undrop brings an object's grants back, so a revoke must reach them while it is in the trash.
 
-    Where several dropped objects held one name, the revoke names the one by `?uuid=`.
+    Where several dropped objects held one name, the revoke names the one by `?uuid=`, and a read of their tasks lists
+    those its caller holds a grant on. It is recorded as refused only for a caller who holds one on none of them.
     """
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
 
     def make() -> str:
         if kind == "table":
@@ -232,6 +237,15 @@ def test_a_dropped_objects_grants_are_listed_as_trashed_and_one_revoked_by_name_
 
     def drop() -> None:
         estate.ok(f"/v1/{kind}/{name}/drop", "alice", json={} if kind == "table" else {"behavior": "Cascade"})
+
+    def tasks(reader: str) -> tuple[int, list[str], list[dict[str, str]]]:
+        """The answer's status, which of `first` and `second` it names, and what each authorization record names."""
+        caplog.clear()
+        answer = estate.client.get(f"{door}/tasks", headers=estate.bearer(reader))
+        trail = [{key.removeprefix("audit."): value for key, value in r.__dict__.items()} for r in caplog.records if r.name == AUDIT_LOGGER]
+        named = ("outcome", "resource", "relation", "any_of", kind)
+        recorded = [{key: record[key] for key in named if key in record} for record in trail if record["action"] == "authz"]
+        return answer.status_code, [uuid for uuid in (first, second) if uuid in answer.text], recorded
 
     door, carols = f"/management/v1/{kind}/{name}", {"user": "dex~carol", "relation": "reader"}
     estate.ok(f"{door}/access/grant", "alice", json=carols)
@@ -246,7 +260,12 @@ def test_a_dropped_objects_grants_are_listed_as_trashed_and_one_revoked_by_name_
 
     second = make()
     assert estate.ok(f"{door}/access/revoke", "alice", json=carols)["changed"] is False, "the revoke left the object that stands"
+    carol_reads_the_first = (200, [first], [{"outcome": "allow", "resource": f"{kind}:{first}", "relation": "can_get_metadata", kind: name}])
+    assert tasks("carol") == carol_reads_the_first, "beside the one that stands, which she may not see"
     drop()
+    assert tasks("carol") == carol_reads_the_first, "beside another dropped one"
+    either = ",".join(f"can_get_metadata@{kind}:{uuid}" for uuid in sorted((first, second)))
+    assert tasks("dave") == (403, [], [{"outcome": "deny", "resource": f"{kind}:{name}", "any_of": either, kind: name}])
     asked = estate.client.post(f"{door}/access/revoke", json=carols, headers=estate.bearer("alice"))
     assert (asked.status_code, first in asked.text, second in asked.text) == (409, True, True), asked.text
     taken = estate.ok(f"{door}/access/revoke", "alice", params={"uuid": first}, json=carols)

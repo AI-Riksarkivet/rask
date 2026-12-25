@@ -13,9 +13,14 @@ import lance
 import pyarrow as pa
 import pytest
 import respx
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 from tests.vend_answers import vended
 
 from maintenance.core.config import MaintenanceSettings
+from maintenance.services import table_pass
 from maintenance.services.expiry import DatasetResult
 from maintenance.services.plan import DatasetPlan
 
@@ -104,9 +109,17 @@ def test_a_refused_table_is_not_cleaned(
     assert result.data_storage_version == "2.2", f"the refusal dropped the manifest's version from the census: {result.data_storage_version!r}"
 
 
-def test_a_vend_naming_no_location_is_no_answer_and_cleans_nothing(tmp_path: Path, maintain_one: Callable[..., DatasetResult]) -> None:
+def test_a_vend_naming_no_location_is_no_answer_and_cleans_nothing(
+    tmp_path: Path, maintain_one: Callable[..., DatasetResult], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Without a location the pass cannot tell whether the credential is for this dataset. It fails, and the next one asks
-    again."""
+    again.
+
+    The span names the failure by its class: the error's text names the table, and a span leaves the process."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(table_pass, "tracer", provider.get_tracer("test"))
     uri = _indexed(tmp_path)
     options = {"aws_access_key_id": "VENDED", "aws_secret_access_key": "vended-secret"}
 
@@ -114,3 +127,9 @@ def test_a_vend_naming_no_location_is_no_answer_and_cleans_nothing(tmp_path: Pat
 
     assert len(lance.dataset(uri).versions()) == 7, "a table whose vend names no location had its versions cleaned up"
     assert (result.refused_by, result.error_type) == (None, "VendUndecided"), (result.refused_by, result.error)
+    (span,) = exporter.get_finished_spans()
+    assert (span.status.status_code, span.status.description, (span.attributes or {}).get("error.type")) == (
+        StatusCode.ERROR,
+        "VendUndecided",
+        "VendUndecided",
+    )

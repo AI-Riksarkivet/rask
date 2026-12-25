@@ -4,6 +4,7 @@ It is the one account holding `operator` on the estate. It takes over an object 
 and gives it back at the release door. While git declares an object, its doors refuse everybody else, admins included.
 """
 
+import logging
 from secrets import token_hex
 from typing import Any
 
@@ -15,6 +16,7 @@ from lance_namespace import ServiceUnavailableError
 from catalog.services import roles, warehouses
 from lakehouse.database import Database
 from lakehouse.governed import fga_reads
+from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.records.maintenance_policies import governing_policy
 
 
@@ -379,14 +381,23 @@ def _in_it(answer: Any) -> list[str]:  # noqa: ANN401 — an httpx Response
     return [held["user"] for held in answer.json()["assignees"]]
 
 
-def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_nothing(declared_project: Any) -> None:  # noqa: ANN401
+def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_nothing(declared_project: Any, caplog: pytest.LogCaptureFixture) -> None:  # noqa: ANN401
     """The operator's plain create answers as if the project did not exist. Its declared one, sent again, answers the role
-    as it stands.
+    as it stands. A caller who may create the role and not declare it is recorded as refused the declaring alone, and one
+    who may do neither as refused the creating alone.
     """
     estate = declared_project
     declared = {"name": "analysts", "managed_by": "git"}
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
+    caplog.clear()
 
     by_root = estate.client.post(ROLES, json=declared, headers=estate.bearer(ROOT))
+    by_nobody = estate.client.post(ROLES, json=declared, headers=estate.bearer("mallory"))
+    denied = [
+        (r.__dict__["audit.subject"], r.__dict__["audit.relation"], r.__dict__["audit.resource"], r.__dict__.get("audit.on"))
+        for r in caplog.records
+        if r.name == AUDIT_LOGGER and r.__dict__["audit.outcome"] == "deny"
+    ]
     plain = estate.client.post(ROLES, json={"name": "analysts"}, headers=estate.bearer(OPERATOR))
     made = estate.client.post(ROLES, json=declared, headers=estate.bearer(OPERATOR))
     role = made.json()
@@ -395,6 +406,11 @@ def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_noth
     read = estate.client.get(f"{ROLES}/{role['id']}", headers=estate.bearer(OPERATOR))
 
     assert _refusal(by_root) == (403, 15, "can_declare_roles on estate:rask is required to declare a role as git's")
+    assert _refusal(by_nobody) == (404, 1, f"project not found: {PROJECT}")
+    assert denied == [
+        (f"dex~{ROOT}", "can_declare_roles", "estate:rask", f"project:{PROJECT}"),
+        ("dex~mallory", "can_create_role", f"project:{PROJECT}", None),
+    ]
     assert (plain.status_code, plain.json()["code"]) == (404, 1)
     assert (made.status_code, role["name"], role["managed_by"], role["assignees"]) == (201, "analysts", "git", [])
     assert (filled.status_code, _in_it(filled)) == (200, [estate.person("dave")])
@@ -405,6 +421,68 @@ def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_noth
         (f"project:{PROJECT}", "project", f"role:{role['id']}"),
         (estate.person("dave"), "assignee", f"role:{role['id']}"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("method", "door", "resource", "declares", "refused", "asked"),
+    [
+        pytest.param(
+            "GET",
+            f"/management/v1/projects/{PROJECT}",
+            f"project:{PROJECT}",
+            "can_declare_projects",
+            404,
+            {"any_of": f"can_list_all_projects@estate:rask,member@project:{PROJECT}"},
+            id="the-project",
+        ),
+        pytest.param("POST", f"{POLICY}/describe", f"project:{PROJECT}", "can_declare_projects", 403, {"relation": "can_administer"}, id="its-policy"),
+        pytest.param(
+            "GET",
+            f"/management/v1/warehouses/{WAREHOUSE}",
+            f"warehouse:{WAREHOUSE}",
+            "can_declare_warehouses",
+            403,
+            {"relation": "can_get_metadata"},
+            id="the-warehouse",
+        ),
+        pytest.param(
+            "POST",
+            f"{MANAGED_ACCESS}/describe",
+            f"warehouse:{WAREHOUSE}",
+            "can_declare_warehouses",
+            403,
+            {"relation": "can_get_metadata"},
+            id="its-managed-access",
+        ),
+        pytest.param("GET", f"{ROLES}/ROLE", "role:ROLE", "can_declare_roles", 404, {"relation": "can_read"}, id="the-role"),
+    ],
+)
+def test_a_read_of_what_git_declares_is_recorded_once_as_what_admitted_or_refused_it(  # noqa: PLR0913 — the case
+    declared_project: Any,  # noqa: ANN401
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+    door: str,
+    resource: str,
+    declares: str,
+    refused: int,
+    asked: dict[str, str],
+) -> None:
+    """The operator holds no right on the object itself, which is no refusal. mallory holds nothing at all."""
+    estate = declared_project
+    estate.ok("/management/v1/warehouses", OPERATOR, json={"id": WAREHOUSE, "project": PROJECT, "bucket": f"lake-{token_hex(4)}", "managed_by": "git"})
+    role = estate.client.post(ROLES, json={"name": "analysts", "managed_by": "git"}, headers=estate.bearer(OPERATOR)).json()["id"]
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
+
+    def read(reader: str) -> tuple[int, list[dict[str, str]]]:
+        """The answer's status, and what each of the read's authorization records names."""
+        caplog.clear()
+        answer = estate.client.request(method, door.replace("ROLE", role), headers=estate.bearer(reader))
+        trail = [{key.removeprefix("audit."): value for key, value in r.__dict__.items()} for r in caplog.records if r.name == AUDIT_LOGGER]
+        named = ("outcome", "resource", "relation", "any_of")
+        return answer.status_code, [{key: record[key] for key in named if key in record} for record in trail if record["action"] == "authz"]
+
+    assert read(OPERATOR) == (200, [{"outcome": "allow", "resource": "estate:rask", "relation": declares}])
+    assert read("mallory") == (refused, [{"outcome": "deny", "resource": resource.replace("ROLE", role)} | asked])
 
 
 def test_a_role_is_marked_only_by_adopting_it_and_released_only_by_its_release(declared_project: Any) -> None:  # noqa: ANN401

@@ -915,6 +915,10 @@
       "title": "AccessTuplesRead",
       "type": "object"
     },
+    "AnyOf": {
+      "description": "In a refusal, the relations asked where any one of several would have admitted: each as `<relation>@<object>`, separated by commas. A type alone stands for any object of it. `audit.relation` is then absent.",
+      "type": "string"
+    },
     "AuditFormat": {
       "const": "2.2",
       "type": "string"
@@ -986,7 +990,7 @@
     },
     "Authz": {
       "additionalProperties": false,
-      "description": "One relation was decided on one object.",
+      "description": "A request, or a named part of a batch, was admitted or refused for what its caller may do.\n\nA refusal on another ground leaves no record, and neither does a check whose \"no\" refused nothing.",
       "properties": {
         "audit.format": {
           "$ref": "#/$defs/AuditFormat",
@@ -1023,6 +1027,9 @@
         },
         "audit.relation": {
           "$ref": "#/$defs/Relation"
+        },
+        "audit.any_of": {
+          "$ref": "#/$defs/AnyOf"
         },
         "audit.reason": {
           "$ref": "#/$defs/Reason"

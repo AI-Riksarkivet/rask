@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import ConcurrentModificationError, InvalidInputError, LanceNamespace
 
-from catalog.api.authz import door_gates, hierarchy, objects
+from catalog.api.authz import decisions, door_gates, hierarchy, objects
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.declared import DECLARES_PROJECTS, admit_change, admit_read
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep, SettingsDep
@@ -378,8 +378,9 @@ async def describe_project_policy(*, id: str, context: AuthzContextDep, database
     """
     project = _validated_project(id)
     standing = partial(hierarchy.standing_project, database, project)
-    administers = partial(door_gates.require_relation, context, relation="can_administer", obj=fga_ids.project_object(project))
-    await admit_read(context, verb=DECLARES_PROJECTS, at_its_door=administers, standing=standing)
+    obj = fga_ids.project_object(project)
+    doors = [decisions.Right(relation="can_administer", obj=obj)]
+    await admit_read(context, obj=obj, doors=doors, verb=DECLARES_PROJECTS, standing=standing)
     if await standing() is None:
         raise ProjectNotFoundError(f"project not found: {project}")
     return await _describe(database, kind="project", key=project, canonical=project, uuid=None)

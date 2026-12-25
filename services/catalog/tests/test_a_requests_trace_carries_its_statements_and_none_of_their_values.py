@@ -96,6 +96,42 @@ def test_a_requests_statements_are_spans_of_its_trace_carrying_no_value_they_bou
     )
 
 
+def test_a_backend_call_is_a_failed_span_only_when_the_door_answers_a_fault(
+    administered: tuple[Any, ControlEmitterDouble],  # noqa: ANN401 — the conftest's GovernedCatalog
+    spans: InMemorySpanExporter,
+    tmp_path: Path,
+) -> None:
+    """The backend raises an `InternalError` both for a column the caller misspelt and for a data file it cannot read."""
+    catalog, _ = administered
+    assert catalog.create_in_the_estate("root", "db").status_code == 200
+    catalog.create_table("root", "lance_catalog$db$t")
+    spans.clear()
+
+    def answered(path: str, **body: object) -> int:
+        return catalog.client.post(path, json=body, headers=catalog.bearer("root")).status_code
+
+    query = {"vector": {"single_vector": []}, "k": 1}
+    statuses = [answered("/v1/namespace/lance_catalog$none/describe"), answered("/v1/table/lance_catalog$db$t/query", **query, filter="absent > 1")]
+    for data_file in tmp_path.rglob("data/*.lance"):
+        if "__manifest" not in data_file.parts:  # the directory's own table, through which every name is found
+            data_file.write_bytes(b"torn")
+    statuses.append(answered("/v1/table/lance_catalog$db$t/query", **query, filter="id > 0"))
+
+    ended = [
+        (span.name, span.status.status_code, span.status.description, (span.attributes or {}).get("error.type"), span.events)
+        for span in spans.get_finished_spans()
+        if span.name in {"catalog.describe_namespace", "catalog.query_table"}
+    ]
+    assert (statuses, ended) == (
+        [404, 404, 500],
+        [
+            ("catalog.describe_namespace", StatusCode.UNSET, None, None, ()),
+            ("catalog.query_table", StatusCode.UNSET, None, None, ()),
+            ("catalog.query_table", StatusCode.ERROR, "InternalError", "InternalError", ()),
+        ],
+    )
+
+
 def test_a_refused_statements_span_and_logged_error_name_its_failure_and_not_the_value_it_quotes(spans: InMemorySpanExporter, catalog_pool: Database) -> None:
     """A door logs the error with its traceback and its whole chain, so it is read here as a log formatter prints it."""
 

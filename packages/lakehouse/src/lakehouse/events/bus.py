@@ -862,14 +862,19 @@ async def publish_event(bus: Bus, envelope: CloudEvent, *, topic: str, timeout_s
             attributes={**attributes, "messaging.message.id": envelope.id},
             links=links,
             record_exception=False,
-        ),
+            set_status_on_exception=False,
+        ) as span,
     ):
         try:
             body = _body(envelope, topic)
             async with asyncio.timeout(timeout_seconds):
                 await bus.send(topic, body, message_id=envelope.id, timeout=timeout_seconds)
         except Exception as exc:
-            record_publish(attributes, perf_counter() - started, failure=type(exc).__name__)
+            # The message may name the event's id, so with it no two failures would share a status.
+            failure = type(exc).__name__
+            span.set_status(StatusCode.ERROR, failure)
+            span.set_attribute("error.type", failure)
+            record_publish(attributes, perf_counter() - started, failure=failure)
             raise
         record_publish(attributes, perf_counter() - started, failure=None)
 

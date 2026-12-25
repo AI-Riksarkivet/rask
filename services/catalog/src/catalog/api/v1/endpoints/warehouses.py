@@ -628,8 +628,9 @@ async def get_warehouse(*, warehouse_id: str, context: AuthzContextDep, database
     applies the declaration. Refused with 404 when the caller may read it and it does not exist.
     """
     standing = partial(hierarchy.standing_warehouse, database, warehouse_id)
-    may_read = partial(door_gates.require_relation, context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
-    await admit_read(context, verb=DECLARES_WAREHOUSES, at_its_door=may_read, standing=standing)
+    obj = fga_ids.warehouse_object(warehouse_id)
+    doors = [decisions.Right(relation="can_get_metadata", obj=obj)]
+    await admit_read(context, obj=obj, doors=doors, verb=DECLARES_WAREHOUSES, standing=standing)
     if (record := await standing()) is None:
         raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
     return WarehouseResponse.of(record, estate=context.settings.trash_grace_days)

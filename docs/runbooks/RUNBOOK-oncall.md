@@ -314,23 +314,28 @@ fell behind past the stream's retention.
 
 ## The estate is not what git declares
 
-**Symptom.** `CatalogDeclarationNotConverging` (warning) names an object (`grant:<object>#<relation>`,
-`revoke:<object>#<relation>`, `own:<object>`, `release`, `grants` or `declaration`), and the catalog's
-`declaration_converge_failed` WARN logs carry that object and the error, on at least three ticks within fifteen minutes.
+**Symptom.** `CatalogDeclarationNotConverging` (warning) names the kind of step that has failed for ten minutes. The
+catalog's `declaration_converge_failed` WARN logs carry the step with its object (`grant:<object>#<relation>`,
+`revoke:<object>#<relation>`, `revoke_own_roles:<object>`, `revoke_declaring_role:<object>`, `release` or `read_grants`)
+and the error. The step `read_declaration` is logged as a `declaration_unreadable` ERROR.
 
 **Cause.** The catalog converges the estate's own grants the chart renders (its administrators, from
 `auth.bootstrapAdmin`, and its services' roles on the root) on its `catalog-declaration-converge` timer (ADR 0235 §3).
-One grant's failure leaves every other to the same tick, so the alert names exactly what the estate does not hold as
+One grant's failure leaves every other to the same tick, so the log names exactly what the estate does not hold as
 declared. A tenant that is not as git declares it is read on its lakehouse resource instead: its `Ready` condition
 names the catalog's refusal.
 
-**Diagnose.** The log's error says which:
+**Diagnose.** By the step:
 
-- `declaration`, with a `declaration_unreadable` ERROR: the mounted file is not a declaration (a person holding a
+- `read_declaration`: the mounted file is not a declaration (a person holding a
   machine role, a machine administering the estate, a role that is no machine role). Nothing is converged and nothing
   is released until it reads. Read it as the pod does:
   `kubectl get configmap <release>-catalog-declaration -o jsonpath='{.data.declaration\.json}'`.
-- `grant:…`, `revoke:…` or `own:…`: OpenFGA did not answer, or refused the write.
+- `read_grants`: OpenFGA or the catalog's database did not answer what stands and what an earlier tick wrote, so nothing
+  is granted or revoked.
+- `grant` or `revoke`: OpenFGA did not answer or refused the write, or the catalog's database did not record it.
+- `revoke_own_roles` or `revoke_declaring_role`: the same, while taking a service's role on the estate from one of the
+  release's own accounts, or the operator's role from any holder, that git does not name.
 - `release`: the catalog's database did not answer the release of what the declaring identity marked.
 
 **Act.** Correct the values and let the reconciler apply them; the next tick converges. A store or OpenFGA outage clears

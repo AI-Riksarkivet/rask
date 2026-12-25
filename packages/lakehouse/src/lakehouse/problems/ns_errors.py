@@ -34,6 +34,7 @@ __all__ = [
     "PartiallyAppliedError",
     "ProblemExtensions",
     "TransactionRolledBackError",
+    "answers_as_fault",
     "as_unsupported_if_stub",
     "error_response",
     "install_problem_handlers",
@@ -87,6 +88,11 @@ def status_for(code: int) -> int:
         return _STATUS.get(ErrorCode(code), 500)
     except ValueError:
         return 500
+
+
+def answers_as_fault(exc: Exception) -> bool:
+    """Whether the doors answer `exc` with a 5xx when it reaches them as it is."""
+    return not isinstance(exc, LanceNamespaceError) or status_for(int(exc.code)) >= 500
 
 
 def as_unsupported_if_stub(exc: Exception) -> Exception:

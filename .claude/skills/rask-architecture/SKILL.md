@@ -125,8 +125,9 @@ correlation layer (docs/adr/0047-the-python-estate-audit-2026-08-07-2026-09-05.m
   (`uv sync --frozen --package <name>`).
 - **`lakehouse` declares every dependency the two services run on, with no extras.** Every importer installs all of
   it, so an extra would guard nothing. The OTel SDK, the OTLP/HTTP exporter and the instrumentors are among them: the
-  chart launches every lakehouse service under `opentelemetry-instrument` when telemetry is on, and it instruments what
-  is installed, so that list is the instrumentation a service gets. The lakehouse image import-gates the library and
+  chart launches every lakehouse service under `opentelemetry-instrument` when telemetry is on, which starts every
+  installed instrumentation except the ones `lance.otelEnv` disables: the code starts those itself, with settings the
+  launcher does not take. The lakehouse image import-gates the library and
   the two services and refuses `lancedb` (`.docker/rest-catalog.dockerfile`, `--absent`). Never add `lancedb` or
   `ray` to it. It carries the catalog's database stack (ADR 0230): `sqlmodel`, `sqlalchemy[asyncio]`, `alembic` and
   `psycopg[binary]`.

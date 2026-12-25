@@ -33,12 +33,15 @@ from lakehouse.records.trash import TrashRecord
 
 __all__ = [
     "Authorization",
+    "Right",
+    "audit_refusal_of_any",
     "authorization",
     "check_recording_outage",
+    "holds_any",
     "record_undeclared",
     "refusal_of_absent",
+    "refusal_of_any",
     "refuse_as_absent",
-    "require_any",
     "require_audited",
     "require_fga",
     "require_rung",
@@ -125,7 +128,14 @@ def refusal_of_absent(*, user: str, relation: str, label: str, **recorded: str) 
 
 
 async def require_rung(
-    client: OpenFgaClient, resolver: Resolver, *, user: str, rung: write_judge.Rung, context: Mapping[str, Any] | None = None, **recorded: str
+    client: OpenFgaClient,
+    resolver: Resolver,
+    *,
+    user: str,
+    rung: write_judge.Rung,
+    context: Mapping[str, Any] | None = None,
+    absent_succeeds: bool = False,
+    **recorded: str,
 ) -> str:
     """Refuse unless `user` holds `rung` on the object its name resolves to, and return that object.
 
@@ -143,6 +153,8 @@ async def require_rung(
         user: The caller's subject.
         rung: The relation, and the object or the name it is asked on.
         context: As in `check_recording_outage`. Not used for a name in the trash.
+        absent_succeeds: Whether the endpoint answers a not found with success. One raised for a name that holds no object
+            is then no refusal, and is not audited; one that hides an object the caller may not act on is.
         **recorded: More fields of the audit record.
 
     Raises:
@@ -174,6 +186,9 @@ async def require_rung(
             audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=rung.relation, subject=user, resource=claim.object, reason="answered_under_key", **named)
             audit(AuditAction.IDEMPOTENT_REPLAY, AuditOutcome.SUCCESS, subject=user, resource=claim.object, **named)
             raise idempotency.AnsweredUnderTheKeyError(claim.answer)
+        if obj is None and absent_succeeds:
+            await refuse_as_absent(client, resolver, user=user, named=rung.on, asked=[])
+            raise refusal_of_absent(user=user, relation=rung.relation, label=label, **recorded)
     try:
         if obj is None:
             raise refusal_of_absent(user=user, relation=rung.relation, label=label, **recorded)
@@ -199,7 +214,8 @@ async def require_trashed(
     """Ask `relation` on each of `trashed`, admit those the caller holds it on to `resolver`, and return one of them.
 
     Several dropped objects may have had one name, each with grants of its own. The endpoint sees only the admitted ones,
-    so the uuids it lists to choose from name nothing the caller holds no grant on. `recorded` is as in `require_rung`.
+    so the uuids it lists to choose from name nothing the caller holds no grant on. Each admitted one is audited, and the
+    others only where none is admitted, as one denial. `recorded` is as in `require_rung`.
 
     Raises:
         PermissionDeniedError: The caller holds the relation on none of them.
@@ -210,36 +226,84 @@ async def require_trashed(
     objects = {fga_ids.object_of(named.kind, record.uuid): record for record in trashed}
     allowed = await fga_reads.batch_check(client, user=user, relation=relation, objects=sorted(objects))
     fields = {named.kind: fga_ids.canonical_object_id(list(named.segments)), **recorded}
-    for obj in sorted(objects):
-        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW if allowed.get(obj, False) else AuditOutcome.DENY, relation=relation, subject=user, resource=obj, **fields)
     admitted = {obj: record for obj, record in objects.items() if allowed.get(obj, False)}
+    for obj in sorted(admitted):
+        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=relation, subject=user, resource=obj, **fields)
     resolver.admit_trashed(named.kind, list(named.segments), list(admitted.values()))
     if not admitted:
+        about = fga_ids.addressed_object(named.kind, list(named.segments))
+        audit_refusal_of_any(user=user, doors=[Right(relation=relation, obj=obj) for obj in sorted(objects)], about=about, **fields)
         log.info("access_denied", extra={"relation": relation, "object": label})
         await refuse_as_absent(client, resolver, user=user, named=named, asked=sorted(objects))
         raise PermissionDeniedError(f"{relation} required on {label}")
     return next(iter(admitted))
 
 
-async def require_any(client: OpenFgaClient, *, user: str, doors: list[tuple[str, str]], label: str | None = None) -> None:
-    """Refuse unless the caller holds one of `doors`, each a relation and an object.
+class Right(BaseModel):
+    """One relation on one OpenFGA object, or on any object of a type where `obj` is the type alone."""
 
-    An allowed request leaves one audit record, naming the pair that admitted it, and a refused one a denial for each
-    pair. An outage on any of them ends the request.
+    model_config = ConfigDict(frozen=True)
+
+    relation: str
+    obj: str
+
+
+async def holds_any(client: OpenFgaClient, *, user: str, doors: Sequence[Right]) -> bool:
+    """Whether the caller holds one of `doors`. The first one held is audited.
+
+    A "no" is not audited: the caller of this function may still admit the request, and calls `refusal_of_any` if not.
 
     Raises:
-        PermissionDeniedError: The caller holds none of them.
-        ServiceUnavailableError: OpenFGA did not answer.
+        ServiceUnavailableError: OpenFGA did not answer about one of them.
     """
-    for relation, obj in doors:
-        if await check_recording_outage(client, user=user, relation=relation, obj=obj):
-            audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=relation, subject=user, resource=obj)
-            return
-    for relation, obj in doors:
-        audit(AuditAction.AUTHZ, AuditOutcome.DENY, relation=relation, subject=user, resource=obj)
-    wanted = " or ".join(f"{relation} on {label or obj}" for relation, obj in doors)
-    log.info("access_denied", extra={"relation": "any_of", "object": wanted})
-    raise PermissionDeniedError(f"one of [{wanted}] required")
+    for door in doors:
+        if await check_recording_outage(client, user=user, relation=door.relation, obj=door.obj):
+            audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=door.relation, subject=user, resource=door.obj)
+            return True
+    return False
+
+
+class _Refusal(BaseModel):
+    """How a refusal is told: the audit record's fields, the log line's, and the answer's words."""
+
+    model_config = ConfigDict(frozen=True)
+
+    audited: dict[str, str]
+    logged: dict[str, str]
+    words: str
+
+
+def _refusal(doors: Sequence[Right], *, about: str) -> _Refusal:
+    """The refusal of a caller who holds none of `doors`: one right is named by itself, and several as a choice."""
+    if len(doors) == 1:
+        relation, obj = doors[0].relation, doors[0].obj
+        return _Refusal(audited={"relation": relation, "resource": obj}, logged={"relation": relation, "object": obj}, words=f"{relation} required on {obj}")
+    wanted = " or ".join(f"{door.relation} on {door.obj}" for door in doors)
+    return _Refusal(
+        audited={"any_of": ",".join(f"{door.relation}@{door.obj}" for door in doors), "resource": about},
+        logged={"relation": "any_of", "object": wanted},
+        words=f"one of [{wanted}] required",
+    )
+
+
+def audit_refusal_of_any(*, user: str, doors: Sequence[Right], about: str, **recorded: str) -> None:
+    """Audit one denial of a request that any of `doors` would have admitted.
+
+    Args:
+        user: The caller's subject.
+        doors: The rights asked.
+        about: What the request is about, recorded as the resource where there are several doors.
+        **recorded: More fields of the audit record.
+    """
+    audit(AuditAction.AUTHZ, AuditOutcome.DENY, subject=user, **_refusal(doors, about=about).audited, **recorded)
+
+
+def refusal_of_any(*, user: str, doors: Sequence[Right], about: str) -> PermissionDeniedError:
+    """The refusal of a caller who holds none of `doors`, audited as `audit_refusal_of_any` audits it."""
+    audit_refusal_of_any(user=user, doors=doors, about=about)
+    refusal = _refusal(doors, about=about)
+    log.info("access_denied", extra=refusal.logged)
+    return PermissionDeniedError(refusal.words)
 
 
 def require_wired(client: OpenFgaClient | None) -> OpenFgaClient:

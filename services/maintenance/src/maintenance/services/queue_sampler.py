@@ -30,6 +30,14 @@ ARRIVALS_SAMPLED: Final = (ARRIVALS_STREAM, ARRIVALS_CONSUMER)
 SAMPLE_SECONDS: Final = 15.0
 
 
+def create_unsampled_series(consumers: Collection[tuple[str, str]]) -> None:
+    """Export the unanswered reads of each sampled stream and of each of `consumers` at 0."""
+    for stream, _ in SAMPLED_STREAMS:
+        record_stream_unsampled(stream=stream, reads=0)
+    for _, durable in consumers:
+        record_consumer_unsampled(consumer=durable, reads=0)
+
+
 async def sample_queue(queue: TaskQueue, consumers: Collection[tuple[str, str]] = SAMPLED_CONSUMERS) -> int:
     """Set the gauges of each sampled stream and of each of `consumers`, and return how many reads went unanswered.
 

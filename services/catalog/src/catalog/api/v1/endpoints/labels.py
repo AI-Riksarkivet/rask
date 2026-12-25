@@ -270,9 +270,10 @@ async def _readable_project(id: str, context: AuthzContextDep, database: Databas
     Anyone else is answered 404 as for a missing project, so the answer does not say that the project exists.
     """
     project = _project(id)
-    doors = [("can_list_all_projects", context.settings.fga_root_object), ("member", fga_ids.project_object(project))]
+    obj = fga_ids.project_object(project)
+    doors = [decisions.Right(relation="can_list_all_projects", obj=context.settings.fga_root_object), decisions.Right(relation="member", obj=obj)]
     try:
-        await door_gates.require_any_relation(context, doors=doors)
+        await door_gates.require_any_relation(context, doors=doors, about=obj)
     except PermissionDeniedError as exc:
         raise ProjectNotFoundError(f"project not found: {project}") from exc
     return await _registered(database, project)

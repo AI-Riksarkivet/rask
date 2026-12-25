@@ -16,6 +16,8 @@ PROJECT, ESTATE = "acme", "estate:rask"
 #: The estate's owner, who made acme; a member of acme holding nothing on the estate; another owner of the estate, who
 #: is no member of acme; and a signed-in person holding no grant.
 OWNER, MEMBER, OBSERVER, STRANGER = "alice", "carol", "erin", "mallory"
+#: The one record of a list whose projects were each judged for the caller.
+JUDGED = (AuditAction.AUTHZ_LISTING, AuditOutcome.SUCCESS, "member", "")
 
 
 @pytest.fixture
@@ -37,12 +39,13 @@ def _answer(response: httpx.Response) -> tuple[int, str, int, str]:
 
 
 def _recorded(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str, str, str]]:
-    """Every audit record the door wrote, as its action, outcome, relation and object: all but authentication's, which
-    every request writes before any door runs."""
+    """Every audit record the door wrote, as its action, outcome, the right or rights it names, and object: all but
+    authentication's, which every request writes before any door runs."""
+    written = [record.__dict__ for record in caplog.records if record.name == AUDIT_LOGGER]
     return sorted(
-        (record.__dict__["audit.action"], record.__dict__["audit.outcome"], record.__dict__.get("audit.relation", ""), record.__dict__["audit.resource"])
-        for record in caplog.records
-        if record.name == AUDIT_LOGGER and record.__dict__.get("audit.action") != AuditAction.AUTHN
+        (fields["audit.action"], fields["audit.outcome"], fields.get("audit.relation") or fields.get("audit.any_of", ""), fields["audit.resource"])
+        for fields in written
+        if fields["audit.action"] != AuditAction.AUTHN
     )
 
 
@@ -83,26 +86,40 @@ def test_a_caller_the_list_shows_nothing_is_answered_what_a_missing_project_answ
 
     assert _answer(missing) == (404, "application/problem+json", 1, "project not found: ghost")
     assert _answer(refused) == (404, "application/problem+json", 1, f"project not found: {PROJECT}")
-    assert _recorded(caplog) == [
-        (AuditAction.AUTHZ, AuditOutcome.DENY, "can_list_all_projects", ESTATE),
-        (AuditAction.AUTHZ, AuditOutcome.DENY, "member", f"project:{PROJECT}"),
-    ]
+    either = f"can_list_all_projects@{ESTATE},member@project:{PROJECT}"
+    assert _recorded(caplog) == [(AuditAction.AUTHZ, AuditOutcome.DENY, either, f"project:{PROJECT}")]
 
 
 @pytest.mark.parametrize(
-    ("caller", "listed"),
+    ("caller", "listed", "recorded"),
     [
-        pytest.param(OBSERVER, ["acme", "globex"], id="an-estate-observer-lists-every-tenant"),
-        pytest.param(MEMBER, ["acme"], id="a-member-lists-the-registrys-projects-they-are-a-member-of"),
-        pytest.param(STRANGER, [], id="a-caller-holding-nothing-lists-nothing"),
+        pytest.param(
+            OBSERVER,
+            ["acme", "globex"],
+            [(AuditAction.AUTHZ, AuditOutcome.ALLOW, "can_list_all_projects", ESTATE)],
+            id="an-estate-observer-lists-every-tenant",
+        ),
+        pytest.param(MEMBER, ["acme"], [JUDGED], id="a-member-lists-the-registrys-projects-they-are-a-member-of"),
+        pytest.param(STRANGER, [], [JUDGED], id="a-caller-holding-nothing-lists-nothing"),
     ],
 )
-def test_the_list_is_the_callers_projects(estate: Any, caller: str, listed: list[str]) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """carol also holds a membership of `ghost`, a project the catalog has no record of, which must list nothing."""
+def test_the_list_is_the_callers_projects(
+    estate: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    caplog: pytest.LogCaptureFixture,
+    caller: str,
+    listed: list[str],
+    recorded: list[tuple[str, str, str, str]],
+) -> None:
+    """carol also holds a membership of `ghost`, a project the catalog has no record of, which must list nothing.
+
+    A caller who does not see every project is answered the list all the same, so nothing is recorded as refused."""
     assert estate.client.post("/management/v1/projects", json={"id": "globex"}, headers=estate.bearer(OWNER)).status_code == 200
     estate.store.write((estate.person(MEMBER), "member", "project:ghost"))
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
+    caplog.clear()
 
     answered = estate.client.get("/management/v1/projects", headers=estate.bearer(caller))
 
     assert answered.status_code == 200, answered.text
     assert (answered.json()["page_token"], [project["project"] for project in answered.json()["projects"]]) == (None, listed)
+    assert _recorded(caplog) == recorded

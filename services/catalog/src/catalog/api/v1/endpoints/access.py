@@ -1514,8 +1514,9 @@ async def get_warehouse_managed_access(
     False where authorization is off. Refused with 503 when the authorization service does not answer.
     """
     warehouse_id = fga_ids.canonical_object_id(parse_identifier(id))
-    may_read = partial(door_gates.require_relation, context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
-    await admit_read(context, verb=DECLARES_WAREHOUSES, at_its_door=may_read, standing=partial(hierarchy.standing_warehouse, database, warehouse_id))
+    obj, standing = fga_ids.warehouse_object(warehouse_id), partial(hierarchy.standing_warehouse, database, warehouse_id)
+    doors = [decisions.Right(relation="can_get_metadata", obj=obj)]
+    await admit_read(context, obj=obj, doors=doors, verb=DECLARES_WAREHOUSES, standing=standing)
     return await _read_managed_access(context.client, context.settings, resolver, fga_type="warehouse", id=id)
 
 

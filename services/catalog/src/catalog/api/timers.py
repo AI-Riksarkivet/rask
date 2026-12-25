@@ -17,6 +17,7 @@ from catalog.api import (
     events_relay,
     idempotency_expiry,
     manifest_reclaim,
+    name_steps,
     owed_steps,
 )
 from catalog.api.ticks import Tick
@@ -74,6 +75,8 @@ def start_timers(app: FastAPI, settings: Settings, loops: Supervisor) -> None:
     commit_reconcile.create_series()
     erasure_release.create_series()
     manifest_reclaim.create_series()
+    declaration_converge.create_series()
+    name_steps.create_series()
     timers: dict[str, Timer] = {}
     for name, timer in catalog_timers(settings).items():
         if not timer.period:

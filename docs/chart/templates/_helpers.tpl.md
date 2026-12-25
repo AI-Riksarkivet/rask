@@ -13,7 +13,8 @@ a pod of the other.
 
 ## `{{- define "rask.otelResourceAttrs" -}}`
 
-`service.version` is the chart's `appVersion`. It says which chart rendered the pod and does not name the image.
+`service.version` is the tag of the `lance-rest-catalog` image, or its digest where one is set, for the catalog and for
+maintenance, since both run that image. It is read off the image's name, so it cannot differ from what the pod runs.
 
 ## `{{- define "rask.bootstrapRev" -}}r{{ .Release.Revision }}{{- end -}}`
 
@@ -150,14 +151,28 @@ Logs leave through the OTel SDK. The label `lance.dev/logs: otlp` tells a collec
 see them twice. Such a collector must not drop every line of a labelled pod: a crash before the SDK starts, and uvicorn's
 own errors, exist only in the pod's log. The development collector drops only lines that begin with a date.
 
+## `- { name: OTEL_METRIC_EXPORT_INTERVAL, value: "15000" }`
+
+In milliseconds. A process exports once more when it stops, so what it counted since the last interval is not lost.
+
+## `- { name: OTEL_TRACES_SAMPLER, value: "always_on" }`
+
+The SDK's default follows the caller's `traceparent`, so a caller could switch off the trace of its own request.
+
+## `- { name: OTEL_PROPAGATORS, value: "tracecontext" }`
+
+The SDK's default also takes a caller's `baggage` header, and sends it on with every call the service makes.
+
+## `- { name: OTEL_PYTHON_DISABLED_INSTRUMENTATIONS, value: "fastapi,sqlalchemy" }`
+
+The service instruments both itself: its FastAPI app, where it leaves the probes out, and its database engines. The
+launcher's instrumentation (0.66b2) would trace every other app of the process too, probes included, and would log an error
+at each start because it does not accept SQLAlchemy 2.1.
+
 ## `- { name: OTEL_SEMCONV_STABILITY_OPT_IN, value: "http" }`
 
 Without it the instrumentation reports `http.server.duration` in milliseconds under old label names, and the alert rules
 and dashboards match nothing (opentelemetry-instrumentation-fastapi 0.66b2). It is read when the process starts.
-
-## `- { name: OTEL_PYTHON_FASTAPI_EXCLUDED_URLS, value: "/livez,/readyz,/healthz,/api/health,/metrics" }`
-
-Every path a probe asks for must be listed. Otherwise each pod traces its own probes, several spans at a time.
 
 ## `{{- define "lance.preStop" -}}`
 

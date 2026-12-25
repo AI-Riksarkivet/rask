@@ -27,6 +27,7 @@ from lakehouse.process.draining import arm_drain_on_sigterm
 from lakehouse.process.log_handler import setup_logging
 from lakehouse.process.probe_server import serving_beside
 from lakehouse.process.probes import LiveCheck, ReadyCheck, make_probes_router
+from lakehouse.process.supervision import FLUSH_SECONDS, flush_telemetry
 from lakehouse.service_app import thread_pool
 from lakehouse.service_app.body_limit import BodySizeLimitMiddleware, BulkBodies
 from lakehouse.service_app.deadline import RequestDeadlineMiddleware
@@ -76,8 +77,13 @@ class _UncachedApp(FastAPI):
         await app(scope, receive, send)
 
 
+#: The URL of a probe, which is not traced. It must match whole, since a project or a table may be named `livez`, and hold no
+#: comma, on which the instrumentation splits it.
+_PROBE_URL: Final = r"^https?://[^/]*/(livez|readyz)$"
+
+
 def _trace_every_request(app: FastAPI) -> None:
-    """Run every request of `app` in a trace, whose id joins its records (ADR 0209).
+    """Run every request of `app` but a probe's in a trace, whose id joins its records (ADR 0209).
 
     A process not launched by `opentelemetry-instrument` gets a tracer provider with no exporter, which makes ids and sends
     nothing.
@@ -86,7 +92,7 @@ def _trace_every_request(app: FastAPI) -> None:
         trace.set_tracer_provider(TracerProvider())
     # The mark the instrumentation (0.66b2) sets on an app it has instrumented; it offers no public answer for one app.
     if not getattr(app, "_is_instrumented_by_opentelemetry", False):
-        FastAPIInstrumentor.instrument_app(app)
+        FastAPIInstrumentor.instrument_app(app, excluded_urls=_PROBE_URL, exclude_spans=["receive", "send"])
 
 
 def _served(
@@ -95,18 +101,22 @@ def _served(
     """`lifespan` with the request thread pool bounded, the probes served beside it, and the drain armed while it serves.
 
     The previous SIGTERM handler is put back before the service's lifespan is torn down, so the drain flag is only ever set
-    while everything the service holds is still open.
+    while everything the service holds is still open. The telemetry is flushed last, so that it holds the teardown's own:
+    uvicorn (0.54.0) ends its process by the SIGTERM it took, which runs no exit hook of the SDK.
     """
 
     @asynccontextmanager
     async def serving(app: FastAPI) -> AsyncGenerator[None]:
-        thread_pool.watch(request_threads)
-        async with lifespan(app), _probes_beside(app, ready_check, probes_port):
-            disarm = arm_drain_on_sigterm(app)
-            try:
-                yield
-            finally:
-                disarm()
+        try:
+            thread_pool.watch(request_threads)
+            async with lifespan(app), _probes_beside(app, ready_check, probes_port):
+                disarm = arm_drain_on_sigterm(app)
+                try:
+                    yield
+                finally:
+                    disarm()
+        finally:
+            flush_telemetry(FLUSH_SECONDS)  # it may block the loop, on which nothing is left to run
 
     return serving
 

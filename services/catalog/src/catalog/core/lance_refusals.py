@@ -44,6 +44,7 @@ __all__ = [
     "malformed_ref",
     "raise_if_store_outage",
     "ref_errors",
+    "refuses_the_query",
     "shortened",
     "write_schema_errors",
 ]
@@ -391,6 +392,11 @@ def caller_query(action: str, dataset: lance.LanceDataset, *, columns: Iterable[
         if absent is None and _is_a_column(dataset, reading.column):
             raise TableColumnNotFoundError(f"{action}: an expression reads a field that column {reading.column!r} does not have") from exc
         raise TableColumnNotFoundError(f"{action}: the table has no column {absent or reading.column!r}") from exc
+
+
+def refuses_the_query(exc: Exception) -> bool:
+    """Whether Lance's text in `exc`, raised by an operation that runs a query, says that the query is at fault."""
+    return _read(str(exc), stores=False) is not None
 
 
 #: How the message of a refusal starts that the native query door raises itself.

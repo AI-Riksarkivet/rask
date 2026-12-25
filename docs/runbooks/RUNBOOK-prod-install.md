@@ -222,6 +222,8 @@ catalog: {url: http://rask-catalog.<ns>.svc:2333}
 # The namespaces tenant resources are applied to, each with the ids it may declare.
 watchNamespaces:
   <tenant namespace>: {projects: ["research"], warehouses: ["research"]}
+# The gateway step 4 names for the services, and the environment they report.
+observability: {endpoint: <observability.export.endpoint>, environment: prod}
 ```
 
 Where that namespace denies egress by default, set `networkPolicy.enabled` with the operator chart's own rules, stated as
@@ -242,7 +244,7 @@ The install is done when each row is observed, not when Argo CD reports Synced.
 | 7.4 | OpenFGA | `rask-openfga-model`'s log says `wrote authorization model …` or `… already holds this image's model …` (or, on an empty store, that the catalog writes it at boot) |
 | 7.5 | The declaration converged | The estate's: `catalog.declaration_converge.failed` stays at 0, and `GET /api/catalog/management/v1/access/tuples?object=estate:rask` lists `auth.bootstrapAdmin` as `admin` and each service its declared role. The tenants': `kubectl -n rask-operator get deploy rask-operator` is Ready, `kubectl wait --for=condition=Ready -f <tenant files>` returns, and `GET /api/catalog/management/v1/projects/<id>` and `GET /api/catalog/management/v1/warehouses/<id>` answer `managed_by: "git"` for each |
 | 7.6 | A governed write end to end | Signed in as `auth.bootstrapAdmin` with a token for `auth.oidc.audience`: create a namespace in a declared warehouse (`POST /api/catalog/v1/namespace/<warehouse>$<ns>/create`) and a table in it (`POST /api/catalog/v1/table/<warehouse>$<ns>$<table>/create`, Arrow IPC body; `docs/catalog-openapi.json`); `GET /api/catalog/management/v1/commit-events?table=<warehouse>$<ns>$<table>` then serves its announcement. The same create with no bearer is refused 401. Drop the scratch table and namespace afterwards |
-| 7.7 | Telemetry at the gateway | The gateway's store holds traces and metrics with `service.namespace=rask` and `deployment.environment.name=prod` from catalog and maintenance-worker; no export refused at the gateway |
+| 7.7 | Telemetry at the gateway | The gateway's store holds traces and metrics with `service.namespace=rask` and `deployment.environment.name=prod` from `catalog`, `maintenance` and `rask-operator`, each with its image's tag or digest as `service.version`; no export refused at the gateway |
 | 7.8 | The audit trail | The audit store holds `lance.audit` records for the declaration's grants (`access_tuple_write`, subject `system:declaration`); an unauthenticated write to that store is refused |
 | 7.9 | Store events | After maintenance's first hourly audit, `MaintenanceBucketWithoutStoreEvents` and `MaintenanceBucketStoreEventsUnknown` stay quiet; a declared warehouse's bucket that fires one is configured by 3.7's procedure |
 | 7.10 | Network isolation | From a pod in `<ns>` outside the secret store's client list, a request to the store's address times out (the negative probe `chart/templates/network-policy.yaml` names); from `rask-catalog` the same request answers |

@@ -40,7 +40,7 @@ from catalog.core.namespace import NamespaceConnections
 from catalog.core.scan_bounds import PROCESS_BATCH_ROWS
 from catalog.core.schema import require_schema
 from catalog.core.vending import EncryptionAtRest, make_vendor
-from catalog.services import owed_publisher, warehouses
+from catalog.services import commit_authors, committed_files, owed_publisher, warehouses
 from catalog.services.owed_control import make_catalog_control
 from catalog.services.owed_lineage import JOB_NAMESPACE, LineageWiring, make_emitter
 from catalog.services.owed_publisher import PUBLISH_TIMEOUT_SECONDS, OwedPublisher
@@ -360,6 +360,8 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
     setattr(app.state, commit_events.VERDICTS_STATE, Verdicts(settings.commit_feed_verdicts_kept))
     commit_events.create_series()
     owed_publisher.create_series()
+    commit_authors.create_series()
+    committed_files.create_series()
     app.state.control_emitter = make_catalog_control(
         enabled=settings.control_emit_enabled,
         publisher=publisher,

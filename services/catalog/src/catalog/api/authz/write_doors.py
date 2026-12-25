@@ -325,7 +325,8 @@ async def spec_vend_tier(
     opens the read tier. While the catalog is read-only, the read tier is the highest, because a write credential would
     write to storage past the catalog. With FGA off the caller gets the write tier.
 
-    A relation the caller lacks is not audited as a denial, since it asked for no write. An OpenFGA outage is recorded.
+    A relation the caller lacks is not audited here: it only lowers the tier. Where `None` refuses the request, the caller of
+    this function audits the denial. An OpenFGA outage is recorded.
 
     Args:
         context: The request's authorization context.

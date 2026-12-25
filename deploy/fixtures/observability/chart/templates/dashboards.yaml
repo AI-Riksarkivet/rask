@@ -252,7 +252,7 @@ data:
       "kind": "Dashboard",
       "metadata": { "name": "storage", "project": "rask" },
       "spec": {
-        "display": { "name": "rask Storage \u2014 the object store under the lakehouse", "description": "lance_object_store_* has been emitted by five services and read by nothing. Every Lance read and write goes through here, so an S3 stall presents as slow writes with no cause anywhere else." },
+        "display": { "name": "rask Storage \u2014 the object store under the lakehouse", "description": "What Lance asks of the object store. Every read and write of a table goes through here, so a slow store shows as slow writes." },
         "duration": "6h",
         "panels": {
           "requests": {
@@ -267,10 +267,10 @@ data:
           "errors": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Errors by operation", "description": "`or vector(0)` on purpose: this counter is only created when something fails, so without it a healthy estate renders NO DATA \u2014 indistinguishable from a broken panel." },
+              "display": { "name": "Errors by operation", "description": "Without `head`: Lance (pylance 15.0.0) counts each question whether an object exists as an error when it does not, and gives the counter no kind of error to tell them by. `or vector(0)` draws a line at 0 for an estate where nothing has failed, since the counter exists only after the first error." },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                "query": "sum by (operation) (rate(lance_object_store_errors_total[5m])) or vector(0)", "seriesNameFormat": {{ "{{operation}}" | quote }} } } } } ]
+                "query": "sum by (operation) (rate(lance_object_store_errors_total{operation!=\"head\"}[5m])) or vector(0)", "seriesNameFormat": {{ "{{operation}}" | quote }} } } } } ]
             }
           },
           "latency": {

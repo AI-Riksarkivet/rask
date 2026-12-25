@@ -78,7 +78,9 @@ async def _declaring_gate(*, context: AuthzContext, database: Database, project_
     """
     if not await declares(context, verb=_DECLARES):
         await _project_gate(context=context, database=database, project_id=project_id, relation="can_create_role")
-        raise PermissionDeniedError(f"{_DECLARES} on {context.settings.fga_root_object} is required to declare a role as git's")
+        root, on = context.settings.fga_root_object, fga_ids.project_object(project_id)
+        audit(AuditAction.AUTHZ, AuditOutcome.DENY, relation=_DECLARES, subject=caller_subject(context.token), resource=root, on=on)
+        raise PermissionDeniedError(f"{_DECLARES} on {root} is required to declare a role as git's")
     async with database.reading() as session:
         registered = await project_registry.get_project(session, project_id)
     if registered is None:
@@ -101,9 +103,9 @@ async def _role_gate(*, context: AuthzContext, database: Database, project_id: s
     """
     missing = RoleNotFoundError(f"role not found: {role_id}")
     standing = partial(_standing_role, database, project_id, role_id)
-    may_read = partial(door_gates.require_relation, context, relation=relation, obj=roles.role_object(role_id))
+    obj = roles.role_object(role_id)
     try:
-        await admit_read(context, verb=_DECLARES, at_its_door=may_read, standing=standing)
+        await admit_read(context, obj=obj, doors=[decisions.Right(relation=relation, obj=obj)], verb=_DECLARES, standing=standing)
     except PermissionDeniedError as exc:
         raise missing from exc
     role = await standing()

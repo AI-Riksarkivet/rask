@@ -63,6 +63,12 @@ _failed = _meter.create_counter(
 )
 
 
+def create_series() -> None:
+    """Export the failures of every step at 0, or an alert on the rate would miss the first one."""
+    for step in table_rows.NAME_STEPS:
+        _failed.add(0, {"lance.catalog.step": step})
+
+
 class NameStepsTick(BaseModel):
     """What one tick did."""
 

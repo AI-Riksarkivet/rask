@@ -88,10 +88,12 @@ only claims about routing, identifier parsing and error mapping.
 **Authorization.** The catalog's security module builds its `authenticate` on
 `lakehouse.governed.door_caller.caller_of` (`catalog.api.security`, which also names `current_subject`). Override the function a route depends on, as `app.dependency_overrides[security.authenticate]`.
 
-**Real OTLP exporters.** No suite builds one. A suite that does caps `OTEL_EXPORTER_OTLP_TIMEOUT` with a
-function-scoped `monkeypatch` from the ambient value (so a developer's own setting still wins): an exporter aimed at an
-endpoint nothing serves waits out the SDK's 10 s default at process exit (measured on the platform library's suite: 10.19 s,
-and 3.08 s with a 1 s cap).
+**Real OTLP exporters.** `tests/otlp_receiver.py`'s `otlp_receiver()` is their gateway: a loopback server that keeps each
+span, metric and log record it is sent, with the `Authorization` each export presented. Open it around the process or the
+provider under test, so the last export finds it
+(`packages/lakehouse/tests/test_sigterm_still_stops_the_server.py` starts a whole instrumented service inside one). An
+exporter aimed at an endpoint nothing serves waits out the SDK's 10 s default at process exit (measured on the platform
+library's suite: 10.19 s, and 3.08 s with `OTEL_EXPORTER_OTLP_TIMEOUT` at 1 s).
 
 ## The catalog with authorization on
 

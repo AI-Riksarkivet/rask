@@ -47,6 +47,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
+{{- define "rask-operator.otelResourceAttrs" -}}
+{{- printf "service.namespace=rask,deployment.environment.name=%s,service.version=%s" (.Values.observability.environment | default .Release.Namespace) (.Values.image.digest | default .Values.image.tag) -}}
+{{- end -}}
+
 {{- define "rask-operator.egressRules" -}}
 {{- $value := index . 0 -}}{{- $rules := index . 1 -}}{{- $reaches := index . 2 -}}
 {{- range $rules }}

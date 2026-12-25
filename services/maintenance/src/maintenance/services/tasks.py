@@ -22,7 +22,7 @@ from maintenance.services.arrival import Arrivals
 from maintenance.services.audit import run_audit, run_scan
 from maintenance.services.orphan_check import FLOOR, run_orphan_check
 from maintenance.services.queue import QueueUnavailableError, TaskQueue
-from maintenance.services.queue_sampler import ARRIVALS_SAMPLED, SAMPLE_SECONDS, SAMPLED_CONSUMERS, sample_queue
+from maintenance.services.queue_sampler import ARRIVALS_SAMPLED, SAMPLE_SECONDS, SAMPLED_CONSUMERS, create_unsampled_series, sample_queue
 from maintenance.services.queue_wire import BUS_USER, Task, TaskKind
 from maintenance.services.queue_worker import Worker
 from maintenance.services.store_events import StoreEvents
@@ -135,6 +135,20 @@ async def running_worker(
                 session.wind_down()
 
 
+def create_series(consumers: Collection[tuple[str, str]]) -> None:
+    """Create at 0 each series an alert reads whose labels are known, where `consumers` are the ones the sampler reads.
+
+    `maintenance.datasets.failed` is not among them: its label is the error's class.
+
+    Call it once the MeterProvider is installed: an add made before then is dropped.
+    """
+    emit_zero_baselines()
+    create_task_series(get_args(TaskKind.__value__))
+    create_orphan_check_series()
+    create_signature_refused_series()
+    create_unsampled_series(consumers)
+
+
 @asynccontextmanager
 async def _worker_on(
     queue: TaskQueue,
@@ -150,10 +164,8 @@ async def _worker_on(
     """Run the worker's loops on `queue` until the block ends, then drain them."""
     await queue.bind_claims()
     await _assert_cadences(queue, settings)
-    emit_zero_baselines()
-    create_task_series(get_args(TaskKind.__value__))
-    create_orphan_check_series()
-    create_signature_refused_series()
+    sampled = (*SAMPLED_CONSUMERS, ARRIVALS_SAMPLED) if settings.arrival_enabled else SAMPLED_CONSUMERS
+    create_series(sampled)
     worker = Worker(
         queue,
         run=partial(run_task, settings=settings, queue=queue, emitter=emitter, control=control, database=database),
@@ -169,7 +181,6 @@ async def _worker_on(
         arrivals=Arrivals(settings, queue, secrets=secrets, database=database).hold_task if settings.arrival_enabled else None,
         end=end,
     )
-    sampled = (*SAMPLED_CONSUMERS, ARRIVALS_SAMPLED) if settings.arrival_enabled else SAMPLED_CONSUMERS
     async with Supervisor(end=end) as loops:
         loops.keep("maintenance-tasks", worker.run_tasks)
         loops.keep("maintenance-due", worker.run_due)

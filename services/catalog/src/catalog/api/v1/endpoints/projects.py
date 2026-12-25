@@ -303,7 +303,9 @@ async def _write_project(
 
 
 async def _sees_every_project(context: AuthzContext) -> bool:
-    """Whether the caller may list every project: the estate admin, or anyone while authorization is off.
+    """Whether the caller may list every project: the estate admin, or anyone while authorization is off. Audited when it may.
+
+    Any other caller is answered a shorter list, and not refused.
 
     Raises:
         ServiceUnavailableError: OpenFGA did not answer.
@@ -316,14 +318,8 @@ async def _sees_every_project(context: AuthzContext) -> bool:
     except ServiceUnavailableError:
         audit(AuditAction.LIST_PROJECTS, AuditOutcome.FAILURE, subject=authz.subject, resource=root, reason="authz_unavailable")
         raise
-    audit(
-        AuditAction.AUTHZ,
-        AuditOutcome.ALLOW if observer else AuditOutcome.DENY,
-        relation="can_list_all_projects",
-        subject=authz.subject,
-        resource=root,
-        reason="list_projects",
-    )
+    if observer:
+        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation="can_list_all_projects", subject=authz.subject, resource=root, reason="list_projects")
     return observer
 
 
@@ -377,11 +373,11 @@ async def readable_project(project_id: str, context: AuthzContextDep, database: 
     """
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
-    root = context.settings.fga_root_object
-    doors = [("can_list_all_projects", root), ("member", fga_ids.project_object(project_id))]
+    obj = fga_ids.project_object(project_id)
+    doors = [decisions.Right(relation="can_list_all_projects", obj=context.settings.fga_root_object), decisions.Right(relation="member", obj=obj)]
     standing = partial(hierarchy.standing_project, database, project_id)
     try:
-        await admit_read(context, verb=DECLARES_PROJECTS, at_its_door=partial(door_gates.require_any_relation, context, doors=doors), standing=standing)
+        await admit_read(context, obj=obj, doors=doors, verb=DECLARES_PROJECTS, standing=standing)
     except PermissionDeniedError as exc:
         raise ProjectNotFoundError(f"project not found: {project_id}") from exc
     if (record := await standing()) is None:
@@ -454,11 +450,11 @@ async def project_to_delete(project_id: str, context: AuthzContextDep, database:
         return record
 
     async def may_delete() -> None:
-        doors = [("can_administer", obj)]
+        doors = [decisions.Right(relation="can_administer", obj=obj)]
         if starter is not None:
-            doors.append(("can_finish_project_delete", context.settings.fga_root_object))
+            doors.append(decisions.Right(relation="can_finish_project_delete", obj=context.settings.fga_root_object))
         try:
-            await door_gates.require_any_relation(context, doors=doors)
+            await door_gates.require_any_relation(context, doors=doors, about=obj)
         except PermissionDeniedError as exc:
             raise ProjectNotFoundError(f"project not found: {project_id}") from exc
 

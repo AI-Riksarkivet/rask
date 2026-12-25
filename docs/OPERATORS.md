@@ -372,8 +372,8 @@ The estate's own grants have no resource; read the catalog:
 - the log line `declaration_converged` (logged when a tick changed something or failed), whose `grants_written`,
   `grants_revoked`, `released` and `failed` say what it did; `declaration_converge_failed` (WARNING)
   for each object a tick could not converge, and `declaration_unreadable` (ERROR) for a file it could not read;
-- the counter `catalog.declaration_converge.failed`, labelled `lance.catalog.object` (`grant:…`, `revoke:…`, `own:…`,
-  `release`, `grants`, `declaration`), which `CatalogDeclarationNotConverging` reads;
+- the counter `catalog.declaration_converge.failed`, labelled `lance.catalog.step` with the kind of step that failed,
+  which `CatalogDeclarationNotConverging` reads; the log line names the object;
 - `managed_by` on `GET /management/v1/projects/{id}` and `GET /management/v1/warehouses/{id}` (`"git"`, or `"self"` for one its own doors manage), which
   the console shows as "Declared in git".
 

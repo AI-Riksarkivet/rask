@@ -26,7 +26,10 @@ from nats.js.errors import NoStreamResponseError, NotFoundError
 from opentelemetry import context, trace
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import HistogramDataPoint, InMemoryMetricReader, NumberDataPoint
-from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, TraceState
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import NonRecordingSpan, SpanContext, StatusCode, TraceFlags, TraceState
 
 from lakehouse.events import bus, bus_metrics
 from lakehouse.events.bus_delivery import Delivery
@@ -290,10 +293,15 @@ async def test_a_duplicate_acknowledgement_is_believed_only_for_a_stored_copy_of
 )
 @pytest.mark.asyncio
 async def test_each_publish_is_timed_under_its_topic_and_how_it_ended(
-    connected: tuple[bus.Bus, MagicMock], measured: Points, refusal: Exception | None, ended: dict[str, str]
+    connected: tuple[bus.Bus, MagicMock], measured: Points, monkeypatch: pytest.MonkeyPatch, refusal: Exception | None, ended: dict[str, str]
 ) -> None:
+    """Its span names a failure by class alone: the error's text names the event, and a span leaves the process."""
     session, client = connected
     client.jetstream.return_value.publish.side_effect = refusal
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(bus, "tracer", provider.get_tracer("test"))
 
     with contextlib.suppress(bus.BusUnavailableError):
         await bus.publish_event(session, _envelope(run="r1"), topic=TOPIC, timeout_seconds=5)
@@ -301,6 +309,13 @@ async def test_each_publish_is_timed_under_its_topic_and_how_it_ended(
     assert measured("messaging.client.operation.duration") == [
         ({"messaging.system": "nats", "messaging.operation.name": "publish", "messaging.destination.name": TOPIC} | ended, 1)
     ]
+    (span,) = exporter.get_finished_spans()
+    failure = ended.get("error.type")
+    assert (span.status.status_code, span.status.description, (span.attributes or {}).get("error.type")) == (
+        StatusCode.UNSET if failure is None else StatusCode.ERROR,
+        failure,
+        failure,
+    )
 
 
 @pytest.mark.parametrize(

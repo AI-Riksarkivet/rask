@@ -180,9 +180,15 @@ def test_only_a_caller_who_may_grant_finds_a_principal_by_its_name_email_or_key(
     assert any("permission denied for table principal_profiles" in line for line in logged), "the refusal is logged"
     assert [line for line in logged if "Zebedee-the-searched" in line] == [], "a refused statement's log names its bound values"
 
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
     for caller in ("carol", "rita"):
+        caplog.clear()
         refused = search(caller, search="alice")
         assert (refused.status_code, refused.json().get("code")) == (403, PERMISSION_DENIED), caller
+        denied = [r.__dict__ for r in caplog.records if r.name == AUDIT_LOGGER and r.__dict__["audit.outcome"] == "deny"]
+        # The rungs are asked of any object of a kind, so the record names the kind.
+        rungs = "can_revoke_grant@project,can_grant_describer@warehouse,can_grant_describer@namespace,can_grant_describer@table"
+        assert [(r["audit.resource"], r.get("audit.any_of")) for r in denied] == [("estate:rask", f"can_administer_authz@estate:rask,{rungs}")]
     # A list cut at the deadline may still name something tom may grant on. An empty one does not show that rita may grant nowhere.
     with monkeypatch.context() as past_the_deadline:
         past_the_deadline.setattr(get_settings(), "fga_list_deadline_seconds", 1e-6)

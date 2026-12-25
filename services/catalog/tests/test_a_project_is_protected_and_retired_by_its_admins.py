@@ -31,7 +31,7 @@ ESTATE_ASKED: Final = frozendict(
     {
         CO_ADMIN: set(),
         ESTATE_OWNER: {(AuditOutcome.ALLOW, "can_finish_project_delete")},
-        MEMBER: {(AuditOutcome.DENY, "can_finish_project_delete")},
+        MEMBER: {(AuditOutcome.DENY, f"can_administer@project:{PROJECT},can_finish_project_delete@estate:rask")},
     }
 )
 #: The status, media type, spec code and detail of a refusal. A caller who may not administer acme gets the same answer as
@@ -198,9 +198,9 @@ def test_a_delete_that_failed_after_its_revoke_is_finished_by_its_retry(  # noqa
     assert retried.status_code == answered, retried.text
     # The estate's owner finishes it on the estate verb for exactly that, and nobody is asked any other estate verb.
     asked_on_the_estate = {
-        (record.__dict__["audit.outcome"], record.__dict__["audit.relation"])
-        for record in caplog.records
-        if record.name == AUDIT_LOGGER and record.__dict__.get("audit.resource") == "estate:rask"
+        (fields["audit.outcome"], fields.get("audit.relation") or fields["audit.any_of"])
+        for fields in (record.__dict__ for record in caplog.records if record.name == AUDIT_LOGGER)
+        if fields["audit.resource"] == "estate:rask" or "@estate:rask" in fields.get("audit.any_of", "")
     }
     assert asked_on_the_estate == ESTATE_ASKED[finisher]
     assert (seeding.read_project(catalog_database.url, PROJECT) is None) is finished

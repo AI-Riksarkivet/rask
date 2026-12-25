@@ -10,10 +10,12 @@ import threading
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
 from time import monotonic
-from typing import Final
+from typing import Any, Final
 
 import uvicorn
 from fastapi import FastAPI
+from uvicorn.protocols.http.h11_impl import H11Protocol
+from uvicorn.server import ServerState
 
 from lakehouse.process.correlation import FRAMEWORK_TELEMETRY_OFF
 from lakehouse.process.probes import ReadyCheck, make_probes_router
@@ -49,6 +51,18 @@ class LoopBeat:
         return monotonic() - self._at < STALE_SECONDS
 
 
+class _ProbeProtocol(H11Protocol):
+    """HTTP for probes alone: no request is a line of the access log.
+
+    `h11` refuses a header past 16 KiB while it still arrives; the default parser keeps one of any length in memory.
+    """
+
+    def __init__(self, config: uvicorn.Config, server_state: ServerState, app_state: dict[str, Any], _loop: asyncio.AbstractEventLoop | None = None) -> None:
+        super().__init__(config, server_state, app_state, _loop)
+        # uvicorn 0.54.0's `access_log=False` empties the process's one access logger, the serving port's too.
+        self.access_log = False
+
+
 class ProbeServer:
     """One uvicorn server for `app` on `port`, run on a daemon thread with a loop of its own.
 
@@ -57,8 +71,7 @@ class ProbeServer:
 
     def __init__(self, app: FastAPI, port: int, *, name: str) -> None:
         self._port = port
-        # `h11` refuses a header past 16 KiB while it still arrives; the default parser keeps one of any length in memory.
-        self._server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_config=None, lifespan="off", http="h11"))
+        self._server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_config=None, lifespan="off", http=_ProbeProtocol))
         self._thread = threading.Thread(target=self._server.run, name=name, daemon=True)
 
     def start(self) -> None:

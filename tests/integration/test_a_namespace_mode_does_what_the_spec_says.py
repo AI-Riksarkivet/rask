@@ -3,11 +3,13 @@
 alice and bob may each create a namespace in the warehouse, and only a namespace's owner may drop it.
 """
 
+import logging
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
+from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records.warehouse_records import WarehouseRecord
 from tests import seeding
@@ -49,23 +51,28 @@ def _create_top_level(client: TestClient, name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("caller", "name", "mode", "answer"),
+    ("caller", "name", "mode", "answer", "denials"),
     [
-        pytest.param("bob", "ghost", "Skip", (200, None), id="a-missing-namespace-is-skipped"),
-        pytest.param("bob", "hidden", "skip", (200, None), id="one-the-caller-cannot-see-is-answered-as-missing"),
-        pytest.param("bob", "shown", "Skip", (403, 15), id="one-the-caller-sees-and-may-not-drop-is-refused"),
-        pytest.param("carol", "ghost", "Skip", (403, 15), id="a-caller-who-sees-nothing-above-the-name-is-refused"),
-        pytest.param("bob", "ghost", "Fail", (404, 1), id="fail-says-it-is-missing"),
+        pytest.param("bob", "ghost", "Skip", (200, None), [], id="a-missing-namespace-is-skipped"),
+        pytest.param("bob", "hidden", "skip", (200, None), [None], id="one-the-caller-cannot-see-is-answered-as-missing"),
+        pytest.param("bob", "shown", "Skip", (403, 15), [None], id="one-the-caller-sees-and-may-not-drop-is-refused"),
+        pytest.param("carol", "ghost", "Skip", (403, 15), ["no_such_object"], id="a-caller-who-sees-nothing-above-the-name-is-refused"),
+        pytest.param("bob", "ghost", "Fail", (404, 1), ["no_such_object"], id="fail-says-it-is-missing"),
     ],
 )
-def test_a_drop_that_skips_succeeds_on_a_namespace_missing_to_its_caller_and_drops_nothing(
-    governed: GovernedCatalog, caller: str, name: str, mode: str, answer: tuple[int, int | None]
+def test_a_drop_that_skips_succeeds_on_a_namespace_missing_to_its_caller_and_drops_nothing(  # noqa: PLR0913 - parametrized
+    governed: GovernedCatalog, caplog: pytest.LogCaptureFixture, caller: str, name: str, mode: str, answer: tuple[int, int | None], denials: list[str | None]
 ) -> None:
-    """bob reads `shown`, so he sees the warehouse, and holds nothing on `hidden`. carol holds nothing."""
+    """bob reads `shown`, so he sees the warehouse, and holds nothing on `hidden`. carol holds nothing.
+
+    `denials` holds the reason of each denial the trail records. Dropping what is not there denies bob nothing, and
+    dropping what he cannot see does, though he is not told.
+    """
+    objects = {}
     for made in ("shown", "hidden"):
         _create_top_level(governed.client, made)
-    shown = f"namespace:{_properties(governed.client, 'shown')[UUID_PROPERTY]}"
-    governed.store.write((governed.person("bob"), "reader", shown))
+        objects[made] = f"namespace:{_properties(governed.client, made)[UUID_PROPERTY]}"
+    governed.store.write((governed.person("bob"), "reader", objects["shown"]))
     held = governed.store.tuples()
     # The app module reads its settings at import, so it is imported after the fixture has set the environment.
     from catalog.api.dependencies import get_control_emitter
@@ -74,11 +81,18 @@ def test_a_drop_that_skips_succeeds_on_a_namespace_missing_to_its_caller_and_dro
     control = ControlEmitterDouble()
     app.dependency_overrides[get_control_emitter] = lambda: control
     governed.act_as(caller)
+    caplog.clear()
 
-    resp = governed.client.post(f"/v1/namespace/{WAREHOUSE}${name}/drop?force=true", json={"mode": mode})
+    with caplog.at_level(logging.INFO, logger=AUDIT_LOGGER):
+        resp = governed.client.post(f"/v1/namespace/{WAREHOUSE}${name}/drop?force=true", json={"mode": mode})
 
     assert (resp.status_code, resp.json().get("code")) == answer, resp.text
     assert resp.status_code != 200 or resp.json() == {}, "a skipped drop tells what it skipped"
+    denied = [r for r in caplog.records if (getattr(r, "audit.action", None), getattr(r, "audit.outcome", None)) == ("authz", "deny")]
+    obj = objects.get(name, f"namespace:{WAREHOUSE}${name}")
+    assert [(getattr(r, "audit.relation"), getattr(r, "audit.resource"), getattr(r, "audit.reason", None)) for r in denied] == [
+        ("can_delete", obj, reason) for reason in denials
+    ]
     governed.act_as("alice")
     for made in ("shown", "hidden"):
         _properties(governed.client, made)

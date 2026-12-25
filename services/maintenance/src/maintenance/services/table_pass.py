@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from time import perf_counter
-from typing import Final, Literal
+from typing import Final, Literal, get_args
 
 import lance
 from lance_namespace import LanceNamespaceError
@@ -60,6 +60,7 @@ from maintenance.services.expiry import (
     ExpiryPolicy,
     ExpiryTarget,
     FailedAt,
+    Gate,
     count_reclaimable,
     expire_versions,
     lost_staged_manifests,
@@ -135,7 +136,9 @@ class WriteProbe(BaseModel):
 def emit_zero_baselines() -> None:
     """Create every per-dataset series at 0 when the worker starts, since an alert on a missing series reads "no data"."""
     record_reclaimed(versions_removed=0)
-    record_refused(0)
+    for refused_by in (*get_args(Gate.__value__), *get_args(CatalogRefusal.__value__)):
+        record_refused(0, refused_by)
+    record_base_fragments_holding_deleted_rows(0)
     record_mixed_file_versions(0)
     record_overwritten_files(0)
     record_unrecorded_bases(0)
@@ -366,8 +369,10 @@ def _expire_in_span(
         if result.refused is not None:
             span.set_attribute("lance.maintenance.refused", result.refused)
         if result.error is not None:
-            span.set_status(StatusCode.ERROR, result.error)
-            span.set_attribute("error.type", result.error_type or "Unknown")
+            # The message may name a file of the table, so with it no two tables would share a status. The outcome's log line has it.
+            failure = result.error_type or "Unknown"
+            span.set_status(StatusCode.ERROR, failure)
+            span.set_attribute("error.type", failure)
         return result
 
 
