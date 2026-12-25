@@ -1696,10 +1696,15 @@ test('a refused protection write leaves the switch at the table’s own state', 
 	await expect(toggle).not.toBeChecked();
 });
 
-test('a person updates the rows a filter matches, and reads how many changed', async ({ page }) => {
+test('a person reads how many rows a filter matches, updates them, and reads how many changed', async ({
+	page,
+}) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	const section = await openSetting(page, 'Update or delete rows');
-	await section.getByLabel('Row filter').fill('id > 3');
+	const filter = section.getByLabel('Row filter');
+	await expect(filter).toHaveAccessibleDescription('No filter: an update changes every row.');
+	await filter.fill('id > 3');
+	await expect(filter).toHaveAccessibleDescription('This matches 2 of 5 rows.');
 	await section.getByLabel('Column 1', { exact: true }).fill('name');
 	await section.getByLabel('New value 1').fill("'x'");
 	await section.getByRole('button', { name: 'Update rows' }).click();
@@ -1709,6 +1714,37 @@ test('a person updates the rows a filter matches, and reads how many changed', a
 		.toEqual({ predicate: 'id > 3', updates: [['name', "'x'"]] });
 	await expect(section).toContainText(
 		'Updated 2 rows. That is v4, and the version before it can be restored, on Versions.',
+	);
+});
+
+test('a filter shows no count of another filter, and says why it cannot be counted', async ({
+	page,
+}) => {
+	const counts = `**/v1/table/${TABLE}/count_rows`;
+	await page.goto('/projects/acme/tables/db1%24t');
+	const section = await openSetting(page, 'Update or delete rows');
+	const filter = section.getByLabel('Row filter');
+	await filter.fill('id > 3');
+	await expect(filter).toHaveAccessibleDescription('This matches 2 of 5 rows.');
+
+	let answer = (): void => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	await page.route(counts, async (route) => {
+		await held;
+		await json(route, { detail: "the table has no column 'nope'" }, 404);
+	});
+	await filter.fill('nope > 3');
+	await expect(filter).toHaveAccessibleDescription('Counting the rows it matches…');
+	answer();
+	await expect(filter).toHaveAccessibleDescription(
+		"The catalog cannot read this filter: the table has no column 'nope'.",
+	);
+
+	await page.unroute(counts);
+	await page.route(counts, (route) => json(route, { detail: 'Service Unavailable' }, 503));
+	await filter.fill('id > 4');
+	await expect(filter).toHaveAccessibleDescription(
+		'The rows it matches could not be counted: the catalog is unavailable (HTTP 503).',
 	);
 });
 
@@ -1760,8 +1796,10 @@ test('deleting rows waits for the table’s name, typed', async ({ page }) => {
 	// Opening the dialog sends nothing.
 	expect(await callTo(page, `/v1/table/${TABLE}/delete`)).toBeUndefined();
 	const confirm = page.getByRole('alertdialog');
+	await expect(confirm).toContainText('Every row matching id = 9 (now 2 of 5) is deleted');
 	await expect(confirm.getByRole('button', { name: 'Delete rows' })).toBeDisabled();
 	await confirm.getByLabel(/Type .* to confirm/).fill('t');
+	await seed(page, { [`POST /v1/table/${TABLE}/count_rows`]: { status: 200, body: 0 } });
 	await confirm.getByRole('button', { name: 'Delete rows' }).click();
 	await expect
 		.poll(() => bodyOf(page, `/v1/table/${TABLE}/delete`))
@@ -1769,6 +1807,9 @@ test('deleting rows waits for the table’s name, typed', async ({ page }) => {
 	// The answer to a delete has no row count.
 	await expect(section).toContainText(
 		'Deleted the rows where id = 9. That is v5, and the version before it can be restored, on Versions.',
+	);
+	await expect(section.getByLabel('Row filter')).toHaveAccessibleDescription(
+		'This matches 0 of 0 rows.',
 	);
 	// A second delete asks for the name again.
 	await expect(confirm).toHaveCount(0);

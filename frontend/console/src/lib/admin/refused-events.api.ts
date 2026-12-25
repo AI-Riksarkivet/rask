@@ -42,15 +42,17 @@ export const fetchRefusedEvents = query(
 	},
 );
 
+/** One refused event, and what it tells of, in words. */
+type Named = { eventId: string; name: string };
+
 const RetriedSchema = mirrors<Wire['RetriedEvent']>()(v.object({ event_id: v.string() }));
 
 /** Asks the catalog to send the event again, which it does after it answers. An event refused again is back on the
  *  list. */
 export const sendRefusedEventAgain = command(
-	({ eventId, name }: { eventId: string; name: string }) =>
-		`Send the refused event again: ${name} (${eventId})`,
+	({ eventId, name }: Named) => `Send the refused event again: ${name} (${eventId})`,
 	'unchecked',
-	async ({ eventId }: { eventId: string; name: string }) => {
+	async ({ eventId }: Named) => {
 		const result = parsed(
 			await catalogJSON(`/management/v1/events-owed/${encodeURIComponent(eventId)}/retry`, {
 				method: 'POST',
@@ -58,6 +60,24 @@ export const sendRefusedEventAgain = command(
 			RetriedSchema,
 		);
 		// Also after a refusal: a 404 means the list shown is out of date.
+		fetchRefusedEvents.refreshEveryRead();
+		return result;
+	},
+);
+
+const EndedSchema = mirrors<Wire['EndedEvent']>()(v.object({ event_id: v.string() }));
+
+/** Deletes the event, which is then never sent. */
+export const removeRefusedEvent = command(
+	({ eventId, name }: Named) => `Remove the refused event: ${name} (${eventId})`,
+	'unchecked',
+	async ({ eventId }: Named) => {
+		const result = parsed(
+			await catalogJSON(`/management/v1/events-owed/${encodeURIComponent(eventId)}`, {
+				method: 'DELETE',
+			}),
+			EndedSchema,
+		);
 		fetchRefusedEvents.refreshEveryRead();
 		return result;
 	},

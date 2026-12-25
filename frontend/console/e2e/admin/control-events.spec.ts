@@ -219,21 +219,23 @@ test('an event that drifted from the contract is counted under the list with why
 	await expect(unreadable.getByRole('listitem')).toHaveText(/^One .+\.$/);
 });
 
+const REFUSED_LIST = '/management/v1/events-owed/refused?limit=50';
+const refused = (id: string, hoursAgo: number, type = 'rask.lineage.dataset.v1') => ({
+	event_id: id,
+	topic: 'catalog.control.v1',
+	type,
+	subject: 'table:db1$t',
+	refusal: `the stream refused ${id}`,
+	owed_at: '2023-05-10T08:00:00Z',
+	refused_at: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+});
+const seed = (routes: Record<string, unknown>) => control('seed', { routes });
+
 test('a refused event is told with its reason and moment, and sending it again takes it off the list or says why not', async ({
 	page,
 }) => {
 	await page.clock.setFixedTime(NOW);
-	const refused = (id: string, hoursAgo: number, type = 'rask.lineage.dataset.v1') => ({
-		event_id: id,
-		topic: 'catalog.control.v1',
-		type,
-		subject: 'table:db1$t',
-		refusal: `the stream refused ${id}`,
-		owed_at: '2023-05-10T08:00:00Z',
-		refused_at: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
-	});
-	const list = '/management/v1/events-owed/refused?limit=50';
-	const seed = (routes: Record<string, unknown>) => control('seed', { routes });
+	const list = REFUSED_LIST;
 	await seed({
 		[`GET ${list}`]: {
 			events: [
@@ -277,4 +279,50 @@ test('a refused event is told with its reason and moment, and sending it again t
 	await expect(row('evt-a')).toHaveCount(0);
 	await expect(row('evt-b')).toBeVisible();
 	await expect(row('evt-c')).toBeVisible();
+});
+
+test('a refused event is removed once that is confirmed, and an unanswered removal is not called done', async ({
+	page,
+}) => {
+	const dropped = 'rask.catalog.control.table_dropped.v1';
+	await seed({
+		[`GET ${REFUSED_LIST}`]: {
+			events: [refused('evt-a', 3, dropped), refused('evt-b', 2)],
+			next: null,
+		},
+		'DELETE /management/v1/events-owed/evt-a': { status: 503, body: { detail: 'Unavailable' } },
+	});
+	await page.goto('/admin/events');
+	const section = page.getByRole('region', { name: 'Refused by the bus' });
+	const row = section.getByRole('listitem').filter({ hasText: 'refused evt-a' });
+	const question = page.getByRole('alertdialog', { name: 'Remove this event?' });
+	const removals: string[] = [];
+	page.on('request', (req) => {
+		if (req.method() === 'DELETE') removals.push(req.url());
+	});
+
+	await row.getByRole('button', { name: /^Remove/ }).click();
+	await expect(question).toContainText('“Someone dropped the table db1 › t” is then never sent');
+	await question.getByRole('button', { name: 'Cancel' }).click();
+	await expect(question).toBeHidden();
+	expect(removals).toEqual([]);
+
+	await row.getByRole('button', { name: /^Remove/ }).click();
+	await question.getByRole('button', { name: 'Remove' }).click();
+	await expect(section.getByRole('alert')).toHaveText(
+		'Not confirmed: the catalog failed (HTTP 503), so “Someone dropped the table db1 › t” may have been removed. Reload to see.',
+	);
+	await expect(row).toBeVisible();
+
+	await seed({
+		'DELETE /management/v1/events-owed/evt-a': { event_id: 'evt-a', state: 'ended' },
+		[`GET ${REFUSED_LIST}`]: { events: [refused('evt-b', 2)], next: null },
+	});
+	await row.getByRole('button', { name: /^Remove/ }).click();
+	await question.getByRole('button', { name: 'Remove' }).click();
+	await expect(section.getByRole('status')).toHaveText(
+		'Removed: “Someone dropped the table db1 › t”. It will never be sent.',
+	);
+	await expect(section.getByRole('listitem')).toHaveCount(1);
+	await expect(row).toHaveCount(0);
 });

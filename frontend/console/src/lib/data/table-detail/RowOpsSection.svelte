@@ -6,21 +6,43 @@
 	import { Button } from '@ui-kit/core/button';
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
-	import type { ApiFailure } from '#lib/api/client.ts';
+	import { unconfirmed, type ApiFailure } from '#lib/api/client.ts';
 	import { leafSegment } from '#lib/api/identifiers.ts';
 	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
-	import { plural } from '#lib/plural.ts';
+	import { failedInWords } from '#lib/failed-in-words.ts';
+	import { figure, plural } from '#lib/plural.ts';
+	import { asSentence } from '#lib/sentence.ts';
+	import { SettledText } from '#lib/settled-text.svelte.ts';
 	import { formInPanel } from '#lib/settings/open-forms.ts';
 	import { writeFailed } from '#lib/write-failed.ts';
-	import { deleteRows, updateRows } from '../remote/catalog.api';
+	import { countRows, deleteRows, updateRows } from '../remote/catalog.api';
 
 	let { table, onchanged }: { table: string; onchanged: () => Promise<void> } = $props();
 
-	let rowPredicate = $state('');
+	/** How long the reader must stop typing before the rows are counted, which reads the filter's columns whole. */
+	const COUNT_PAUSE_MS = 500;
+	const filter = new SettledText(COUNT_PAUSE_MS);
+	const predicate = $derived(filter.typed.trim());
+	const counting = $derived(
+		filter.settled === '' ? null : countRows({ table, predicate: filter.settled }).visit(),
+	);
+	// Nothing while the reader types, or a count would stand beside another filter than its own.
+	const count = $derived(filter.current ? counting?.current : undefined);
+	const matches = $derived.by((): string => {
+		if (predicate === '') return 'No filter: an update changes every row.';
+		if (count === undefined) return 'Counting the rows it matches…';
+		if (count.ok)
+			return `This matches ${figure(count.data.matching)} of ${plural(count.data.all, 'row')}.`;
+		const { status, detail } = count;
+		if (unconfirmed(count) || [401, 403, 429].includes(status))
+			return `The rows it matches could not be counted: ${failedInWords(count)}.`;
+		return asSentence(`The catalog cannot read this filter: ${detail}`);
+	});
+
 	let rowSets = $state<{ column: string; expression: string }[]>([{ column: '', expression: '' }]);
 	let rowBusy = $state(false);
 	let rowMsg = $state<{ ok: boolean; text: string } | null>(null);
-	const asked = (): string => JSON.stringify([rowPredicate, rowSets]);
+	const asked = (): string => JSON.stringify([filter.typed, rowSets]);
 	/** What the form held when a write of it was last made, or nothing. */
 	let written = $state(asked());
 	formInPanel({ typed: () => asked() !== written, busy: () => rowBusy });
@@ -38,7 +60,7 @@
 	}
 
 	function update(): void {
-		if (rowPredicate.trim()) void runUpdateRows();
+		if (predicate) void runUpdateRows();
 		else ask('update-all');
 	}
 	const rowSetPairs = $derived(
@@ -61,6 +83,11 @@
 			}),
 		};
 	}
+	/** Reads again what a write of rows changed. */
+	async function changed(): Promise<void> {
+		countRows.refreshIfRead({ table, predicate });
+		await onchanged();
+	}
 	/** Where a write went, and the way back from it. */
 	const wrote = (version: number | null | undefined): string =>
 		version == null
@@ -74,11 +101,7 @@
 		rowBusy = true;
 		rowMsg = null;
 		try {
-			const res = await updateRows({
-				table,
-				predicate: rowPredicate.trim() || null,
-				updates: sets,
-			});
+			const res = await updateRows({ table, predicate: predicate || null, updates: sets });
 			if (res.ok) {
 				rowMsg = {
 					ok: true,
@@ -86,7 +109,7 @@
 				};
 				confirmOpen = false;
 				written = sent;
-				await onchanged();
+				await changed();
 			} else rowFail(res, 'changed');
 		} finally {
 			rowBusy = false;
@@ -94,7 +117,6 @@
 	}
 
 	async function runDeleteRows(): Promise<void> {
-		const predicate = rowPredicate.trim();
 		if (rowBusy || !predicate) return;
 		const sent = asked();
 		rowBusy = true;
@@ -110,7 +132,7 @@
 				// Closed only here: a refusal is shown in the dialog.
 				confirmOpen = false;
 				written = sent;
-				await onchanged();
+				await changed();
 			} else rowFail(res, 'been deleted');
 		} finally {
 			rowBusy = false;
@@ -120,14 +142,21 @@
 
 <section class="mb-5">
 	<p class="text-muted-foreground mb-2 max-w-[78ch] text-sm">
-		An update without a filter changes every row, and a delete needs one. Each writes a new version,
-		and the version before it can be restored on Versions.
+		Each change writes a new version, and the version before it can be restored on Versions. A
+		delete needs a filter.
 	</p>
-	<Field.Root label="Row filter" class="mb-1.5">
-		{#snippet children(control)}
-			<Input {...control} class="font-mono" bind:value={rowPredicate} placeholder="id > 3" />
-		{/snippet}
-	</Field.Root>
+	<div aria-live="polite" class="mb-3 [overflow-wrap:anywhere]">
+		<Field.Root label="Row filter" description={matches}>
+			{#snippet children(control)}
+				<Input
+					{...control}
+					class="font-mono"
+					placeholder="id > 3"
+					bind:value={() => filter.typed, (next) => filter.type(next)}
+				/>
+			{/snippet}
+		</Field.Root>
+	</div>
 	{#each rowSets as s, i (i)}
 		<div class="mb-1.5 flex items-end gap-2">
 			<Field.Root label="Column {i + 1}" class="w-44">
@@ -167,7 +196,7 @@
 		<Button
 			variant="destructive"
 			size="sm"
-			disabled={rowBusy || !rowPredicate.trim()}
+			disabled={rowBusy || !predicate}
 			onclick={() => ask('delete')}
 		>
 			Delete rows
@@ -193,8 +222,9 @@
 			error={confirmError}
 			onconfirm={runDeleteRows}
 		>
-			Every row matching <code class="font-mono">{rowPredicate.trim()}</code> is deleted in a new version.
-			Earlier versions keep the rows until they are cleaned up.
+			Every row matching <code class="font-mono">{predicate}</code>
+			{#if count?.ok}(now {figure(count.data.matching)} of {figure(count.data.all)}){/if} is deleted in
+			a new version. Earlier versions keep the rows until they are cleaned up.
 		</ConfirmByName>
 	{:else if confirming === 'update-all'}
 		<ConfirmByName

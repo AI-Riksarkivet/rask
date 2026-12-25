@@ -135,7 +135,6 @@
 						{...control}
 						bind:value={draft.id}
 						autocomplete="off"
-						spellcheck={false}
 						onblur={() => (left.id = true)}
 					/>
 				{/snippet}
@@ -150,7 +149,6 @@
 						{...control}
 						bind:value={draft.bucket}
 						autocomplete="off"
-						spellcheck={false}
 						onblur={() => (left.bucket = true)}
 					/>
 				{/snippet}

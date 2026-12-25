@@ -228,7 +228,7 @@
 				{#if purge}
 					<Field.Root label="Type {warehouse.bucket} to confirm" class="mt-1">
 						{#snippet children(control)}
-							<Input {...control} bind:value={bucketTyped} autocomplete="off" spellcheck={false} />
+							<Input {...control} bind:value={bucketTyped} autocomplete="off" />
 						{/snippet}
 					</Field.Root>
 				{/if}
@@ -244,13 +244,7 @@
 		>
 			<Field.Root label="Type {warehouse.id} to confirm">
 				{#snippet children(control)}
-					<Input
-						{...control}
-						bind:ref={nameField}
-						bind:value={typed}
-						autocomplete="off"
-						spellcheck={false}
-					/>
+					<Input {...control} bind:ref={nameField} bind:value={typed} autocomplete="off" />
 				{/snippet}
 			</Field.Root>
 			<div class="flex justify-end gap-2">

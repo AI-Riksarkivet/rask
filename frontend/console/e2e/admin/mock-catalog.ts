@@ -206,6 +206,13 @@ Bun.serve({
 			return json({ events: [], next: null });
 		}
 
+		// Every table has five rows, and every condition matches two of them.
+		if (/^\/v1\/table\/[^/]+\/count_rows$/.test(url.pathname) && req.method === 'POST') {
+			const body = (await req.json().catch(() => null)) as Body | null;
+			callsOf(bearer).push({ method: req.method, path: url.pathname, body });
+			return json(body?.predicate === undefined ? 5 : 2);
+		}
+
 		// The catalog's 404 for a name that was not dropped, or that the reader may not see.
 		const tasks = /^\/management\/v1\/table\/([^/]+)\/tasks$/.exec(url.pathname);
 		if (tasks && req.method === 'GET') {

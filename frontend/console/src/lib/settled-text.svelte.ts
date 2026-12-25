@@ -12,15 +12,17 @@ export class SettledText {
 	/** Whether `settled` is what stands in the field. */
 	readonly current = $derived(this.settled === this.typed.trim());
 	#timer: ReturnType<typeof setTimeout> | undefined;
+	readonly #pause: number;
 
-	constructor() {
+	constructor(pause = PAUSE_MS) {
+		this.#pause = pause;
 		onDestroy(() => clearTimeout(this.#timer));
 	}
 
 	type(next: string): void {
 		this.typed = next;
 		clearTimeout(this.#timer);
-		this.#timer = setTimeout(() => (this.settled = next.trim()), PAUSE_MS);
+		this.#timer = setTimeout(() => (this.settled = next.trim()), this.#pause);
 	}
 
 	clear(): void {

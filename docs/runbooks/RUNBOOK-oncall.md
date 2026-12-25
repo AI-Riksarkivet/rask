@@ -246,10 +246,10 @@ two-minute duplicate window is stored once; with the database away longer than t
 lost is published again, and a reader keys on `event_id`. Events of one object are not delivered in order: one whose door
 publish failed arrives after a later one that went out at once. A door that announces after its change publishes once
 and holds no copy while the database is away. A refused row whose cause is fixed is asked for again at
-`POST /management/v1/events-owed/{event_id}/retry` (`can_replay_parked_events`) or with Retry on the console's Events
-page, and the next tick sends it; one nobody
-will send is ended at `DELETE /management/v1/events-owed/{event_id}`. `CatalogEventsOwedAging` is critical because an
-owed row is a change nobody has been told of. An `invalid`, `signature`, `identity`, `oversize` or `duplicate` refusal names its
+`POST /management/v1/events-owed/{event_id}/retry` (`can_replay_parked_events`) or with Send again on the console's
+Events page, and the next tick sends it; one nobody
+will send is ended at `DELETE /management/v1/events-owed/{event_id}` or with Remove on that page.
+`CatalogEventsOwedAging` is critical because an owed row is a change nobody has been told of. An `invalid`, `signature`, `identity`, `oversize` or `duplicate` refusal names its
 cause; `duplicate` is an id the stream holds for another event within its window.
 
 ## Committed versions re-announced

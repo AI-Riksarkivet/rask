@@ -797,8 +797,8 @@ on the server lists what stands.
 A door that announces a change made in OpenFGA or the object store writes its events
 `intended` before the change and marks them owed after it; the relay judges what a door that stopped left once the
 lease has passed (`catalog_events_owed_oldest_intended_age_seconds`, alert `CatalogEventsIntendedPastLease`). A refused row an operator will not send again is ended at
-`DELETE /management/v1/events-owed/{event_id}` (the estate's `can_replay_parked_events`), which takes it off the refused
-list and clears `CatalogEventsRefused`. A write's announcement is a
+`DELETE /management/v1/events-owed/{event_id}` (the estate's `can_replay_parked_events`) or with Remove on the
+console's Events page, which takes it off the refused list and clears `CatalogEventsRefused`. A write's announcement is a
 row the catalog owes the bus too, written right after its Lance commit. Neither may create or alter anything. Size the server's connection
 limit for `postgres.catalog.pool.size` connections a catalog replica (by default `catalog.maxConcurrentWrites` + 4:
 each write admitted at once announces through the database after its commit, and a pool smaller than the writes

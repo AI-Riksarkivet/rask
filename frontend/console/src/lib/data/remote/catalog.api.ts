@@ -648,6 +648,22 @@ export const declareTable = command(
 	},
 );
 
+/** How many rows of a table a condition matches, and how many it has. */
+export type RowCount = { matching: number; all: number };
+
+/** Counts the rows matching a SQL condition, and all of them. Needs `can_read_data`. */
+export const countRows = query(
+	v.object({ table: v.string(), predicate: v.string() }),
+	async ({ table, predicate }): Promise<ApiResult<RowCount>> => {
+		const count = async (body: { predicate?: string }): Promise<ApiResult<number>> =>
+			parsed(await post(`/v1/table/${enc(table)}/count_rows`, body), v.number());
+		const [matching, all] = await Promise.all([count({ predicate }), count({})]);
+		if (!matching.ok) return matching;
+		if (!all.ok) return all;
+		return { ok: true, data: { matching: matching.data, all: all.data } };
+	},
+);
+
 /** Sets each `[column, SQL expression]` of `updates` on the rows matching `predicate`; `null` or an empty one
  *  changes every row. Needs `can_write_data`. */
 export const updateRows = command(
