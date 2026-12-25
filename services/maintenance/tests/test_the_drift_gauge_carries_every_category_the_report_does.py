@@ -75,7 +75,7 @@ def settings(moto_url: str) -> MaintenanceSettings:
             "s3_access_key_id": "test",
             "s3_secret_access_key": "test",
             "s3_bucket": "lance-catalog",
-            "nats_url": "nats://bus.test:4222",
+            "bus": {"RASK_BUS_URL": "nats://bus.test:4222", "RASK_BUS_USER": "maintenance-worker"},
         }
     )
 

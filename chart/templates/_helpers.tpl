@@ -373,13 +373,11 @@ spec:
 
 {{- define "lance.busEnv" -}}
 {{- $root := index . 0 -}}{{- $user := index . 1 -}}
-{{- if $user -}}
 {{- include "lance.busSessionUser" (list $root $user) -}}
 {{- $inbox := printf "_INBOX_%s.>" $user -}}
-{{- if not (has $inbox ((get (include "lance.natsTable" $root | fromJson) $user).subscribe | default list)) }}{{- fail (printf "nats.auth.users.%s grants the service %s no inbox of its own (%s): the bus would hand it no acknowledgement of a publish, so every event it publishes would stay staged" $user $user $inbox) }}{{- end }}
+{{- if not (has $inbox ((get (include "lance.natsTable" $root | fromJson) $user).subscribe | default list)) }}{{- fail (printf "nats.auth.users.%s grants the service %s no inbox of its own (%s): the bus would hand it no reply, neither the acknowledgement of a publish nor a message it pulls" $user $user $inbox) }}{{- end }}
 - { name: RASK_BUS_URL, value: {{ include "lance.natsUrl" $root | quote }} }
 - { name: RASK_BUS_USER, value: {{ $user | quote }} }
-{{- end }}
 - { name: RASK_BUS_TOKEN_FILE, value: {{ include "lance.busTokenFile" $root | quote }} }
 - { name: RASK_BUS_SESSION_SECONDS, value: {{ include "lance.busSessionSeconds" $root | quote }} }
 {{- if include "lance.busCaConfigMap" $root }}

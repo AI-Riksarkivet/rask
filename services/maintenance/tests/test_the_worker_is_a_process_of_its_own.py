@@ -27,7 +27,7 @@ from maintenance.services.queue import TaskQueue
 
 
 #: The bus the deployed settings name, which nothing here answers.
-_BUS = "nats://bus:4222"
+_BUS = {"RASK_BUS_URL": "nats://bus:4222", "RASK_BUS_USER": "maintenance-worker"}
 
 
 def _free_port() -> int:
@@ -90,16 +90,16 @@ def test_a_worker_in_a_read_only_window_takes_no_task(tmp_path: Path, monkeypatc
     # The probes are asked over a real socket, which the double of the secret store must let through.
     secret_store.router.route(host="127.0.0.1").pass_through()
 
-    async def _bus(url: str, presenting: BusSettings, *, name: str, loops: Supervisor, end: EndProcess = end_process) -> TaskQueue:
-        dialled.append(url)
+    async def _bus(bus: BusSettings, *, loops: Supervisor, end: EndProcess = end_process) -> TaskQueue:
+        dialled.append(bus.url)
         await asyncio.Event().wait()
-        raise AssertionError(f"{name} connected")
+        raise AssertionError(f"{bus.user} connected")
 
     monkeypatch.setattr(TaskQueue, "connect", _bus)
     (token := tmp_path / "token").write_text("a projected token")
     monkeypatch.setenv("MAINTENANCE_S3_WEB_IDENTITY_TOKEN_FILE", str(token))
     monkeypatch.setenv("MAINTENANCE_S3_STS_ENDPOINT", moto_url)
-    settings = MaintenanceSettings.model_validate({"s3_bucket": "b", "nats_url": _BUS, "read_only": True})
+    settings = MaintenanceSettings.model_validate({"s3_bucket": "b", "bus": _BUS, "read_only": True})
 
     async def _run() -> tuple[bool, tuple[int, int, str]]:
         stop = asyncio.Event()

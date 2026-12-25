@@ -98,7 +98,7 @@ class _Estate:
                 "s3_bucket": bucket,
                 "control_root": f"s3://{bucket}",
                 "catalog_url": CATALOG_URL,
-                "nats_url": "nats://bus.test:4222",
+                "bus": {"RASK_BUS_URL": "nats://bus.test:4222", "RASK_BUS_USER": "maintenance-worker"},
                 "min_versions_to_expire": 1,
             }
         )

@@ -26,9 +26,6 @@ DUE_CONSUMER: Final = "maintenance-due"
 STORE_EVENTS_CONSUMER: Final = "maintenance-store-events"
 ARRIVALS_CONSUMER: Final = "maintenance-arrival"
 
-BUS_USER: Final = "maintenance-worker"
-#: Private to this bus user, so no other user can read the tasks it fetches or the answers it gets.
-INBOX_PREFIX: Final = f"_INBOX_{BUS_USER}"
 #: The key-value bucket of the claims passes take on their tables. Its max age is the task consumer's ack wait.
 CLAIMS_BUCKET: Final = "MAINTENANCE_CLAIMS"
 #: The shortest interval between two orphan checks of a table, in hours.

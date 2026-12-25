@@ -90,7 +90,7 @@ async def _work(settings: MaintenanceSettings, stop: asyncio.Event, started: asy
         ) as queue,
     ):
         if queue is None:
-            raise RuntimeError("MAINTENANCE_NATS_URL names no bus: the worker has no queue to take a task from")
+            raise RuntimeError("RASK_BUS_URL names no bus: the worker has no queue to take a task from")
         app.state.health = reported_health(settings, queue, secrets=stands.secrets, database_settings=stands.database_settings, threads=loops.threads)
         app.state.health.watch(loops)
         mark_started(app)

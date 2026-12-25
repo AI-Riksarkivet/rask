@@ -319,8 +319,8 @@ def test_the_worker_connects_as_the_session_user_the_table_admits_whatever_its_a
     """[[LH-494]]: the worker's queue connects as `maintenance-worker` in `nats.auth.users`, a session user the signer
     admits for maintenance's ServiceAccount. An install that renames maintenance's app id must still have the table bind
     that user to the worker's ServiceAccount and the worker present its bus token, or the signer refuses it at its start.
-    The worker's replies arrive under the inbox prefix its connection names (`maintenance.services.queue_wire.INBOX_PREFIX`), so
-    that user's row must grant it: without the grant every fetch and every put waits out its timeout unanswered."""
+    The worker's replies arrive under the inbox prefix of the user it is given (`lakehouse.events.bus.BusSettings.inbox_prefix`),
+    so that user's row must grant it: without the grant every fetch and every put waits out its timeout unanswered."""
     renamed = (
         "--set",
         "maintenance.appId=maint",
@@ -334,8 +334,9 @@ def test_the_worker_connects_as_the_session_user_the_table_admits_whatever_its_a
     table = chart_render.bus_sessions(docs)
 
     assert "MAINTENANCE_NATS_CREDENTIALS_SECRET" not in env and env["RASK_BUS_TOKEN_FILE"].endswith(f"/{table['audience']}/token")
-    assert table["users"][queue_wire.BUS_USER]["serviceAccount"] == f"system:serviceaccount:default:{pod['serviceAccountName']}"
-    assert f"{queue_wire.INBOX_PREFIX}.>" in table["users"][queue_wire.BUS_USER]["subscribe"]
+    assert env["RASK_BUS_USER"] == "maintenance-worker"
+    assert table["users"]["maintenance-worker"]["serviceAccount"] == f"system:serviceaccount:default:{pod['serviceAccountName']}"
+    assert "_INBOX_maintenance-worker.>" in table["users"]["maintenance-worker"]["subscribe"]
 
 
 def test_no_env_var_is_rendered_twice_on_any_workload() -> None:
@@ -432,14 +433,10 @@ def test_every_bus_client_dials_the_bus_the_estate_names_and_the_render_runs_non
     dialled: dict[str, set[str]] = {
         f"stream Job, {phase}": set(re.findall(r'^\s*S="([^"]+)"', script, re.MULTILINE)) for phase, script in chart_render.bus_jobs(docs).items()
     }
-    for _, _, container in chart_render.containers(docs):
-        env = chart_render.env_of(container)
-        for named in ("RASK_BUS_URL", "MAINTENANCE_NATS_URL"):
-            if url := env.get(named):
-                dialled.setdefault(named, set()).add(url)
-    assert dialled == {client: {chart_render.NATS_URL} for client in ("stream Job, declare", "stream Job, retire", "RASK_BUS_URL", "MAINTENANCE_NATS_URL")}, (
-        dialled
-    )
+    for _, name, container in chart_render.containers(docs):
+        if url := chart_render.env_of(container).get("RASK_BUS_URL"):
+            dialled.setdefault(name, set()).add(url)
+    assert dialled == {client: {chart_render.NATS_URL} for client in ("stream Job, declare", "stream Job, retire", "catalog", "worker")}, dialled
 
     bus = sorted(
         f"{workload}/{name} ({container['image']})"

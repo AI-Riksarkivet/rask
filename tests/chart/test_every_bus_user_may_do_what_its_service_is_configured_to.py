@@ -58,11 +58,9 @@ type Users = dict[str, tuple[frozenset[str], frozenset[str]]]
 
 
 def _configured_to_publish(env: dict[str, str]) -> set[str]:
-    """The topics a pod's environment has its service publish."""
+    """The topics a pod's environment has its service publish. Maintenance has none: the catalog publishes its runs."""
     topics: set[str] = set()
     if env.get("LANCE_LINEAGE_EMIT_ENABLED") == "true":
-        topics.add(env["RASK_LINEAGE_TOPIC"])
-    if env.get("MAINTENANCE_LINEAGE_EMIT_ENABLED") == "true":
         topics.add(env["RASK_LINEAGE_TOPIC"])
     if env.get("LANCE_CONTROL_EMIT_ENABLED") == "true":
         topics.add(CONTROL_TOPIC)
@@ -116,8 +114,6 @@ def _own_connection_problems(docs: tuple[dict, ...], users: Users, streams: dict
         for container in (chart_render.pod_template(doc) or {})["spec"]["containers"]:
             env = chart_render.env_of(container)
             workload = f"{doc['kind']}/{doc['metadata']['name']}"
-            if "MAINTENANCE_NATS_URL" in env:
-                problems += _session_problems(doc, container, queue_wire.BUS_USER, sessions)
             user = env.get("RASK_BUS_USER")
             if user is None:
                 continue
@@ -165,8 +161,9 @@ def _lane_problems(docs: tuple[dict, ...], users: Users) -> list[str]:
     Job's user may create one."""
     problems: list[str] = []
     declared = chart_render.bus_consumers(docs)
+    worker = _named(docs, "worker").get("RASK_BUS_USER")
     for stream, name in sorted(declared):
-        puller = queue_wire.BUS_USER if (stream, name) in _WORKERS else None
+        puller = worker if (stream, name) in _WORKERS else None
         if puller is None:
             problems.append(f"the stream Job declares {stream}/{name}, which no service is configured to pull")
             continue

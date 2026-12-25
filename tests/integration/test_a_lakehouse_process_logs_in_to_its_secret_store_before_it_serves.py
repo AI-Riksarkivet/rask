@@ -22,7 +22,8 @@ async def _catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _worker(_monkeypatch: pytest.MonkeyPatch) -> None:
-    await worker.run(MaintenanceSettings.model_validate({"s3_bucket": "b", "nats_url": "nats://bus:4222"}), asyncio.Event())
+    bus = {"RASK_BUS_URL": "nats://bus:4222", "RASK_BUS_USER": "maintenance-worker"}
+    await worker.run(MaintenanceSettings.model_validate({"s3_bucket": "b", "bus": bus}), asyncio.Event())
 
 
 @pytest.mark.parametrize(

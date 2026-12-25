@@ -766,10 +766,6 @@ class Pod(BaseModel):
     def settings(self, url: str, session_seconds: int) -> BusSettings:
         return BusSettings.model_validate(self.env(url, session_seconds))
 
-    def presenting(self, session_seconds: int) -> dict[str, str]:
-        """The part of `env` that maintenance's queue reads. It takes its bus from `MAINTENANCE_NATS_URL`."""
-        return {name: value for name, value in self.env("", session_seconds).items() if name not in ("RASK_BUS_URL", "RASK_BUS_USER")}
-
 
 class Rig:
     """The servers, the signers and the reviewer together, and the pods and clients that connect to them.

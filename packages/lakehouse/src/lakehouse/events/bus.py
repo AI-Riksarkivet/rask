@@ -234,9 +234,14 @@ class BusSettings(BaseSettings):
             raise OSError(f"the token file could not be read: {exc}") from exc
 
     @property
+    def servers(self) -> list[str]:
+        """Each server's address."""
+        return [server.strip() for server in self.url.split(",") if server.strip()]
+
+    @property
     def encrypted(self) -> bool:
         """Whether every server's address is `tls://`."""
-        return all(server.strip().startswith("tls://") for server in self.url.split(",") if server.strip())
+        return all(server.startswith("tls://") for server in self.servers)
 
     def trust(self) -> ssl.SSLContext | None:
         """What the bus's certificate is verified against; `None` for a bus dialled in plaintext.
@@ -307,7 +312,7 @@ async def _open(settings: BusSettings, session: _Session, *, said: set[str], thr
         failed.push_async_callback(_released, client)
         trust = await threads.run(settings.trust)
         await client.connect(
-            servers=[server.strip() for server in settings.url.split(",") if server.strip()],
+            servers=settings.servers,
             # The function and not its value: nats-py calls it on every reconnect, when the kubelet may have replaced the
             # token.
             token=settings.token,

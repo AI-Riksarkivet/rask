@@ -43,7 +43,7 @@ async def test_a_worker_whose_bus_presents_a_new_ca_takes_it_from_the_bundle_its
     """It trusts the CA before too until its process ends."""
     tls, ca = tls_of(tmp_path, "first-ca")
     async with loopback_bus(tls) as bus, Supervisor() as loops:
-        queue = await TaskQueue.connect(bus.url, _presenting(tmp_path, bus, ca), name="maintenance-worker", loops=loops)
+        queue = await TaskQueue.connect(_presenting(tmp_path, bus, ca), loops=loops)
         try:
             bus.tls, replaced = tls_of(tmp_path, "second-ca")
             (tmp_path / "ca.crt").write_bytes(replaced)
@@ -66,7 +66,7 @@ async def test_a_worker_whose_session_the_bus_revokes_ends_its_process(tmp_path:
         ended.append(event)
 
     async with loopback_bus(tls) as bus, Supervisor() as loops:
-        queue = await TaskQueue.connect(bus.url, _presenting(tmp_path, bus, ca), name="maintenance-worker", loops=loops, end=cast("EndProcess", end))
+        queue = await TaskQueue.connect(_presenting(tmp_path, bus, ca), loops=loops, end=cast("EndProcess", end))
         try:
             bus.refuse("User Authentication Revoked")
 

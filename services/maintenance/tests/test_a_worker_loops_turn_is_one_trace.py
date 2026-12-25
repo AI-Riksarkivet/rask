@@ -64,7 +64,8 @@ async def test_each_turn_of_a_workers_loops_is_one_trace_named_after_the_loop(
     monkeypatch.setattr(TaskQueue, "pulled", _pulled)
     for asked in ("enqueue", "schedule_at", "stream_state", "consumer_state"):
         monkeypatch.setattr(TaskQueue, asked, _refused)
-    settings = MaintenanceSettings.model_validate({"s3_bucket": "b", "nats_url": "nats://bus:4222"})
+    bus = {"RASK_BUS_URL": "nats://bus:4222", "RASK_BUS_USER": "maintenance-worker"}
+    settings = MaintenanceSettings.model_validate({"s3_bucket": "b", "bus": bus})
 
     def told(traces: EndedTraces) -> dict[str, tuple[str | None, bool]]:
         """Each trace's name, with how it failed and whether a statement on the database is in it."""

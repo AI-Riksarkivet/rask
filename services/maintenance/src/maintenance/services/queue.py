@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from lakehouse.events.bus import BusSettings, is_dialling, pull
 from lakehouse.process.supervision import EndProcess, Supervisor, end_process
-from maintenance.services.queue_wire import CLAIMS_BUCKET, INBOX_PREFIX, SCHEDULES_STREAM, TASKS_STREAM, HeldKind, Task
+from maintenance.services.queue_wire import CLAIMS_BUCKET, SCHEDULES_STREAM, TASKS_STREAM, HeldKind, Task
 
 
 if TYPE_CHECKING:
@@ -153,25 +153,23 @@ class TaskQueue:
         self._claims: KeyValue | None = None
 
     @classmethod
-    async def connect(cls, url: str, presenting: BusSettings, *, name: str, loops: Supervisor, end: EndProcess = end_process) -> TaskQueue:
-        """Connect as the bus user `name` with this pod's token, and keep reconnecting through any outage.
+    async def connect(cls, bus: BusSettings, *, loops: Supervisor, end: EndProcess = end_process) -> TaskQueue:
+        """Connect as `bus.user` with this pod's token, and keep reconnecting through any outage.
 
-        The bus ends each session after `presenting.session_seconds`. A loop reconnects the same client shortly before, so
+        The bus ends each session after `bus.session_seconds`. A loop reconnects the same client shortly before, so
         the tasks it holds and its subscriptions carry over. nats-py 2.17.0 also reconnects the client by itself from a
         session that ran out. When the bus ends one early, as when it withdraws the user's key, nats-py closes the client
         for good, and the process is ended so that it starts again.
 
         Args:
-            url: The bus.
-            presenting: The token to present, the CA the bus is verified against, and how long a session lasts.
-            name: The bus user to connect as.
+            bus: Where the bus is, who connects and what it presents.
             loops: Keeps the loop that renews the session; if that loop ends, the process does.
             end: Ends the process.
 
         Raises:
             OSError: The CA bundle could not be read. A token that cannot be read is logged and tried again.
         """
-        tls = presenting.trust()
+        tls = bus.trust()
         closing = asyncio.Event()
         clock = asyncio.get_running_loop()
         began = clock.time()
@@ -181,11 +179,11 @@ class TaskQueue:
 
         async def errored(exc: Exception) -> None:
             nonlocal away
-            if tls is not None and presenting.ca_file and isinstance(exc, ssl.SSLCertVerificationError):
+            if tls is not None and bus.ca_file and isinstance(exc, ssl.SSLCertVerificationError):
                 # The bus's CA may have been replaced. nats-py dials with this same context for as long as the process runs,
                 # and a context takes no CA away: the one before stays trusted until the process ends.
                 with suppress(OSError):
-                    tls.load_verify_locations(cafile=presenting.ca_file)
+                    tls.load_verify_locations(cafile=bus.ca_file)
             if held is None or not held.is_connected:
                 if away:
                     return
@@ -202,16 +200,16 @@ class TaskQueue:
                 end("maintenance_bus_closed")
 
         client = await nats.connect(
-            servers=[url],
-            token=presenting.token,
+            servers=bus.servers,
+            token=bus.token,
             tls=tls,
-            tls_handshake_first=url.startswith("tls://"),
-            name=name,
+            tls_handshake_first=bus.encrypted,
+            name=bus.user,
             max_reconnect_attempts=-1,
             reconnect_time_wait=2,
             ping_interval=_PING_INTERVAL,
             max_outstanding_pings=_MAX_OUTSTANDING_PINGS,
-            inbox_prefix=INBOX_PREFIX,
+            inbox_prefix=bus.inbox_prefix,
             error_cb=errored,
             reconnected_cb=reconnected,
             closed_cb=closed,
@@ -223,7 +221,7 @@ class TaskQueue:
         async def renew() -> None:
             nonlocal began
             while True:
-                due = began + presenting.renew_after_seconds - clock.time()
+                due = began + bus.renew_after_seconds - clock.time()
                 if due > 0:
                     await asyncio.sleep(due)
                     continue

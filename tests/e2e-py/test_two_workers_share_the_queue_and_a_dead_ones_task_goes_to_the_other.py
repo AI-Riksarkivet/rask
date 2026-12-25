@@ -63,7 +63,6 @@ from maintenance.services.queue_wire import (
     ARRIVALS_CONSUMER,
     ARRIVALS_STREAM,
     CLAIMS_BUCKET,
-    INBOX_PREFIX,
     SCHEDULES_STREAM,
     STORE_EVENTS_STREAM,
     TASK_CONSUMER,
@@ -85,6 +84,7 @@ pytestmark = pytest.mark.nats_auth
 
 REPO = Path(__file__).resolve().parents[2]
 _WORKER = "maintenance-worker"
+_WORKERS_INBOX = f"_INBOX_{_WORKER}"
 #: Announces each commit on `lineage.events.v1`.
 _CATALOG = "catalog"
 #: Publishes each object write on `store.events`.
@@ -97,7 +97,7 @@ _LONG_SESSION = 3600
 _SHORT_SESSION = 20
 #: Long enough to cover both the renewal and the end of a short session.
 _SIGNERS_AWAY = 15.0
-_RIG_GRANTS = Permissions(publish=("$JS.API.>", "$JS.ACK.>", "maintenance.due.>"), subscribe=("_INBOX.>", "$JS.API.CONSUMER.MSG.NEXT.>", f"{INBOX_PREFIX}.>"))
+_RIG_GRANTS = Permissions(publish=("$JS.API.>", "$JS.ACK.>", "maintenance.due.>"), subscribe=("_INBOX.>", "$JS.API.CONSUMER.MSG.NEXT.>", f"{_WORKERS_INBOX}.>"))
 #: Seconds without a heartbeat after which the bus gives a task to another worker, and seconds between heartbeats. The wait
 #: is short so that a dead worker's task moves while the test runs.
 _ACK_WAIT = 4
@@ -143,8 +143,8 @@ said = logging.StreamHandler(sys.stderr)
 said.setLevel(logging.WARNING)
 logging.getLogger().addHandler(said)
 
-async def main(url: str, max_pass: float) -> None:
-    queue = await TaskQueue.connect(url, BusSettings(), name="maintenance-worker", loops=Supervisor())
+async def main(max_pass: float) -> None:
+    queue = await TaskQueue.connect(BusSettings(), loops=Supervisor())
 
     finish = asyncio.Event()
 
@@ -165,21 +165,21 @@ async def main(url: str, max_pass: float) -> None:
         finish.set()
     await worker.drain([pulling], {_DOOMED_DRAIN})
 
-asyncio.run(main(sys.argv[1], float(sys.argv[2])))
+asyncio.run(main(float(sys.argv[1])))
 """
 #: A process that connects to the bus as a worker does, prints `connected` and keeps the connection.
 _HOLDING = """
-import asyncio, sys
+import asyncio
 from lakehouse.events.bus import BusSettings
 from lakehouse.process.supervision import Supervisor
 from maintenance.services.queue import TaskQueue
 
-async def main(url: str) -> None:
-    await TaskQueue.connect(url, BusSettings(), name="maintenance-worker", loops=Supervisor())
+async def main() -> None:
+    await TaskQueue.connect(BusSettings(), loops=Supervisor())
     print("connected", flush=True)
     await asyncio.sleep(3600)
 
-asyncio.run(main(sys.argv[1]))
+asyncio.run(main())
 """
 
 
@@ -264,7 +264,7 @@ class _Replica:
             ended.append(event)
             raise _Ended(event)
 
-        queue = await TaskQueue.connect(url, pod.settings(url, session_seconds), name=_WORKER, loops=Supervisor(end=closed), end=closed)
+        queue = await TaskQueue.connect(pod.settings(url, session_seconds), loops=Supervisor(end=closed), end=closed)
         return cls(queue, name, runs, ready=ready, ended=ended)
 
     def _end_process(self, event: str, **extra: object) -> NoReturn:
@@ -286,20 +286,19 @@ class _Replica:
         await self._queue.close()
 
 
-def _pods_environment(pod: Pod, session_seconds: int) -> dict[str, str]:
+def _pods_environment(url: str, pod: Pod, session_seconds: int) -> dict[str, str]:
     """The environment for a worker's process, with the pod's bus settings in place of any that the test run has."""
-    inherited = {name: value for name, value in os.environ.items() if not name.startswith("RASK_BUS_")}
-    return {**inherited, **pod.presenting(session_seconds)}
+    return {**os.environ, **pod.env(url, session_seconds)}
 
 
 async def _doomed(url: str, pod: Pod, max_pass_seconds: float) -> asyncio.subprocess.Process:
     """Start a worker in a process of its own, with `max_pass_seconds` as the limit on a pass."""
     return await asyncio.create_subprocess_exec(
-        *(sys.executable, "-c", _DOOMED, url, str(max_pass_seconds)),
+        *(sys.executable, "-c", _DOOMED, str(max_pass_seconds)),
         cwd=REPO,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        env=_pods_environment(pod, _LONG_SESSION),
+        env=_pods_environment(url, pod, _LONG_SESSION),
     )
 
 
@@ -307,11 +306,11 @@ async def _holding(url: str, pod: Pod, log: Path, session_seconds: int) -> async
     """Start a process that only holds a worker's connection to the bus, and that logs to `log`."""
     with log.open("wb") as logged:
         return await asyncio.create_subprocess_exec(
-            *(sys.executable, "-c", _HOLDING, url),
+            *(sys.executable, "-c", _HOLDING),
             cwd=REPO,
             stdout=asyncio.subprocess.PIPE,
             stderr=logged,
-            env=_pods_environment(pod, session_seconds),
+            env=_pods_environment(url, pod, session_seconds),
         )
 
 
@@ -371,11 +370,11 @@ def _replica_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bus: _Bus
     monkeypatch.setenv("MAINTENANCE_S3_WEB_IDENTITY_TOKEN_FILE", str(token))
     monkeypatch.setenv("MAINTENANCE_S3_STS_ENDPOINT", "http://store.example:9000")
     pod = bus.rig.pod(_WORKER)
-    for name, value in pod.presenting(_LONG_SESSION).items():
+    for name, value in pod.env(bus.rig.url, _LONG_SESSION).items():
         monkeypatch.setenv(name, value)
     settings = MaintenanceSettings.model_validate(
         {
-            **{"s3_bucket": "b", "nats_url": bus.rig.url, "drain_seconds": 5},
+            **{"s3_bucket": "b", "drain_seconds": 5},
             **{"task_heartbeat_seconds": _HEARTBEAT, "task_ack_wait_seconds": _ACK_WAIT, "task_max_deliver": _MAX_DELIVER},
         }
     )
@@ -484,8 +483,7 @@ class _Bus:
 
     async def queue(self, url: str | None = None, *, session_seconds: int = _LONG_SESSION) -> TaskQueue:
         """A worker's connection to the queue, signed in with the token of a pod of its own."""
-        target = url or self.rig.url
-        return await TaskQueue.connect(target, self.rig.pod(_WORKER).settings(target, session_seconds), name=_WORKER, loops=Supervisor())
+        return await TaskQueue.connect(self.rig.pod(_WORKER).settings(url or self.rig.url, session_seconds), loops=Supervisor())
 
     async def client(self, user: str, **kwargs: Any) -> Client:
         return await self.rig.client(user, **kwargs)
@@ -897,7 +895,7 @@ async def test_a_late_ack_that_frees_a_live_passs_task_lets_no_second_pass_of_it
         if msg.subject.endswith(f".{_uuid_of('fenced')}"):
             deliveries.append(msg)
 
-    await rig.nc.subscribe(f"{INBOX_PREFIX}.>", cb=delivered)
+    await rig.nc.subscribe(f"{_WORKERS_INBOX}.>", cb=delivered)
     await rig.settle()
     runs = _Runs()
     release = runs.held["fenced"] = asyncio.Event()
@@ -1602,7 +1600,7 @@ async def test_an_ended_tasks_next_try_is_held_a_recheck_out(fleet: _Fleet, monk
 async def test_a_message_on_the_queue_that_is_no_task_is_ended_without_running(fleet: _Fleet, maintenance_metrics: Measured) -> None:
     runs: list[float] = []
     await _failing_worker(fleet, RuntimeError, runs)
-    writer = await fleet.client(_WORKER, inbox=INBOX_PREFIX)
+    writer = await fleet.client(_WORKER, inbox=_WORKERS_INBOX)
 
     await writer.nc.publish("maintenance.task.table.garbage", b"no task")
     await writer.settle()

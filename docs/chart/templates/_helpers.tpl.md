@@ -105,10 +105,8 @@ store.
 ## `{{- define "lance.busEnv" -}}`
 
 How a service connects to the bus: the address, the bus user and the file of the token it presents. The render refuses a
-user with no inbox of its own, `_INBOX_<user>`, because it would never receive the acknowledgement of a publish.
-
-With an empty user only the token, session and CA settings are rendered. Maintenance uses that form, since it publishes
-nothing itself.
+user with no inbox of its own, `_INBOX_<user>`, because no reply would reach it: neither the acknowledgement of a
+publish nor a message it pulls.
 
 ## `{{- define "lance.busSessionSeconds" -}}`
 

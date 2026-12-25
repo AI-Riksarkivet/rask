@@ -11,7 +11,6 @@ from fastapi.concurrency import run_in_threadpool
 from lance_namespace import LanceNamespaceError
 
 from lakehouse.database import Database
-from lakehouse.events.bus import BusSettings
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.governed.secrets import SecretStore
 from lakehouse.process.supervision import EndProcess, Supervisor, end_process
@@ -26,7 +25,7 @@ from maintenance.services.drift_counts import read_counts
 from maintenance.services.orphan_check import FLOOR, run_orphan_check
 from maintenance.services.queue import QueueUnavailableError, TaskQueue
 from maintenance.services.queue_sampler import ARRIVALS_SAMPLED, SAMPLE_SECONDS, SAMPLED_CONSUMERS, create_unsampled_series, sample_queue
-from maintenance.services.queue_wire import BUS_USER, Task, TaskKind
+from maintenance.services.queue_wire import Task, TaskKind
 from maintenance.services.queue_worker import Worker
 from maintenance.services.reconcile import CATEGORIES
 from maintenance.services.store_events import StoreEvents
@@ -95,10 +94,10 @@ async def connected_queue(settings: MaintenanceQueue, loops: Supervisor) -> Asyn
     Raises:
         OSError: The bus's CA bundle could not be read.
     """
-    if not settings.nats_url:
+    if not settings.bus.url:
         yield None
         return
-    queue = await TaskQueue.connect(settings.nats_url, BusSettings(), name=BUS_USER, loops=loops)
+    queue = await TaskQueue.connect(settings.bus, loops=loops)
     try:
         yield queue
     finally:

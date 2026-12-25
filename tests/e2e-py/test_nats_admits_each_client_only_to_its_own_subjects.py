@@ -186,8 +186,8 @@ def _data_grants_beyond_the_publishers(table: dict[str, Permissions]) -> list[st
 
 
 def _services(docs: tuple[dict, ...]) -> list[str]:
-    """The bus users that the rendered chart's containers connect as."""
-    return sorted({env["RASK_BUS_USER"] for _, _, container in containers(docs) if "RASK_BUS_USER" in (env := env_of(container))})
+    """The bus users that the rendered chart's containers publish events as. `OTHER_CLIENTS` publish none."""
+    return sorted({env["RASK_BUS_USER"] for _, _, container in containers(docs) if "RASK_BUS_USER" in (env := env_of(container))} - OTHER_CLIENTS)
 
 
 def _lane_event(**data: str) -> CloudEvent:

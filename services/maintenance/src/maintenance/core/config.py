@@ -152,8 +152,8 @@ class MaintenanceQueue(BaseSettings):
     The chart creates the streams and their durable consumers. The worker creates nothing.
     """
 
-    #: The bus the worker connects to. Empty runs no worker.
-    nats_url: str = Field(default="", alias="MAINTENANCE_NATS_URL")
+    #: The message bus the queue is on. Without its address no worker runs.
+    bus: BusSettings = Field(default_factory=BusSettings)
     #: How often a running task tells JetStream it is still being worked on. Keep it well under `task_ack_wait_seconds`, or
     #: a long pass is handed to a second replica while the first still runs it.
     task_heartbeat_seconds: float = Field(default=20.0, gt=0, alias="MAINTENANCE_TASK_HEARTBEAT_SECONDS")
@@ -208,13 +208,6 @@ class MaintenanceQueue(BaseSettings):
     def max_seconds_by_kind(self) -> dict[str, float]:
         """The bound of each task kind that has its own. `max_pass_seconds` bounds the others."""
         return {"orphans": self.orphan_check_max_seconds, "audit": self.audit_max_seconds, "scan": self.scan_max_seconds}
-
-    @model_validator(mode="after")
-    def _a_bus_needs_the_pods_token(self) -> Self:
-        """Refuse a bus address without the token the worker proves itself with there."""
-        if self.nats_url and not BusSettings().token_file:
-            raise ValueError("MAINTENANCE_NATS_URL needs the pod's token for the bus (RASK_BUS_TOKEN_FILE): the worker presents nothing else there")
-        return self
 
 
 class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCatalogDoor, MaintenanceQueue, BaseSettings):

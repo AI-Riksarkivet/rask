@@ -103,6 +103,10 @@ in `CLAUDE.md`. Add a line when a trap costs a session, and delete one when the 
   `tests/e2e-py/conftest.py` ("unrecognized arguments"); a flag with no value is unaffected. `scripts/e2e_live.sh`
   roots a pathless run at `tests/e2e-py` (XC-090, 2026-10-17).
 - **A CI gate no local gate mirrors goes red unnoticed.** Rows land straight on `main`, so `dagger call charts` (ms-charts) failed on every push from LH-063 to XC-092: its render args lacked the `auth.oidc.connectors` LH-063's guard began to require. A change that adds a render guard runs `dagger call charts` locally before it lands (XC-095, 2026-10-17). Checked by `scripts/every_ci_lane_has_a_make_target.py` (`make lint`): every `dagger call` in `ci.yml` is a make target (`make charts`, `make ci-lint`, …).
+- **The estate's bus speaks TLS, and a CI lane's does not.** The raise of nats-py to 2.17.0 passed the whole suite, the
+  nats-auth lane and its live read-back, and kept maintenance off the bus on every install whose address is `nats://`: the
+  client was handed a trust store there, which 2.16.0 ignored and 2.17.0 takes as a demand for TLS. A change to a client of
+  the bus also runs `make install-from-empty` before the push (measured 2026-12-25).
 - **A pinned pre-release store can refuse a valid request.** RustFS 1.0.0-alpha.60, the governed Dagger lanes' store,
   answered pyarrow 25's multipart `UploadPart` with `XAmzContentSHA256Mismatch`, so the catalog's boot write of a
   protection record failed, and `governance-chain` was red on every

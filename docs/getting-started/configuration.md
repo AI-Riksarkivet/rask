@@ -34,13 +34,13 @@ The catalog's own settings carry the `LANCE_` prefix, and a setting every lakeho
 | `RASK_LINEAGE_TOPIC` | The topic the announcement is published on, on the catalog's own connection to the bus (`RASK_BUS_URL`). The bus is the only transport: emission switched on with no bus named is refused at start. |
 | `LANCE_CONTROL_EMIT_ENABLED` | Broadcast the catalog's control-plane mutations on `catalog.control.v1`. |
 
-## The bus (every service that publishes)
+## The bus (every service)
 
 Declared once in `packages/lakehouse/src/lakehouse/events/bus.py`:
 
 | Variable | Purpose |
 |---|---|
-| `RASK_BUS_URL` | The NATS JetStream address a service publishes its events to, on a connection of its own; empty for a stack with no bus. |
+| `RASK_BUS_URL` | The NATS JetStream address a service connects to, on a connection of its own: the catalog publishes its events there, and maintenance's worker takes its tasks from it. Empty for a stack with no bus, where the worker does not start. |
 | `RASK_BUS_USER` | The bus user it connects as: the name it asks the bus's signer for a session under, and its replies arrive under `_INBOX_<user>`. |
 | `RASK_BUS_TOKEN_FILE` | The file the kubelet keeps the pod's ServiceAccount token (audience `nats.auth.audience`) in. Required with `RASK_BUS_URL`. The pod holds no other bus credential: each connect presents the token the file holds then. |
 | `RASK_BUS_SESSION_SECONDS` | How long the bus keeps a session before it ends it (default 300, at least 20). The service asks for a new session shortly before. |

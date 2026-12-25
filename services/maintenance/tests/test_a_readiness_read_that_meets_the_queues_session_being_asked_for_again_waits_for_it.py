@@ -22,6 +22,10 @@ from maintenance.services import tasks
 from maintenance.services.queue import QueueUnavailableError, TaskQueue
 
 
+#: The bus of a worker whose client is a double, so nothing dials it.
+_BUS = {"RASK_BUS_URL": "nats://bus:4222", "RASK_BUS_USER": "maintenance-worker"}
+
+
 @pytest.mark.parametrize(
     ("back_after", "answers"),
     [
@@ -40,10 +44,10 @@ async def test_a_readiness_read_waits_for_a_connection_that_is_reconnecting(
     token.write_text("the-pods-token")
     ca_file.write_bytes(ca)
     async with loopback_bus(tls) as bus, Supervisor() as loops:
-        presenting = BusSettings.model_validate(
+        settings = BusSettings.model_validate(
             {"RASK_BUS_URL": bus.url, "RASK_BUS_USER": "maintenance-worker", "RASK_BUS_TOKEN_FILE": str(token), "RASK_BUS_CA_FILE": str(ca_file)}
         )
-        queue = await TaskQueue.connect(bus.url, presenting, name="maintenance-worker", loops=loops)
+        queue = await TaskQueue.connect(settings, loops=loops)
         try:
             bus.answering.clear()
             bus.cut()
@@ -83,7 +87,7 @@ async def test_a_renewal_that_fails_ends_the_process_as_a_kept_loop_does(monkeyp
         raise _Ended(event)
 
     async with Supervisor(end=end) as loops:
-        queue = await TaskQueue.connect("nats://bus:4222", BusSettings(), name="maintenance-worker", loops=loops)
+        queue = await TaskQueue.connect(BusSettings.model_validate(_BUS), loops=loops)
         async with asyncio.timeout(5):
             while not ended and not client.force_reconnect.await_count:
                 await asyncio.sleep(0.01)
@@ -119,7 +123,7 @@ async def test_a_renewal_that_fails_while_the_worker_drains_ends_nothing(monkeyp
     monkeypatch.setattr(TaskQueue, "pulled", _nothing_pulled)
     monkeypatch.setattr(TaskQueue, "stream_state", _unanswered)
     monkeypatch.setattr(TaskQueue, "consumer_state", _unanswered)
-    settings = MaintenanceSettings.model_validate({"s3_bucket": "b", "nats_url": "nats://bus:4222"})
+    settings = MaintenanceSettings.model_validate({"s3_bucket": "b", "bus": _BUS})
     ended: list[tuple[str, object]] = []
 
     def end(event: str, **extra: object) -> NoReturn:
