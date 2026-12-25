@@ -21,7 +21,7 @@ from catalog.api.authz.decisions import (
 )
 from catalog.api.authz.grant_authority import admit_the_declaring_identity, authorize_grant, authorize_revoke
 from catalog.api.authz.objects import resolve_rung, rung_label, rung_on
-from catalog.api.authz.request_reads import batch_ids, json_body_or_400, skips_what_is_absent
+from catalog.api.authz.request_reads import batch_ids, declines_credentials, json_body_or_400, skips_what_is_absent
 from catalog.api.authz.rungs import (
     BATCH_OWNER_OPS,
     BATCH_PATHS,
@@ -32,6 +32,7 @@ from catalog.api.authz.rungs import (
     REVOKE_SUFFIX,
     ROOT_READ_SUFFIXES,
     TRANSACTION_SUFFIXES,
+    VEND_TIER_RUNGS,
     action_relation,
     create_parent_rung,
     resource_for,
@@ -250,8 +251,11 @@ async def _decide_on_object(request: Request, context: AuthzContext, resolver: R
         raise
     rung = rung_on(relation, fga_type, segments, suffix=suffix)
     skips = fga_type == "namespace" and suffix == "drop" and await skips_what_is_absent(request)
+    # A describe that offers a credential asks this next (`write_doors.spec_vend_tier`), so both are asked in one call.
+    offers = fga_type == "table" and suffix == "describe" and context.settings.vending_mode != "mode_b" and not await declines_credentials(request)
+    beside = VEND_TIER_RUNGS["write"] if offers else None
     try:
-        await require_rung(client, resolver, user=token.subject, rung=rung, absent_succeeds=skips)
+        await require_rung(client, resolver, user=token.subject, rung=rung, absent_succeeds=skips, beside=beside)
     except NamespaceNotFoundError:
         if not skips:
             raise

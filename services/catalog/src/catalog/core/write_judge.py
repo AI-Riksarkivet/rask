@@ -85,7 +85,7 @@ class Write(BaseModel):
 
 
 class Judgement(BaseModel):
-    """An allowed write, and whether a namespace above its table requires a run."""
+    """An allowed write, and whether it had to name a run. A write that adds no data to its namespace never has to."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -135,7 +135,15 @@ async def requires_run(properties: NamespaceProperties, namespace: Sequence[str]
     return False
 
 
-async def judge(op: Write, *, caller: str, check: RungCheck | None, inputs: InputsCheck, properties: NamespaceProperties) -> Judgement:
+async def judge(
+    op: Write,
+    *,
+    caller: str,
+    check: RungCheck | None,
+    inputs: InputsCheck,
+    properties: NamespaceProperties,
+    admits: Callable[[], Awaitable[None]],
+) -> Judgement:
     """Allow `op` or refuse it with the spec's error, and audit the run rule's decision.
 
     Args:
@@ -143,10 +151,13 @@ async def judge(op: Write, *, caller: str, check: RungCheck | None, inputs: Inpu
         caller: The caller's subject, for the audit.
         check: Asks for the grant; `None` when authorization is off.
         inputs: Judges the inputs the run names.
-        properties: Reads a namespace's properties. Called only once every grant the write asks is held.
+        properties: Reads a namespace's properties. Called only once every grant the write asks is held, and only for a
+            write the run rule can refuse.
+        admits: Raises where the warehouse takes no write. Called once every grant is held, since its refusal tells the
+            warehouse's status, and before the audit, so that a write it refuses is not recorded as allowed.
 
     Raises:
-        PermissionDeniedError: The caller lacks a grant the write asks.
+        PermissionDeniedError: The caller lacks a grant the write asks, or `admits` refused it.
         UnauthenticatedError: Nobody is signed in and authorization is on.
         InvalidInputError: The write breaks the run rule, or names an input the caller may not read.
         UnsupportedOperationError: The door cannot carry the run the rule requires.
@@ -156,7 +167,8 @@ async def judge(op: Write, *, caller: str, check: RungCheck | None, inputs: Inpu
         for rung in (op.rung, op.also):
             if rung is not None:
                 await check(rung)
-    required = await _requires_run_for(properties, op.table)
+    await admits()
+    required = await _requires_run_for(properties, op.table) if _adds_data(op) else False
     try:
         await _judge_under_the_run_rule(op, required=required, inputs=inputs, properties=properties)
     except InvalidInputError, UnsupportedOperationError:
@@ -165,6 +177,13 @@ async def judge(op: Write, *, caller: str, check: RungCheck | None, inputs: Inpu
         raise
     audit(AuditAction.WRITE_JUDGE, AuditOutcome.ALLOW, subject=caller, resource=op.obj, op=op.op, requires_run=str(required).lower())
     return Judgement(requires_run=required)
+
+
+def _adds_data(op: Write) -> bool:
+    """Whether `op` adds data to the namespace of its table. A rename does when it moves the table there from another."""
+    if op.moved_from:
+        return op.moved_from[:-1] != op.table[:-1]
+    return op.op in STAMPING_DOORS or op.op in UNSTAMPABLE_DATA_DOORS
 
 
 async def _judge_under_the_run_rule(op: Write, *, required: bool, inputs: InputsCheck, properties: NamespaceProperties) -> None:

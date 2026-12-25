@@ -3,8 +3,6 @@
 from collections.abc import Mapping
 from uuid import UUID
 
-from fastapi.concurrency import run_in_threadpool
-
 from catalog.api.authz import write_doors
 from catalog.api.dependencies import Resolver
 from catalog.api.security import Caller
@@ -13,10 +11,9 @@ from catalog.core.lineage_emit import LineageEmitter, UuidReader, emit_write_eve
 from catalog.core.run_context import RunContext, RunInput
 from catalog.services import provenance
 from catalog.services.table_claims import DoorTable
-from catalog.services.tables import versions
+from catalog.services.tables.versions import CommitReadback
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
-from lakehouse.storage.options import StorageOptions
 
 
 def door_stamp(token: Caller | None, operation: str, run: RunContext | None = None) -> dict[str, str]:
@@ -37,7 +34,7 @@ async def declare_inputs(*, database: Database, resolver: Resolver, run: RunCont
     """Have `table` record the inputs `run` names as the provenance of its next commit.
 
     Returns:
-        The inputs, each keyed by its table's uuid, to pass to `emit_measured_write`; empty for a run that names none.
+        The inputs, each keyed by its table's uuid, to pass to `emit_committed_write`; empty for a run that names none.
 
     Raises:
         InvalidInputError: A declared input names no table.
@@ -48,36 +45,31 @@ async def declare_inputs(*, database: Database, resolver: Resolver, run: RunCont
     return declared
 
 
-async def emit_measured_write(
+async def emit_committed_write(
     emitter: LineageEmitter,
     segments: list[str],
     *,
     table: DoorTable,
-    so: StorageOptions,
     token: Caller | None,
     operation: str,
-    pin_version: int | None,
+    readback: CommitReadback,
     branch: str | None,
     uuids: UuidReader,
     run: RunContext | None = None,
     declared: Mapping[str, RunInput] | None = None,
     commits_rows: bool = False,
 ) -> None:
-    """Read back the version and schema a write committed, and announce the write.
-
-    The write is committed already, so a read-back that fails leaves the version or the schema out of the event and does
-    not fail the request.
+    """Announce a write that is committed.
 
     Args:
         emitter: The lineage emitter.
         segments: The table's name.
         table: The table the endpoint resolved. The event names its uuid and location: the name may lead to another
             table by now.
-        so: The storage options.
         token: The caller, named as the author.
         operation: The operation the event names.
-        pin_version: The version the write committed, or `None` where it could not be told. The latest version is no
-            answer, since it may be another writer's commit.
+        readback: What the write answered about its commit. A new read of the table would show the latest version, which
+            may be another writer's.
         branch: The branch the write committed to, or `None` for main. A branch counts its own versions.
         uuids: Reads the uuid of the table's namespace.
         run: The run the writer named.
@@ -85,10 +77,6 @@ async def emit_measured_write(
             named by its uuid.
         commits_rows: Whether the commit added rows. A first version that does is announced as a write.
     """
-    # A request may name main; the event records main as no branch.
-    ref = version_retention.recorded_branch(branch)
-    readback = await run_in_threadpool(versions.read_version_and_schema, table.location, so, segments, judge=table.judge, pin_version=pin_version, branch=ref)
-    identifier = await run_in_threadpool(versions.branch_identifier, table.location, so, segments, branch=ref) if ref is not None else None
     await emit_write_event(
         emitter,
         segments,
@@ -99,9 +87,10 @@ async def emit_measured_write(
         known=await uuids.table(segments, location=table.location, uuid=table.resolved.uuid),
         schema_fields=readback.schema_fields,
         source_uri=readback.uri,
-        branch=ref,
+        # A request may name main; the event records main as no branch.
+        branch=version_retention.recorded_branch(branch),
         # A branch deleted and made again counts from the start, so its name and a version could mean two commits.
-        branch_identifier=identifier,
+        branch_identifier=readback.branch_identifier,
         inputs=run_inputs(run, judged=declared),
         run=run,
         commits_rows=commits_rows,

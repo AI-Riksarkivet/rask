@@ -1,7 +1,7 @@
 """A table's columns and metadata: add, alter and drop columns, and its schema-level and field metadata."""
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, cast
 
 import lance
@@ -23,9 +23,9 @@ from catalog.core import json_arrow, provenance_guard
 from catalog.core.expression_bounds import Built
 from catalog.core.expression_reads import rows_a_batch_building
 from catalog.core.lance_refusals import column_op
-from catalog.core.version_retention import recorded_branch
 from catalog.services import table_claims
 from catalog.services.tables.commits import captured, commit_stamped, commit_stamped_keeping_labels
+from catalog.services.tables.versions import CommitReadback
 from lakehouse.storage.options import StorageOptions
 
 
@@ -41,11 +41,20 @@ __all__ = [
 
 
 def add_columns(
-    table: table_claims.DoorTable, so: StorageOptions, req: AlterTableAddColumnsRequest, *, built: Sequence[Built], transaction_properties: dict[str, str]
-) -> AlterTableAddColumnsResponse:
+    table: table_claims.DoorTable,
+    so: StorageOptions,
+    req: AlterTableAddColumnsRequest,
+    *,
+    built: Sequence[Built],
+    transaction_properties: dict[str, str],
+    judge_copies: Callable[[lance.LanceDataset], None] | None = None,
+) -> tuple[AlterTableAddColumnsResponse, CommitReadback]:
     """Add columns whose values are computed once from SQL expressions, in one commit.
 
-    `built` is what `refuse_unbounded_expressions` answered for the expressions.
+    Return the response with what the commit's event says, as every function here that commits does.
+
+    `built` is what `refuse_unbounded_expressions` answered for the expressions. `judge_copies` is called with each version
+    planned on, before any of its rows is read, and what it raises refuses the request.
 
     Raises:
         UnsupportedOperationError: An entry declares a `virtual_column` or a `computed` column, even beside an expression.
@@ -66,20 +75,20 @@ def add_columns(
         raise InvalidInputError(f"add_columns names each new column once, but names {twice} more than once")
     transforms = {column.name: column.expression for column in columns if column.expression}
     dataset = table.open(so, branch=req.branch)
-    batch_rows = rows_a_batch_building(dataset, "new_columns", built)
     with column_op("add_columns", dataset.schema.names):
-        version, _ = commit_stamped(
+        landed = commit_stamped(
             table,
             so,
             transaction_properties,
-            plan=captured(table, so, lambda handle: _add(handle, transforms, batch_rows=batch_rows), branch=req.branch),
+            plan=captured(table, so, lambda handle: _add(handle, transforms, built=built), branch=req.branch, measure=judge_copies),
             branch=req.branch,
             opened=dataset,
         )
-    return AlterTableAddColumnsResponse(version=version)
+    return AlterTableAddColumnsResponse(version=landed.version), landed.readback
 
 
-def _add(handle: lance.LanceDataset, transforms: dict[str, str], *, batch_rows: int) -> None:
+def _add(handle: lance.LanceDataset, transforms: dict[str, str], *, built: Sequence[Built]) -> None:
+    batch_rows = rows_a_batch_building(handle, "new_columns", built)
     try:
         handle.add_columns(transforms, batch_size=batch_rows)
     except RuntimeError:
@@ -91,7 +100,7 @@ def _add(handle: lance.LanceDataset, transforms: dict[str, str], *, batch_rows: 
 
 def alter_columns(
     table: table_claims.DoorTable, so: StorageOptions, req: AlterTableAlterColumnsRequest, *, transaction_properties: dict[str, str]
-) -> AlterTableAlterColumnsResponse:
+) -> tuple[AlterTableAlterColumnsResponse, CommitReadback]:
     """Rename columns, change their type or change whether they may be null, in one commit.
 
     Raises:
@@ -123,21 +132,21 @@ def alter_columns(
         handle.alter_columns(*(cast("Iterable[AlterColumn]", alteration) for alteration in alterations))
 
     with column_op("alter_columns", schema.names):
-        version, _ = commit_stamped_keeping_labels(
+        landed = commit_stamped_keeping_labels(
             table, so, transaction_properties, plan=captured(table, so, alter, branch=req.branch), branch=req.branch, opened=dataset
         )
-    return AlterTableAlterColumnsResponse(version=version)
+    return AlterTableAlterColumnsResponse(version=landed.version), landed.readback
 
 
 def drop_columns(
     table: table_claims.DoorTable, so: StorageOptions, req: AlterTableDropColumnsRequest, *, transaction_properties: dict[str, str]
-) -> AlterTableDropColumnsResponse:
+) -> tuple[AlterTableDropColumnsResponse, CommitReadback]:
     """Drop the named columns, in one commit."""
     columns = list(req.columns or [])
     dataset = table.open(so, branch=req.branch)
     provenance_guard.refuse_provenance_drop(dataset.schema, columns)
     with column_op("drop_columns", dataset.schema.names):
-        version, _ = commit_stamped_keeping_labels(
+        landed = commit_stamped_keeping_labels(
             table,
             so,
             transaction_properties,
@@ -145,7 +154,7 @@ def drop_columns(
             branch=req.branch,
             opened=dataset,
         )
-    return AlterTableDropColumnsResponse(version=version)
+    return AlterTableDropColumnsResponse(version=landed.version), landed.readback
 
 
 def filter_internal_metadata(metadata: dict[str, str]) -> dict[str, str]:
@@ -172,20 +181,19 @@ def update_schema_metadata(
     *,
     branch: str | None = None,
     transaction_properties: dict[str, str],
-) -> tuple[dict[str, str], int]:
+) -> tuple[dict[str, str], CommitReadback]:
     """Merge `values` into the table's metadata. A `None` value deletes its key, and a key left out stays as it is.
 
     Do not make this a replace: the map a caller has read lacks the platform's reserved keys, so replacing with it would
     delete them. This function does not refuse a reserved key in `values`; the caller must.
 
     Returns:
-        The metadata after the update, without the reserved keys, and the version it committed.
+        The metadata after the update, without the reserved keys, and what the commit's event says.
     """
-    version, _ = commit_stamped(
+    landed = commit_stamped(
         table, so, transaction_properties, plan=captured(table, so, lambda handle: handle.update_schema_metadata(values), branch=branch), branch=branch
     )
-    committed = table.open_unchecked(so, version=version, branch=recorded_branch(branch))
-    return user_schema_metadata(committed.schema), version
+    return user_schema_metadata(landed.table_schema), landed.readback
 
 
 def update_field_metadata(
@@ -195,7 +203,7 @@ def update_field_metadata(
     *,
     branch: str | None = None,
     transaction_properties: dict[str, str],
-) -> UpdateFieldMetadataResponse:
+) -> tuple[UpdateFieldMetadataResponse, CommitReadback]:
     """Merge or replace the metadata of fields, in one commit.
 
     Args:
@@ -207,7 +215,8 @@ def update_field_metadata(
         transaction_properties: Properties to store with the commit.
 
     Returns:
-        The version it committed, and for each path the metadata the request set.
+        The response, with the version committed and the metadata the request set on each path, and what the commit's event
+        says.
 
     Raises:
         TableColumnNotFoundError: A path names no field.
@@ -219,7 +228,7 @@ def update_field_metadata(
     replacing = {path for path, entry in entries.items() if entry.get("replace")}
     dataset = table.open(so, branch=branch)
     with column_op("update_field_metadata", dataset.schema.names):
-        version, _ = commit_stamped(
+        landed = commit_stamped(
             table,
             so,
             transaction_properties,
@@ -229,7 +238,7 @@ def update_field_metadata(
         )
     # The response model takes no null, so deleted keys are left out.
     fields = {path: {k: v for k, v in meta.items() if v is not None} for path, meta in field_updates.items()}
-    return UpdateFieldMetadataResponse(version=version, fields=fields)
+    return UpdateFieldMetadataResponse(version=landed.version, fields=fields), landed.readback
 
 
 def _apply_field_metadata(handle: lance.LanceDataset, field_updates: dict[str, dict[str, str | None]], *, replacing: set[str]) -> None:

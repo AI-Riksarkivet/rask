@@ -42,20 +42,19 @@ from catalog.core.namespace import disarm_commit_path_cleanup
 from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY, OPERATION_PROPERTY
 from catalog.core.version_retention import recorded_branch
 from catalog.core.write_load import rows_take
-from catalog.services import commit_attempts, commit_authors, committed_files, table_claims
-from catalog.services.cast_size import bytes_after_cast, bytes_in_rows, value_lengths
+from catalog.services import commit_attempts, commit_authors, commit_rows, committed_files, table_claims
+from catalog.services.cast_size import arrays_in, bytes_after_cast, bytes_in_rows, value_lengths
 from catalog.services.commit_attempts import Ending, WrittenBy
 from catalog.services.tables.commits import KeyFence, NothingStaged, captured, commit_stamped, writing_data
 from catalog.services.tables.rewrite_bounds import refuse_a_merge_past_the_budget, refuse_an_update_past_the_budget
-from catalog.services.tables.versions import commit_ref_key
-from lakehouse.arrow_ipc import ArrowBodyError, ArrowBodyTooLargeError, decode_arrow_body, encode_arrow_stream
+from catalog.services.tables.versions import CommitReadback, identifier_to_commit_to, readback_of
+from lakehouse.arrow_ipc import COUNTED_PER_ARRAY, ArrowBodyError, ArrowBodyTooLargeError, decode_arrow_body
 from lakehouse.lancekit import auto_cleanup
 from lakehouse.storage.options import StorageOptions
 
 
 __all__ = [
     "SYSTEM_INDICES",
-    "coerce_insert_arrow",
     "delete_from_table",
     "drop_index",
     "insert_into_table",
@@ -118,8 +117,7 @@ def read_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
     try:
         rows = decode_arrow_body(data, max_bytes=max_bytes, before_decoding=before_decoding)
         # Views let every row name one value, and Lance writes it for each.
-        written = unpacked + sum(bytes_in_rows(column) - column.nbytes for column in rows.columns)
-        written += sum(_counted_for_blobs(field, chunk) for field, column in zip(rows.schema, rows.columns, strict=True) for chunk in column.chunks)
+        written = unpacked + sum(bytes_in_rows(column) - column.nbytes for column in rows.columns) + _counted_for_all_blobs(rows)
         if written > max_bytes:
             raise ArrowBodyTooLargeError(
                 f"its rows take {written:,} bytes when each holds its own value and each blob its descriptor, over the {max_bytes:,}-byte limit on a body"
@@ -141,6 +139,15 @@ def read_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
 def _beginning(text: str) -> str:
     """As much as a refusal repeats of a caller's text, which can be as long as the body."""
     return text if len(text) <= _QUOTED_CHARACTERS else f"{text[:_QUOTED_CHARACTERS]}…"
+
+
+def _counted_for_arrays(column: pa.ChunkedArray, data_type: pa.DataType) -> int:
+    """What the arrays of `column` as `data_type` count for beside their values, as a body's own do when it is read."""
+    return COUNTED_PER_ARRAY * int(column.num_chunks) * arrays_in(data_type)
+
+
+def _counted_for_all_blobs(rows: pa.Table) -> int:
+    return sum(_counted_for_blobs(field, chunk) for field, column in zip(rows.schema, rows.columns, strict=True) for chunk in column.chunks)
 
 
 def _counted_for_blobs(field: pa.Field, values: pa.Array) -> int:
@@ -332,11 +339,21 @@ def _json_values(path: str, values: pa.Array) -> Iterator[tuple[str, pa.Extensio
 
 
 def update_table(
-    table: table_claims.DoorTable, so: StorageOptions, req: UpdateTableRequest, *, transaction_properties: dict[str, str], fence: KeyFence | None = None
-) -> UpdateTableResponse:
-    """Set columns of the matching rows to SQL expressions.
+    table: table_claims.DoorTable,
+    so: StorageOptions,
+    req: UpdateTableRequest,
+    *,
+    transaction_properties: dict[str, str],
+    judge_copies: Callable[[lance.LanceDataset], None] | None = None,
+    fence: KeyFence | None = None,
+) -> tuple[UpdateTableResponse, CommitReadback | None]:
+    """Set columns of the matching rows to SQL expressions, and return the response with what the commit's event says.
 
-    If no row matches, nothing is committed: the response has `updated_rows` 0 and the version that was read.
+    If no row matches, nothing is committed: the response has `updated_rows` 0 and the version that was read, and the rest
+    is `None`.
+
+    `judge_copies` is called with each version planned on, before the rows that match are counted, since a refusal for
+    their size tells how large the values are. What it raises refuses the request.
 
     Raises:
         CommittedUnderKey: An earlier request with the same idempotency key has made this update.
@@ -360,6 +377,8 @@ def update_table(
         return handle.update(updates, where=where)
 
     def matched(handle: lance.LanceDataset) -> int:
+        if judge_copies is not None:
+            judge_copies(handle)
         refuse_a_scan_past_the_budget(handle, "predicate", condition)
         rows = int(handle.count_rows(filter=where) if where else handle.count_rows())
         refuse_an_update_past_the_budget(handle, rows, values)
@@ -367,7 +386,7 @@ def update_table(
 
     try:
         with caller_sql("invalid update expression or predicate"):
-            version, updated = commit_stamped(
+            landed = commit_stamped(
                 table,
                 so,
                 transaction_properties,
@@ -382,14 +401,14 @@ def update_table(
     except NothingStaged as unchanged:
         if unchanged.measured != 0:
             raise
-        return UpdateTableResponse(updated_rows=0, version=unchanged.version)
-    return UpdateTableResponse(updated_rows=updated or 0, version=version)
+        return UpdateTableResponse(updated_rows=0, version=unchanged.version), None
+    return UpdateTableResponse(updated_rows=landed.measured or 0, version=landed.version), landed.readback
 
 
 def delete_from_table(
     table: table_claims.DoorTable, so: StorageOptions, req: DeleteFromTableRequest, *, transaction_properties: dict[str, str], fence: KeyFence | None = None
-) -> DeleteFromTableResponse:
-    """Delete the matching rows.
+) -> tuple[DeleteFromTableResponse, CommitReadback]:
+    """Delete the matching rows, and return the response with what the commit's event says.
 
     Raises:
         CommittedUnderKey: An earlier request with the same idempotency key has made this delete.
@@ -404,7 +423,7 @@ def delete_from_table(
         refuse_a_scan_past_the_budget(handle, "predicate", condition)
 
     with caller_sql("invalid delete predicate"):
-        version, _ = commit_stamped(
+        landed = commit_stamped(
             table,
             so,
             _with_answer(transaction_properties, {}),
@@ -412,7 +431,7 @@ def delete_from_table(
             branch=req.branch,
             fence=fence,
         )
-    return DeleteFromTableResponse(version=version)
+    return DeleteFromTableResponse(version=landed.version), landed.readback
 
 
 def _with_answer(properties: dict[str, str], answer: dict[str, int]) -> dict[str, str]:
@@ -446,8 +465,15 @@ def insert_into_table(
     max_bytes: int,
     transaction_properties: dict[str, str],
     fence: KeyFence | None = None,
-) -> InsertIntoTableResponse:
-    """Append rows, or replace all rows, and return the version that this request committed.
+) -> tuple[InsertIntoTableResponse, CommitReadback]:
+    """Append rows, or replace all rows, and return the response with what the commit's event says.
+
+    The rows' columns are put in the order of the branch's schema and cast to it. Clients guess types: a browser sends every
+    number as `float64`. So `4.0` becomes `4` for an integer column, while `4.5` is refused.
+
+    Lance takes the schema of an overwrite from the rows, with its metadata (pylance 12.0.0). So for an overwrite the
+    table's own metadata is put on them, or its lineage and its primary key would be lost, and rows that set reserved keys
+    themselves are refused.
 
     On a table with a primary key, an append is refused if the rows repeat a key or the table already has one of them.
 
@@ -463,45 +489,61 @@ def insert_into_table(
     Raises:
         CommittedUnderKey: An earlier request with the same key has made this insert.
         ConcurrentModificationError: The table changed too often meanwhile, and nothing was committed.
-        InvalidInputError: The rows are invalid or do not fit the table, or they repeat a primary key.
+        InvalidInputError: The rows are invalid, lack a column of the table or have another one, have a value that does not
+            fit its column, set a reserved key, take more than `max_bytes` with the table's types, or repeat a primary key.
+        ThrottlingError: The rows would take the writes in flight past their limit.
     """
-    rows = read_arrow_body(data, max_bytes=max_bytes)
-    transaction_properties = _with_answer(transaction_properties, {"num_inserted_rows": rows.num_rows})
-    dataset = disarm_commit_path_cleanup(table.open(so, branch=req.branch), table.segments)
     # Never pass the caller's mode to pylance unparsed: it also accepts `create`, which the specification does not allow here.
     mode = InsertMode.parse(req.mode)
+    sent = read_arrow_body(data, max_bytes=max_bytes)
+    if mode is InsertMode.OVERWRITE:
+        provenance_guard.refuse_reserved_keys((sent.schema.metadata or {}).keys(), door="insert?mode=overwrite payload")
+        formats.refuse_flag_locking_keys((sent.schema.metadata or {}).keys(), door="insert?mode=overwrite payload")
+    elif fence is None:
+        # Before the table is opened: Lance refuses rows whose types were changed while they waited (pylance 15.0.0).
+        table.wait_for_turn(recorded_branch(req.branch))
+    transaction_properties = _with_answer(transaction_properties, {"num_inserted_rows": sent.num_rows})
+    dataset = disarm_commit_path_cleanup(table.open(so, branch=req.branch), table.segments)
+    schema = dataset.schema
+    rows = _fitted(sent, schema, mode=mode, max_bytes=max_bytes)
     keys = primary_keys.key_columns(dataset.lance_schema)
     primary_keys.refuse_repeats_within(rows, keys, door="insert")
+
+    def fitted_to(latest: lance.LanceDataset) -> pa.Table:
+        return rows if latest.schema.equals(schema, check_metadata=True) else _fitted(sent, latest.schema, mode=mode, max_bytes=max_bytes)
+
     with write_schema_errors():
         if mode is InsertMode.APPEND and primary_keys.joinable(rows, keys):
-            version, _ = commit_stamped(
+            landed = commit_stamped(
                 table,
                 so,
                 transaction_properties,
-                plan=lambda latest: primary_keys.plan_new_keys(latest, rows, keys, door="insert"),
+                plan=lambda latest: primary_keys.plan_new_keys(latest, fitted_to(latest), keys, door="insert"),
                 branch=req.branch,
+                opened=dataset,
                 fence=fence,
             )
+            version, readback = landed.version, landed.readback
         elif fence is not None or mode is InsertMode.OVERWRITE:
             # Lance's own insert would rebase after a lost race. That would append the rows of a repeated request twice, and
             # let an overwrite undo a schema change made meanwhile.
-            version, _ = commit_stamped(
+            landed = commit_stamped(
                 table,
                 so,
                 transaction_properties,
-                plan=lambda latest: (_planned_insert(latest, rows, mode, max_bytes=max_bytes), None),
+                plan=lambda latest: (_planned_insert(latest, fitted_to(latest), mode), None),
                 branch=req.branch,
+                opened=dataset,
                 fence=fence,
             )
+            version, readback = landed.version, landed.readback
         else:
-            version = _append(table, so, dataset=dataset, rows=rows, branch=req.branch, transaction_properties=transaction_properties)
-    return InsertIntoTableResponse(version=version, num_inserted_rows=rows.num_rows)
+            version, readback = _append(table, so, dataset=dataset, rows=rows, branch=req.branch, transaction_properties=transaction_properties)
+    return InsertIntoTableResponse(version=version, num_inserted_rows=sent.num_rows), readback
 
 
-def _planned_insert(latest: lance.LanceDataset, rows: pa.Table, mode: InsertMode, *, max_bytes: int) -> Transaction:
+def _planned_insert(latest: lance.LanceDataset, rows: pa.Table, mode: InsertMode) -> Transaction:
     """Write the data files of an append or an overwrite, and return its transaction uncommitted."""
-    if mode is InsertMode.OVERWRITE:
-        rows = _aligned(rows, latest.schema, mode=mode, max_bytes=max_bytes)
     planned = write_fragments(rows, latest, mode=mode.value, return_transaction=True)
     if not isinstance(planned, Transaction):
         raise TypeError(f"write_fragments planned a {type(planned).__name__}, not a Transaction")
@@ -516,9 +558,15 @@ def _append(
     rows: pa.Table,
     branch: str | None,
     transaction_properties: dict[str, str],
-) -> int:
-    """Append rows with Lance's own insert, which may be rebased over other appends, and return the version."""
-    table.wait_for_turn(recorded_branch(branch))
+) -> tuple[int, CommitReadback]:
+    """Append rows with Lance's own insert, which may be rebased over other appends.
+
+    Wait for the branch's turn before `dataset` is opened, and call this right after. Return the version and what its event
+    says.
+    """
+    ref = recorded_branch(branch)
+    # An error after the insert would make the caller append the rows again, so the store is asked for this before it.
+    identifier = identifier_to_commit_to(table.location, so, table.segments, branch=ref)
     table.file_pending_commit()
     operation = transaction_properties.get(OPERATION_PROPERTY, commit_attempts.OTHER)
     try:
@@ -531,24 +579,18 @@ def _append(
         raise
     commit_attempts.record(WrittenBy.CATALOG, operation, Ending.LANDED)
     version = int(dataset.version)
-    transaction = committed_files.record_landed(table.record_committed_files, dataset, table_location=table.location, branch=recorded_branch(branch), so=so)
+    transaction = committed_files.record_landed(table.record_committed_files, dataset, table_location=table.location, branch=ref, so=so)
     author = transaction_properties.get(AUTHOR_PROPERTY)
     if author is not None:
-        # The rows are committed. An error now would make the caller append them again, so `record_landed` handles a
-        # failure, and `commit_ref_key`, which reads the store, has to be called inside it.
+        ref_key = commit_rows.ref_key(ref, identifier)
         commit_authors.record_landed(
-            lambda transaction_uuid, landed: table.record_author(
-                transaction_uuid,
-                version=landed,
-                ref=commit_ref_key(table.location, so, table.segments, branch=recorded_branch(branch)),
-                author=author,
-                manifest=None,
-            ),
+            lambda transaction_uuid, landed: table.record_author(transaction_uuid, version=landed, ref=ref_key, author=author, manifest=None),
             transaction,
             version=version,
             table_location=table.location,
         )
-    return version
+    transaction_uuid = transaction.uuid if transaction is not None else None
+    return version, readback_of(dataset, table.segments, uri=dataset.uri, version=version, transaction_uuid=transaction_uuid, branch_identifier=identifier)
 
 
 def merge_insert_into_table(
@@ -560,10 +602,10 @@ def merge_insert_into_table(
     max_bytes: int,
     transaction_properties: dict[str, str],
     fence: KeyFence | None = None,
-) -> MergeInsertIntoTableResponse:
+) -> tuple[MergeInsertIntoTableResponse, CommitReadback]:
     """Merge rows into a table on the columns of `req.on`. A row matches where all of them are equal.
 
-    The arguments are those of `insert_into_table`.
+    The arguments, and what is returned beside the response, are those of `insert_into_table`.
 
     Raises:
         CommittedUnderKey: An earlier request with the same idempotency key has made this merge.
@@ -588,15 +630,16 @@ def merge_insert_into_table(
     _count_rows(rows, taking=taking, max_bytes=max_bytes, converted_at_once=2)
     # Build the merge inside `caller_sql`: Lance refuses a column that does not exist already then.
     with write_schema_errors(), caller_sql("invalid merge_insert key, filter or rows"):
-        version, stats = commit_stamped(
+        landed = commit_stamped(
             table,
             so,
             transaction_properties,
             plan=_answering(transaction_properties, lambda latest: _merge_builder(latest, req).execute_uncommitted(rows), _merge_counts),
             branch=req.branch,
+            opened=dataset,
             fence=fence,
         )
-    return MergeInsertIntoTableResponse.model_validate({**_merge_counts(stats), "version": version})
+    return MergeInsertIntoTableResponse.model_validate({**_merge_counts(landed.measured), "version": landed.version}), landed.readback
 
 
 def _merge_counts(stats: object) -> dict[str, int]:
@@ -652,8 +695,8 @@ def restore(
     req: RestoreTableRequest,
     *,
     transaction_properties: dict[str, str],
-) -> tuple[RestoreTableResponse, int]:
-    """Make an old version of a branch its newest one, and return the response with the number of the new version.
+) -> tuple[RestoreTableResponse, CommitReadback]:
+    """Make an old version of a branch its newest one, and return the response with what the commit's event says.
 
     Raises:
         InvalidInputError: `refuse_a_restore_carrying_refused_config` refuses the old version's config.
@@ -666,20 +709,21 @@ def restore(
     refuse_a_restore_carrying_refused_config(target, version=req.version)
     restored = int(target.version)
 
-    def plan(latest: lance.LanceDataset) -> tuple[Transaction, str]:
-        transaction = Transaction(read_version=latest.version, operation=lance.LanceOperation.Restore(restored))
-        return transaction, transaction.uuid
+    def plan(latest: lance.LanceDataset) -> tuple[Transaction, None]:
+        return Transaction(read_version=latest.version, operation=lance.LanceOperation.Restore(restored)), None
 
-    version, transaction_id = commit_stamped(table, so, transaction_properties, plan=plan, branch=req.branch)
-    return RestoreTableResponse(transaction_id=transaction_id), version
+    landed = commit_stamped(table, so, transaction_properties, plan=plan, branch=req.branch)
+    return RestoreTableResponse(transaction_id=landed.readback.transaction_uuid), landed.readback
 
 
 #: The indices that Lance keeps for itself (`is_system_index`, pylance 13.0.0).
 SYSTEM_INDICES: Final = frozenset({"__lance_frag_reuse", "__lance_mem_wal"})
 
 
-def drop_index(table: table_claims.DoorTable, so: StorageOptions, name: str, *, transaction_properties: dict[str, str]) -> DropTableIndexResponse:
-    """Drop an index from main.
+def drop_index(
+    table: table_claims.DoorTable, so: StorageOptions, name: str, *, transaction_properties: dict[str, str]
+) -> tuple[DropTableIndexResponse, CommitReadback]:
+    """Drop an index from main, and return the response with what the commit's event says.
 
     Raises:
         TableIndexNotFoundError: The table has no such index.
@@ -687,49 +731,35 @@ def drop_index(table: table_claims.DoorTable, so: StorageOptions, name: str, *, 
 
     What `commit_stamped` raises passes through.
     """
-    held = {index.name for index in table.open_unchecked(so).describe_indices()}
+    dataset = table.open(so)
+    held = {index.name for index in dataset.describe_indices()}
     if name not in held:
         raise TableIndexNotFoundError(f"Table index not found: the table holds no index named {_beginning(name)!r}")
     if name in SYSTEM_INDICES:
         raise UnsupportedOperationError(f"System index '{name}' cannot be dropped via this API")
-    version, _ = commit_stamped(table, so, transaction_properties, plan=captured(table, so, lambda handle: handle.drop_index(name), branch=None))
-    made = table.open_unchecked(so, version=version).read_transaction(version)
-    return DropTableIndexResponse(transaction_id=made.uuid if made is not None else None)
+    landed = commit_stamped(table, so, transaction_properties, plan=captured(table, so, lambda handle: handle.drop_index(name), branch=None), opened=dataset)
+    return DropTableIndexResponse(transaction_id=landed.readback.transaction_uuid), landed.readback
 
 
-def coerce_insert_arrow(
-    table: table_claims.DoorTable, so: StorageOptions, data: bytes, *, branch: str | None = None, max_bytes: int, mode: InsertMode = InsertMode.APPEND
-) -> bytes:
-    """Reorder the columns of a request body to the branch's schema and cast them, and return the new body.
-
-    Clients guess types: a browser sends every number as `float64`. So `4.0` becomes `4` for an integer column, while
-    `4.5` is refused. A body that fits already is returned as it is.
-
-    Lance takes the schema of an overwrite from the rows, with its metadata (pylance 12.0.0). So for an overwrite the
-    table's own metadata is put on them, or its lineage and its primary key would be lost, and a body that sets
-    reserved keys itself is refused.
-
-    This opens the dataset, so call it from a thread.
+def _fitted(sent: pa.Table, target: pa.Schema, *, mode: InsertMode, max_bytes: int) -> pa.Table:
+    """The rows of an insert with the columns of `target`, counted and checked again where the cast changed them.
 
     Raises:
-        InvalidInputError: The body is not a valid stream, lacks a column or has an unknown one, has a value that does
-            not fit its column, sets a reserved key, or takes more than `max_bytes` with the table's types.
+        InvalidInputError: The rows do not fit `target`, take more than `max_bytes` with its types, or have a text that is
+            not JSON for a JSON column.
         ThrottlingError: The rows would take the writes in flight past their limit.
     """
-    incoming = read_arrow_body(data, max_bytes=max_bytes)
-    if mode is InsertMode.OVERWRITE:
-        provenance_guard.refuse_reserved_keys((incoming.schema.metadata or {}).keys(), door="insert?mode=overwrite payload")
-        formats.refuse_flag_locking_keys((incoming.schema.metadata or {}).keys(), door="insert?mode=overwrite payload")
-    aligned = _aligned(incoming, table.open(so, branch=branch).schema, mode=mode, max_bytes=max_bytes)
-    if aligned is incoming:
-        return data
-    body = encode_arrow_stream(aligned)
-    _count_under_the_cap(len(body), max_bytes)
-    return body
+    rows = _aligned(sent, target, mode=mode, max_bytes=max_bytes)
+    if rows is not sent:
+        taking = sum(bytes_in_rows(column) + _counted_for_arrays(column, column.type) for column in rows.columns) + _counted_for_all_blobs(rows)
+        _count_under_the_cap(taking, max_bytes)
+        _count_rows(rows, taking=taking, max_bytes=max_bytes)
+        _refuse_values_that_are_not_json(rows)
+    return rows
 
 
 def _aligned(incoming: pa.Table, target: pa.Schema, *, mode: InsertMode, max_bytes: int) -> pa.Table:
-    """Do the work of `coerce_insert_arrow` on a table. The same object is returned if nothing has to change."""
+    """Put the columns in the order of `target` and cast them. The same object is returned if nothing has to change."""
     overwrite = mode is InsertMode.OVERWRITE
     if [(f.name, f.type, f.nullable) for f in incoming.schema] == [(f.name, f.type, f.nullable) for f in target]:
         if not overwrite or incoming.schema.equals(target, check_metadata=True):
@@ -744,10 +774,15 @@ def _aligned(incoming: pa.Table, target: pa.Schema, *, mode: InsertMode, max_byt
     if unexpected:
         raise InvalidInputError(f"insert rows carry column(s) the table does not have: {_beginning(', '.join(unexpected))}")
     selected = pa.table({f.name: _with_blobs(incoming.column(f.name), incoming.schema.field(f.name), f) for f in target})
-    # Before the cast: a small dictionary column can grow far beyond the limit in it.
-    _count_under_the_cap(sum(bytes_after_cast(selected.column(f.name), f.type) for f in target), max_bytes)
+    # Before the cast: a small dictionary column can grow far beyond the limit in it, and a null becomes an array for each
+    # field of a struct.
+    columns = [(selected.column(f.name), f.type) for f in target]
+    _count_under_the_cap(sum(bytes_after_cast(column, cast_to) + _counted_for_arrays(column, cast_to) for column, cast_to in columns), max_bytes)
     try:
-        return selected.cast(target if overwrite else pa.schema([pa.field(f.name, f.type, f.nullable) for f in target]))
+        rows = selected.cast(target if overwrite else pa.schema([pa.field(f.name, f.type, f.nullable) for f in target]))
+        # A cast from an integer to a time or a date does not look at its range (pyarrow 26.0.1).
+        rows.validate(full=True)
+        return rows
     except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as exc:
         raise InvalidInputError(f"insert rows don't match the table schema: {_beginning(str(exc))}") from exc
 

@@ -50,6 +50,7 @@ from catalog.core.table_objects import RESERVED_MARKER, dataset_fs, delete_table
 from catalog.services import commit_attempts, commit_rows, committed_files, contracts, table_bases, table_claims, table_rows
 from catalog.services.commit_attempts import Ending, WrittenBy
 from catalog.services.tables.commits import commit_stamped, forget_unlanded_author, writing_data
+from catalog.services.tables.versions import CommitReadback, readback_of
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.lancekit.features import CREATE_FILE_VERSION, CREATE_FORMAT, manifest_base_path_refs
@@ -497,12 +498,14 @@ class Declared(BaseModel):
 
 
 class CreatedTable(BaseModel):
-    """A create's response, and whether it committed a version. An `ExistOk` that kept a written table did not."""
+    """A create's response, and what its commit's event says: `None` for an `ExistOk` that kept a written table."""
 
     model_config = ConfigDict(frozen=True)
 
     response: CreateTableResponse
-    committed: bool
+    readback: CommitReadback | None
+    #: The uuid of the table written. `None` for a kept table and for a caller outside governance.
+    uuid: str | None = None
 
 
 def create_table(
@@ -575,7 +578,7 @@ def create_table(
                 ),
             )
         if normalized is CreateMode.EXIST_OK:
-            return CreatedTable(response=_kept_at(existing, so), committed=False)
+            return CreatedTable(response=_kept_at(existing, so), readback=None)
         raise TableAlreadyExistsError(f"Table already exists: {'$'.join(segments)}")
 
     # Before the declare, so a refused create leaves no name behind.
@@ -586,24 +589,21 @@ def create_table(
         if before_writing_declared is not None:
             before_writing_declared(existing)
         owed = table_claims.take_declared(claims.database, existing, table=holder) if claims is not None else None
-        return CreatedTable(
-            response=_write_blob_into(
-                ns,
-                _named_by_its_uuid(table, owed),
-                location=existing,
-                so=so,
-                segments=segments,
-                properties=properties,
-                external_blob_bases=external_blob_bases,
-                data_bases=data_bases,
-                claims=claims,
-                owed=owed,
-                transaction_properties=transaction_properties,
-                recorded_author=recorded_author,
-                before_commit=before_commit,
-                file_commit=file_commit,
-            ),
-            committed=True,
+        return _write_blob_into(
+            ns,
+            _named_by_its_uuid(table, owed),
+            location=existing,
+            so=so,
+            segments=segments,
+            properties=properties,
+            external_blob_bases=external_blob_bases,
+            data_bases=data_bases,
+            claims=claims,
+            owed=owed,
+            transaction_properties=transaction_properties,
+            recorded_author=recorded_author,
+            before_commit=before_commit,
+            file_commit=file_commit,
         )
 
     declared = declare_table(
@@ -617,24 +617,21 @@ def create_table(
         before_register=before_register,
         after_register=after_register,
     )
-    return CreatedTable(
-        response=_write_blob_into(
-            ns,
-            _named_by_its_uuid(table, declared.owed),
-            location=declared.location,
-            so=so,
-            segments=segments,
-            properties=properties,
-            external_blob_bases=external_blob_bases,
-            data_bases=data_bases,
-            claims=claims,
-            owed=declared.owed,
-            transaction_properties=transaction_properties,
-            recorded_author=recorded_author,
-            before_commit=before_commit,
-            file_commit=file_commit,
-        ),
-        committed=True,
+    return _write_blob_into(
+        ns,
+        _named_by_its_uuid(table, declared.owed),
+        location=declared.location,
+        so=so,
+        segments=segments,
+        properties=properties,
+        external_blob_bases=external_blob_bases,
+        data_bases=data_bases,
+        claims=claims,
+        owed=declared.owed,
+        transaction_properties=transaction_properties,
+        recorded_author=recorded_author,
+        before_commit=before_commit,
+        file_commit=file_commit,
     )
 
 
@@ -689,8 +686,10 @@ def _overwrite(rows: pa.Table, so: StorageOptions, writing: _Overwriting) -> Cre
         return planned, None
 
     with write_schema_errors(), _refusing_unstorable_blobs():
-        version, _ = commit_stamped(table, so, writing.transaction_properties, plan=plan, opened=read)
-    return CreatedTable(response=CreateTableResponse(location=table.location, version=version), committed=True)
+        landed = commit_stamped(table, so, writing.transaction_properties, plan=plan, opened=read)
+    return CreatedTable(
+        response=CreateTableResponse(location=table.location, version=landed.version), readback=landed.readback, uuid=table.resolved.require_uuid()
+    )
 
 
 @contextmanager
@@ -741,13 +740,13 @@ def _record_written(
     *,
     written: lance.LanceDataset,
     table_uuid: str | None,
-) -> None:
-    """Record the files a first write added. Does nothing outside governance.
+) -> str | None:
+    """Record the files a first write added, and return its transaction's uuid. Does nothing outside governance.
 
     Recorded after the commit, because `write_dataset` writes and commits in one call.
     """
     if claims is None or table_uuid is None:
-        return
+        return None
     database = claims.database
 
     def record_files(committed: recorded_files.CommittedFiles) -> None:
@@ -755,7 +754,8 @@ def _record_written(
             # `committed_files.record_landed` catches this and counts it.
             raise table_claims.TableChangedError(f"table {table_uuid} ended before what its create added was recorded")
 
-    committed_files.record_landed(record_files, written, table_location=location, branch=None, so=so)
+    transaction = committed_files.record_landed(record_files, written, table_location=location, branch=None, so=so)
+    return transaction.uuid if transaction is not None else None
 
 
 def _named_by_its_uuid(table: pa.Table, owed: table_claims.Marked | None) -> pa.Table:
@@ -781,7 +781,7 @@ def _write_blob_into(
     recorded_author: commit_rows.CommitCaller | None = None,
     before_commit: Callable[[str, str], None] | None = None,
     file_commit: table_claims.CommitFiler | None = None,
-) -> CreateTableResponse:
+) -> CreatedTable:
     """Write the first version of a declared table, and take the declaration back if that fails.
 
     The data directories and the base record are claimed before the manifest names them, so no other table is admitted to
@@ -835,10 +835,14 @@ def _write_blob_into(
                 raise
         raise InternalError("the table's first write panicked in Lance; the create was rolled back and may be retried") from exc
     commit_attempts.record(WrittenBy.CATALOG, lineage_emit.CREATE_TABLE, Ending.LANDED)
-    _record_written(claims, location, so, written=dataset, table_uuid=table_uuid)
+    transaction_uuid = _record_written(claims, location, so, written=dataset, table_uuid=table_uuid)
     if claims is not None:
         table_claims.settle_the_create(claims.database, owed)
-    return CreateTableResponse(location=location, version=dataset.version)
+    return CreatedTable(
+        response=CreateTableResponse(location=location, version=dataset.version),
+        readback=readback_of(dataset, segments, uri=dataset.uri, version=dataset.version, transaction_uuid=transaction_uuid),
+        uuid=table_uuid,
+    )
 
 
 def _stamped(table: pa.Table, properties: dict[str, str] | None) -> pa.Table:

@@ -3281,7 +3281,7 @@
           "type": "string"
         },
         "audit.requires_run": {
-          "description": "Whether a namespace above the table requires a run.",
+          "description": "Whether the write had to name a run; false for a write that adds no data to its namespace.",
           "enum": [
             "true",
             "false"

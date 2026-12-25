@@ -106,25 +106,25 @@ async def alter_table_add_columns(
 ) -> AlterTableAddColumnsResponse:
     """Add columns computed from SQL expressions, as one new version of the table.
 
-    A column computed from a classified one also needs `can_classify`.
+    A column computed from a classified one also needs `can_classify`. On a table with a classified column, a caller without
+    `can_classify` is also refused with 403 for a mistyped expression, and for some that read no classified column, such as
+    a lookup in a map.
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
     expressions = [column.expression for column in body.new_columns or [] if column.expression]
-    # Before the classification check, which has Lance plan each one.
     built = await run_in_threadpool(expression_bounds.refuse_unbounded_expressions, [("new_columns", expression) for expression in expressions])
-    await door_gates.require_classifier_to_copy_a_label(context, table=table, so=so, branch=body.branch, expressions=expressions)
+    judge = await door_gates.label_copy_judge(context, table=table, expressions=expressions)
     stamp = lineage_deps.door_stamp(context.token, ADD_COLUMNS)
-    response = await run_in_threadpool(partial(schema.add_columns, table, so, body, built=built, transaction_properties=stamp))
-    await lineage_deps.emit_measured_write(
+    response, readback = await run_in_threadpool(partial(schema.add_columns, table, so, body, built=built, transaction_properties=stamp, judge_copies=judge))
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=context.token,
         operation=ADD_COLUMNS,
         uuids=uuids,
-        pin_version=response.version,
+        readback=readback,
         branch=body.branch,
     )
     return response
@@ -144,16 +144,16 @@ async def alter_table_alter_columns(
     """Rename columns, or change their type or nullability, as one new version of the table."""
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
-    response = await run_in_threadpool(partial(schema.alter_columns, table, so, body, transaction_properties=lineage_deps.door_stamp(token, ALTER_COLUMNS)))
-    await lineage_deps.emit_measured_write(
+    stamp = lineage_deps.door_stamp(token, ALTER_COLUMNS)
+    response, readback = await run_in_threadpool(partial(schema.alter_columns, table, so, body, transaction_properties=stamp))
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=token,
         operation=ALTER_COLUMNS,
         uuids=uuids,
-        pin_version=response.version,
+        readback=readback,
         branch=body.branch,
     )
     return response
@@ -173,16 +173,16 @@ async def alter_table_drop_columns(
     """Drop the named columns, as one new version of the table."""
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
-    response = await run_in_threadpool(partial(schema.drop_columns, table, so, body, transaction_properties=lineage_deps.door_stamp(token, DROP_COLUMNS)))
-    await lineage_deps.emit_measured_write(
+    stamp = lineage_deps.door_stamp(token, DROP_COLUMNS)
+    response, readback = await run_in_threadpool(partial(schema.drop_columns, table, so, body, transaction_properties=stamp))
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=token,
         operation=DROP_COLUMNS,
         uuids=uuids,
-        pin_version=response.version,
+        readback=readback,
         branch=body.branch,
     )
     return response
@@ -223,7 +223,7 @@ async def update_field_metadata(
     updates = [u.model_dump() for u in (body.updates or [])]
     await _require_classifier_for_governance_keys(context, table=table.resolved, updates=updates)
     try:
-        response = await run_in_threadpool(
+        response, readback = await run_in_threadpool(
             partial(
                 schema.update_field_metadata,
                 table,
@@ -238,15 +238,14 @@ async def update_field_metadata(
             raise
         named = ", ".join(sorted({str(update["path"]) for update in updates if update.get("path")}))
         raise TableColumnNotFoundError(f"update_field_metadata: a field this request names is not on the table ({named})") from None
-    await lineage_deps.emit_measured_write(
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=context.token,
         operation=UPDATE_FIELD_METADATA,
         uuids=uuids,
-        pin_version=response.version,
+        readback=readback,
         branch=body.branch,
     )
     return response
@@ -293,19 +292,18 @@ async def update_table_schema_metadata(
     formats.refuse_flag_locking_keys([key for key, value in values.items() if value is not None], door="schema_metadata/update")
     response: UpdateTableSchemaMetadataResponse
     # Written on an opened handle, because the native operation ignores the branch and would write main.
-    updated, committed = await run_in_threadpool(
+    updated, readback = await run_in_threadpool(
         partial(schema.update_schema_metadata, table, so, values, branch=branch, transaction_properties=lineage_deps.door_stamp(token, UPDATE_SCHEMA_METADATA))
     )
     response = UpdateTableSchemaMetadataResponse(metadata=updated)
-    await lineage_deps.emit_measured_write(
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=token,
         operation=UPDATE_SCHEMA_METADATA,
         uuids=uuids,
-        pin_version=committed,
+        readback=readback,
         branch=branch,
     )
     # The map alone, as the spec says of REST: pylance's client fails to parse anything around it, after the commit.

@@ -119,6 +119,11 @@ async def _describe(database: Database, *, kind: PolicyKind, key: str, canonical
     """The policy kept under `key`, or `PolicyUnset`; the caller must have established that the object exists."""
     async with database.reading() as session:
         record = await kept_policies.read_policy(session, kind, key)
+    return _described(record, kind=kind, canonical=canonical, uuid=uuid)
+
+
+def _described(record: PolicyRecord | None, *, kind: PolicyKind, canonical: str, uuid: str | None) -> PolicyResponse | PolicyUnset:
+    """The answer for an object now named `canonical`, whose own policy is `record`."""
     if record is None:
         return PolicyUnset(kind=kind, id=canonical, uuid=uuid, set=False)
     # The record keeps the name its object had when the policy was set.
@@ -206,12 +211,13 @@ async def describe_table_policy(
     """
     uuid = table.require_uuid()
     canonical = fga_ids.canonical_object_id(table.segments)
-    kept = await _describe(database, kind="table", key=uuid, canonical=canonical, uuid=uuid)
     namespace_uuids = await resolver.ancestor_uuids(table.segments)
     async with database.reading() as session:
         policy = await governing_policy(session, table_uuid=uuid, namespace_uuids=namespace_uuids, location=str(table.location))
+    # A table's own policy governs it whenever it has one, so a policy of any other kind means it has none.
+    own = policy if policy is not None and policy.kind == "table" else None
     effective = _effective(policy, table=canonical, default=timedelta(days=settings.erasure_cleanup_window_days))
-    return kept.model_copy(update={"effective": effective})
+    return _described(own, kind="table", canonical=canonical, uuid=uuid).model_copy(update={"effective": effective})
 
 
 def _effective(policy: PolicyRecord | None, *, table: str, default: timedelta) -> EffectivePolicy:

@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol, assert_never, cast, 
 from urllib.parse import urlsplit
 
 from botocore.exceptions import BotoCoreError, ClientError  # noqa: TID251 — an exchange with STS, which is no store call
-from lance_namespace import InternalError, InvalidInputError, ServiceUnavailableError
+from lance_namespace import InternalError, InvalidInputError, ServiceUnavailableError, TableBranchNotFoundError
 from pydantic import BaseModel, ConfigDict, Field
 
 from catalog.core.base_judge import BaseJudge, require_sanctioned_bases
@@ -63,6 +63,8 @@ class _SchemaField(Protocol):
 
 
 _VENDED_NOTHING: Final = "no credential was vended"
+#: What stands in for the classified columns of a table whose refs cannot be read, so that it is held back as one with some.
+_REFS_UNREADABLE: Final = ("<refs unreadable>",)
 
 #: What a request can ask for. `build_session_policy` says what each allows.
 Tier = Literal["read", "write", "maintain"]
@@ -404,27 +406,26 @@ def classified_columns(dataset: lance.LanceDataset) -> tuple[str, ...]:
     return tuple(sorted(path for path, governed in labelled_fields(dataset).values() if CLASSIFICATION_KEY in governed))
 
 
-def classified_in_any_ref(dataset: lance.LanceDataset, *, branch: str = "") -> tuple[str, ...]:
+def classified_in_any_ref(main: lance.LanceDataset, branches: Sequence[str], *, opened: Mapping[str, lance.LanceDataset]) -> tuple[str, ...]:
     """The classified columns on main and on every branch, the latter as `<branch>:<path>`.
 
     All of them count, because a credential for one branch can read the files of all. A branch that cannot be read is
-    returned as `<branch>:<unreadable>`, so that it holds a credential back too.
+    returned as `<branch>:<unreadable>`, and main as `<main schema unreadable>` alone, so that it holds a credential back too.
 
     Args:
-        dataset: The table, opened on any branch.
-        branch: The branch it is opened on, or empty for main.
+        main: The table, opened on main.
+        branches: Every branch the table has.
+        opened: The branches among them that are open already.
     """
     try:
-        main = dataset if not branch else dataset.checkout_version(("main", None))
         found = set(classified_columns(main))
-        branches = list(dataset.branches.list())
     except AttributeError, ValueError, OSError, RuntimeError:
-        # pylance 13.0.0 raises RuntimeError for a branch file that it cannot parse.
-        log.warning("vend_refs_unreadable", exc_info=True)
-        return ("<refs unreadable>",)
+        log.warning("vend_main_schema_unreadable", exc_info=True)
+        return ("<main schema unreadable>",)
     for name in branches:
         try:
-            found.update(f"{name}:{path}" for path in classified_columns(dataset.checkout_version((name, None))))
+            ref = opened[name] if name in opened else main.checkout_version((name, None))
+            found.update(f"{name}:{path}" for path in classified_columns(ref))
         except AttributeError, ValueError, OSError:
             log.warning("vend_branch_schema_unreadable", extra={"branch": name}, exc_info=True)
             found.add(f"{name}:<unreadable>")
@@ -453,12 +454,26 @@ def dataset_facts(location: str, storage_options: StorageOptions, *, branch: str
     the defaults.
 
     Raises:
+        TableBranchNotFoundError: The table has no such branch, or no version yet.
         ServiceUnavailableError: The object store did not answer, or the table's bases could not be read.
-        InternalError: The table has a version that cannot be opened.
+        InternalError: The table has a version that cannot be opened, or the branches cannot be read to find the one named.
     """
-    ds = _open_vended_ref(location, storage_options, branch=branch)
-    if ds is None:
+    main = _open_vended_main(location, storage_options)
+    if main is None:
+        if branch:
+            raise _no_such_branch(branch)
         return VendFacts()
+    try:
+        branches = list(main.branches.list())
+    except (AttributeError, ValueError, OSError, RuntimeError) as exc:
+        # pylance 13.0.0 raises RuntimeError for a branch file that it cannot parse.
+        log.warning("vend_refs_unreadable", extra={"location": location, "branch": branch}, exc_info=True)
+        if branch:
+            raise store_refusal(exc, reading="listing the table's branches", so=_VENDED_NOTHING) from exc
+        branches = None
+    if branch and branch not in (branches or ()):
+        raise _no_such_branch(branch)
+    ds = _open_vended_branch(main, branch, location=location) if branch else main
     try:
         refs = manifest_base_path_refs(ds)
         uris = tuple(same_store_uri(location, ref.path) for ref in refs)
@@ -469,34 +484,52 @@ def dataset_facts(location: str, storage_options: StorageOptions, *, branch: str
         read_version=int(ds.version),
         bases=refs,
         base_uris=uris,
-        classified=classified_in_any_ref(ds, branch=branch),
+        classified=_REFS_UNREADABLE if branches is None else classified_in_any_ref(main, branches, opened={branch: ds}),
         file_format=table_file_format(ds),
     )
 
 
-def _open_vended_ref(location: str, storage_options: StorageOptions, *, branch: str) -> lance.LanceDataset | None:
-    """Open the table or a branch of it. `None` where the table has no version yet, which only the storage can tell.
+def _no_such_branch(branch: str) -> TableBranchNotFoundError:
+    return TableBranchNotFoundError(f"branch {branch!r} not found on this table")
+
+
+def _open_vended_main(location: str, storage_options: StorageOptions) -> lance.LanceDataset | None:
+    """Open the table on main. `None` where it has no version yet, which only the storage can tell.
 
     A failed open alone must not count as that, or a table with classified columns could look like an empty one.
 
     Raises:
         ServiceUnavailableError: The object store did not answer.
-        InternalError: The table has a version, or the branch exists, and cannot be opened.
+        InternalError: The table has a version that cannot be opened.
     """
     try:
-        return open_location(location, storage_options, branch=branch or None)
+        return open_location(location, storage_options)
     except (ValueError, OSError) as exc:
         failed = exc
     if reads_as_store_outage(failed):
         raise store_refusal(failed, reading="opening the table", so=_VENDED_NOTHING) from failed
     try:
-        declared = not branch and not holds_a_version(location, storage_options)
+        declared = not holds_a_version(location, storage_options)
     except (ValueError, OSError) as exc:
         raise store_refusal(exc, reading="listing the table's committed versions", so=_VENDED_NOTHING) from exc
     if declared:
         return None
-    log.warning("vend_open_failed", extra={"location": location, "branch": branch, "error": str(failed)[:300]})
+    log.warning("vend_open_failed", extra={"location": location, "error": str(failed)[:300]})
     raise store_refusal(failed, reading="opening the table's committed version", so=_VENDED_NOTHING) from failed
+
+
+def _open_vended_branch(main: lance.LanceDataset, branch: str, *, location: str) -> lance.LanceDataset:
+    """Open a branch that the table lists.
+
+    Raises:
+        ServiceUnavailableError: The object store did not answer.
+        InternalError: The branch cannot be opened.
+    """
+    try:
+        return main.checkout_version((branch, None))
+    except (ValueError, OSError) as exc:
+        log.warning("vend_open_failed", extra={"location": location, "branch": branch, "error": str(exc)[:300]})
+        raise store_refusal(exc, reading="opening the branch", so=_VENDED_NOTHING) from exc
 
 
 class VendableBases(BaseModel):
@@ -541,24 +574,6 @@ def _is_pointer_base(judgement: BaseJudgement) -> bool:
     if judgement.standing is BaseStanding.CONFIGURED:
         return True
     return judgement.entry is not None and judgement.entry.role is BaseRole.EXTERNAL_BLOB
-
-
-def table_has_branch(location: str, storage_options: StorageOptions, branch: str) -> bool:
-    """Whether the table has this branch. False for a table with no version yet.
-
-    Raises:
-        ServiceUnavailableError: The object store did not answer.
-        InternalError: The table or its list of branches cannot be read.
-    """
-    dataset = _open_vended_ref(location, storage_options, branch="")
-    if dataset is None:
-        return False
-    try:
-        return branch in dataset.branches.list()
-    except (ValueError, OSError, RuntimeError) as exc:
-        # pylance 13.0.0 raises RuntimeError for a branch file that it cannot parse.
-        log.warning("vend_branch_unreadable", extra={"location": location, "branch": branch}, exc_info=True)
-        raise store_refusal(exc, reading="listing the table's branches", so=_VENDED_NOTHING) from exc
 
 
 def build_session_policy(

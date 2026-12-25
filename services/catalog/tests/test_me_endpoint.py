@@ -85,7 +85,7 @@ def _wire(
     lists = lists or {}
 
     async def _fake_check(_client: Any, *, user: str, relation: str, obj: str, **kw: Any) -> bool:
-        assert kw == {"retry": fga_resilience.ONE_ATTEMPT}  # a retry would spend the shared budget
+        assert kw == {"retry": fga_resilience.ONE_ATTEMPT}  # a retry would spend the lookup's budget
         if isinstance(estate, Exception):
             raise estate
         return bool(estate)
@@ -182,21 +182,26 @@ def test_one_relation_outage_degrades_only_that_list(monkeypatch: pytest.MonkeyP
     assert result.unanswered == ["member_projects"]  # or an unread list would look like no membership
 
 
-def test_slow_fga_degrades_on_the_shared_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Each lookup alone fits the budget, so a budget per lookup would answer all four. The shared one runs out during the
-    # second.
+def test_a_lookup_that_never_answers_costs_the_other_three_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every lookup but the first list answers once all four are asked, so they are answered only when asked side by side."""
     monkeypatch.setattr(ep, "_LOOKUP_BUDGET_SECONDS", 1.0)
+    all_asked = asyncio.Barrier(4)
 
-    async def _slow_check(*_a: Any, **_k: Any) -> bool:
-        await asyncio.sleep(0.6)
+    async def _once_all_are_asked(relation: str) -> None:
+        await all_asked.wait()
+        if relation == "can_administer":
+            await asyncio.Event().wait()
+
+    async def _check(_client: Any, *, relation: str, **_kw: Any) -> bool:
+        await _once_all_are_asked(relation)
         return True
 
-    async def _slow_list(*_a: Any, **_k: Any) -> Any:
-        await asyncio.sleep(0.6)
+    async def _list(_client: Any, *, relation: str, **_kw: Any) -> Any:
+        await _once_all_are_asked(relation)
         return ep.fga_reads.ObjectListing(objects=["project:acme"], truncated=False)
 
-    monkeypatch.setattr(ep.fga_reads, "check", _slow_check)
-    monkeypatch.setattr(ep.fga_reads, "list_objects", _slow_list)
+    monkeypatch.setattr(ep.fga_reads, "check", _check)
+    monkeypatch.setattr(ep.fga_reads, "list_objects", _list)
     result = _me(_settings(fga_enabled=True), token=person("alice"), client=object())
-    assert (result.estate_admin, result.projects) == (True, [])
-    assert result.unanswered == ["can_create_project", "admin_projects", "member_projects"]
+    assert result.unanswered == ["admin_projects"]
+    assert (result.estate_admin, result.can_create_project, [(p.project, p.role) for p in result.projects]) == (True, True, [("acme", "member")])

@@ -55,7 +55,7 @@ def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN
 
 
 def test_both_paths_report_the_same_shape_for_the_same_payload(table: DoorTable) -> None:
-    main = insert_into_table(
+    main, _ = insert_into_table(
         table,
         StorageOptions(),
         InsertIntoTableRequest(id=TABLE_ID, mode="append"),
@@ -63,7 +63,7 @@ def test_both_paths_report_the_same_shape_for_the_same_payload(table: DoorTable)
         max_bytes=BODY_LIMIT,
         transaction_properties={},
     )
-    branched = insert_into_table(
+    branched, _ = insert_into_table(
         table,
         StorageOptions(),
         InsertIntoTableRequest(id=TABLE_ID, mode="append", branch=BRANCH),

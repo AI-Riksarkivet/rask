@@ -56,7 +56,7 @@ def test_a_delete_planned_on_a_version_another_writer_passed_plans_again_and_lan
     opened = table.open(StorageOptions())
     update_table(table, StorageOptions(), UpdateTableRequest(id=TABLE_ID, updates=[["v", "7"]]), transaction_properties=STAMP)
 
-    version, _ = commit_stamped(
+    committed = commit_stamped(
         table,
         StorageOptions(),
         {**STAMP, "rask.operation": "delete"},
@@ -65,6 +65,6 @@ def test_a_delete_planned_on_a_version_another_writer_passed_plans_again_and_lan
     )
 
     landed = table.open(StorageOptions()).to_table()
-    assert (version, sorted(landed.column("id").to_pylist()), set(landed.column("v").to_pylist())) == (3, [2, 3], {7})
+    assert (committed.version, sorted(landed.column("id").to_pylist()), set(landed.column("v").to_pylist())) == (3, [2, 3], {7})
     planned = [span for span in spans.get_finished_spans() if span.name == "catalog.write delete"]
     assert [((span.attributes or {})["lance.catalog.attempt"], span.status.status_code) for span in planned] == [(1, StatusCode.UNSET), (2, StatusCode.UNSET)]

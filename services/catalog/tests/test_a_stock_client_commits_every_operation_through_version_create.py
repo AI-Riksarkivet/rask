@@ -1339,7 +1339,7 @@ def _manifest_reads(store: store_requests.CountedStore) -> int:
     return sum("/__manifest/" in request.path for request in store.taken())
 
 
-def test_an_insert_and_a_stock_commit_read_the_namespace_manifest_only_for_their_resolutions_and_guards(
+def test_an_insert_a_create_and_a_stock_commit_read_the_namespace_manifest_only_for_their_resolutions_and_guards(
     served_through_a_proxy: Served, catalogs_store: store_requests.CountedStore
 ) -> None:
     """A request resolves its table and namespaces once. `__manifest` is read again only by a guard around a native call, by
@@ -1356,11 +1356,41 @@ def test_an_insert_and_a_stock_commit_read_the_namespace_manifest_only_for_their
     lance.write_dataset(_keyed([5], ["e"]), namespace_client=stock, table_id=_TABLE, mode="append", storage_options=served.storage_options)
     stock_reads = _manifest_reads(catalogs_store)
 
-    assert inserted.status_code == 200, inserted.text
+    created = httpx.post(
+        f"{served.url}/v1/table/lance_catalog$db$made/create", content=rows, headers={**_TOKEN, "content-type": ARROW_STREAM_MEDIA_TYPE}, timeout=60
+    )
+    create_reads = _manifest_reads(catalogs_store)
+
+    assert (inserted.status_code, created.status_code) == (200, 200), (inserted.text, created.text)
     # The insert: its resolution, the walk's one namespace, the guard and the backend's own lookup at the finalize.
     # The stock append calls describe (its resolution), list_table_versions (its resolution, the backend's lookup and
     # the guard after it) and version/create (its resolution, the walk's one namespace, the guard and the backend's lookup).
-    assert (insert_reads, stock_reads) == (4 * 3, (1 + 3 + 4) * 3)
+    # The create: its namespace, then its name twice, at one read less since nothing has it; the backend's four lookups and
+    # five requests to write the name; and then the guard on the namespace, the location, and the lookup at the commit.
+    created_with = 3 + 2 * 2 + (2 * 3 + 2 * 2) + 5 + 3 * 3
+    assert (insert_reads, stock_reads, create_reads) == (4 * 3, (1 + 3 + 4) * 3, created_with)
+
+
+def test_a_plain_insert_opens_its_branch_once_and_lists_the_branches_once(served_through_a_proxy: Served, catalogs_store: store_requests.CountedStore) -> None:
+    """A listing of a branch's versions takes longer the more it has, and a listing of the branches reads each of them."""
+    served, arrow = served_through_a_proxy, {**_TOKEN, "content-type": ARROW_STREAM_MEDIA_TYPE}
+    _created(served)
+    table, rows = f"{served.url}/v1/table/lance_catalog$db$plain", encode_arrow_stream(pa.table({"id": [1]}))
+    created = httpx.post(f"{table}/create", content=rows, headers=arrow, timeout=60)
+    assert httpx.post(f"{table}/branches/create", json={"name": "dev"}, headers=_TOKEN, timeout=60).status_code == 200
+    prefix = created.json()["location"].removeprefix("s3://").split("/", 1)[1]
+    catalogs_store.taken()
+
+    inserted = httpx.post(f"{table}/insert?branch=dev", content=rows, headers=arrow, timeout=60)
+
+    taken = catalogs_store.taken()
+    assert inserted.status_code == 200, inserted.text
+    versions = sum(request.lists(f"{prefix}/tree/dev/_versions/") for request in taken)
+    branches = sum(request.lists(f"{prefix}/_refs/branches/") for request in taken)
+    [landed] = [request.path for request in taken if request.method == "PUT" and "/tree/dev/_versions/" in request.path]
+    of_the_new_version = [request.method for request in taken if request.path == landed]
+    # The versions are listed by the open and by Lance's own commit. The new one is read once, for the files it added.
+    assert (versions, branches, of_the_new_version) == (2, 1, ["PUT", "GET"])
 
 
 def test_a_commit_on_a_table_whose_latest_version_does_not_open_is_refused_as_internal_and_lands_nothing(served: Served) -> None:

@@ -10,7 +10,7 @@ import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 
-from catalog.api import lineage_deps
+from catalog.services.tables import writes
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
 from tests.app_state import app_of
@@ -32,14 +32,15 @@ def test_an_insert_deregistered_before_its_event_is_announced_under_the_table_it
     described = client.post(f"/v1/table/{TABLE}/describe", json={}).json()
     recorder = LineageEmitterDouble()
     monkeypatch.setattr(app_of(client).state, "lineage_emitter", recorder, raising=False)
-    read_back = lineage_deps.versions.read_version_and_schema
+    insert = writes.insert_into_table
 
-    def deregistered_first(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the read-back's own answer, passed through
+    def deregistered_once_landed(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the insert's own answer, passed through
+        landed = insert(*args, **kwargs)
         deregistered = client.post(f"/v1/table/{TABLE}/deregister", json={})
         assert deregistered.status_code == 200, deregistered.text
-        return read_back(*args, **kwargs)
+        return landed
 
-    monkeypatch.setattr(lineage_deps.versions, "read_version_and_schema", deregistered_first)
+    monkeypatch.setattr(writes, "insert_into_table", deregistered_once_landed)
 
     inserted = client.post(f"/v1/table/{TABLE}/insert", content=_rows(2), headers={"content-type": ARROW_STREAM_MEDIA_TYPE})
 

@@ -155,9 +155,18 @@ test('an in-cell table link navigates in the app, with no page load', async ({ p
 	expect(loads).toEqual([]);
 });
 
-/** What a label filter offers: `pii` on a table and a namespace, `owner` with a value on another. */
-const seedLabels = (page: Page) =>
-	page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
+/** What a label filter offers: `pii` on a table and a namespace, `owner` with a value on another. The reader sees another
+ *  project too, whose label no list of this one offers. */
+const seedLabels = async (page: Page): Promise<void> => {
+	await seed(page, {
+		'GET /management/v1/projects': {
+			projects: [
+				{ project: 'acme', warehouses: [warehouse('acme')], admins: [] },
+				{ project: 'other', warehouses: [], admins: [] },
+			],
+		},
+	});
+	await page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
 		data: {
 			bearer: token,
 			definitions: [
@@ -169,9 +178,11 @@ const seedLabels = (page: Page) =>
 				{ kind: 'table', id: 'acme$gold$c', project: 'acme', labels: { owner: 'research' } },
 				{ kind: 'namespace', id: 'acme$raw', project: 'acme', labels: { pii: null } },
 				{ kind: 'namespace', id: 'acme$gold', project: 'acme', labels: { owner: 'research' } },
+				{ kind: 'table', id: 'other$raw$d', project: 'other', labels: { secret: null } },
 			],
 		},
 	});
+};
 
 test('the filters behind one button narrow the tables by label and namespace, and each pick can be taken away', async ({
 	page,
@@ -190,6 +201,7 @@ test('the filters behind one button narrow the tables by label and namespace, an
 
 	await filter.click();
 	const labels = menu.getByRole('group', { name: 'Label' });
+	await expect(labels.getByRole('checkbox')).toHaveCount(2);
 	await labels.getByRole('checkbox', { name: 'pii' }).click();
 	await expect(page).toHaveURL(/[?&]label=pii(&|$)/);
 	await expect(row('a')).toBeVisible();
@@ -249,10 +261,12 @@ test('the namespaces are narrowed by the labels they carry', async ({ page }) =>
 	const row = (name: string) => page.getByRole('cell').getByRole('link', { name, exact: true });
 	await expect(row('raw')).toBeVisible();
 	await page.getByRole('button', { name: 'Filter', exact: true }).click();
-	await page
+	const labels = page
 		.getByRole('dialog', { name: 'Filter' })
-		.getByRole('checkbox', { name: 'owner' })
-		.click();
+		.getByRole('group', { name: 'Label' })
+		.getByRole('checkbox');
+	await expect(labels).toHaveCount(2);
+	await labels.and(page.getByRole('checkbox', { name: 'owner' })).click();
 	await expect(page).toHaveURL(/[?&]label=owner(&|$)/);
 	await expect(row('raw')).toHaveCount(0);
 	await expect(row('gold')).toBeVisible();

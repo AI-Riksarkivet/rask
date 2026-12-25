@@ -12,10 +12,12 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import lance
 import pyarrow as pa
 import pytest
 
 from catalog.api.dependencies import get_vendor
+from catalog.services.tables import commits
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from tests.vendor_double import RecordingVendor
 
@@ -35,7 +37,14 @@ def table(governed_catalog: Any) -> Iterator[tuple[Any, RecordingVendor]]:  # no
     catalog.store.write((catalog.person("alice"), "apply", "classification:pii"))
     alice = catalog.bearer("alice")
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
-    rows = pa.table({"id": pa.array([1, 2], pa.int64()), "secret": pa.array(["a", "b"]), "payload": pa.array([{"ssn": "x"}, {"ssn": "y"}])})
+    rows = pa.table(
+        {
+            "id": pa.array([1, 2], pa.int64()),
+            "secret": pa.array(["a", "b"]),
+            "payload": pa.array([{"ssn": "x"}, {"ssn": "y"}]),
+            "contacts": pa.array([[("phone", "1")], [("phone", "2")]], pa.map_(pa.string(), pa.string())),
+        }
+    )
     created = catalog.client.post(f"{TABLE}/create", content=encode_arrow_stream(rows), headers={**alice, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
     assert created.status_code == 200, created.text
     granted = catalog.client.post("/management/v1/namespace/lance_catalog$db/access/grant", json={"user": "dex~bob", "relation": "writer"}, headers=alice)
@@ -89,6 +98,20 @@ def _vends_raw(catalog: Any) -> list[str]:  # noqa: ANN401
         ),
         pytest.param("secret", None, [("update", {"updates": [["id", "length(secret)"]]})], [(403, PERMISSION_DENIED)], id="an-update-reads-it"),
         pytest.param(
+            "contacts",
+            None,
+            [("update", {"updates": [["secret", "contacts['phone']"]]})],
+            [(403, PERMISSION_DENIED)],
+            id="an-update-looks-up-a-key-in-it",
+        ),
+        pytest.param(
+            "secret",
+            None,
+            [("update", {"updates": [["id", "7"]]}), ("update", {"updates": [["id", "id + 1"]]})],
+            [(200, None), (200, None)],
+            id="an-update-reads-no-labelled-column",
+        ),
+        pytest.param(
             "secret",
             None,
             [
@@ -97,6 +120,27 @@ def _vends_raw(catalog: Any) -> list[str]:  # noqa: ANN401
             ],
             [(200, None), (403, PERMISSION_DENIED)],
             id="a-copy-hides-behind-a-quote-in-a-column-name",
+        ),
+        pytest.param(
+            "secret",
+            None,
+            [
+                ("alter_columns", {"alterations": [{"path": "secret", "rename": "Secret"}]}),
+                ("add_columns", {"new_columns": [{"name": "SECRET", "expression": "'x'"}]}),
+                ("add_columns", {"new_columns": [{"name": "leak", "expression": "Secret"}]}),
+            ],
+            [(200, None), (200, None), (403, PERMISSION_DENIED)],
+            id="a-copy-hides-behind-a-column-whose-name-differs-in-case",
+        ),
+        pytest.param(
+            "secret",
+            None,
+            [
+                ("alter_columns", {"alterations": [{"path": "secret", "rename": "current_date"}]}),
+                ("add_columns", {"new_columns": [{"name": "leak", "expression": "current_date"}]}),
+            ],
+            [(200, None), (403, PERMISSION_DENIED)],
+            id="a-copy-hides-behind-a-column-name-that-is-sql",
         ),
         pytest.param(
             "secret", None, [("alter_columns", {"alterations": [{"path": "secret", "rename": "taxpayer_id"}]})], [(200, None)], id="a-writer-renames-it"
@@ -121,6 +165,53 @@ def test_a_classified_table_stays_unvendable_raw_whatever_a_writer_does(
     answers = [_bob(catalog, door, body) for door, body in laundering]
 
     assert (answers, _vends_raw(catalog), vendor.calls) == (refused, [], [])
+
+
+@pytest.mark.parametrize(
+    ("door", "body", "expression"),
+    [
+        pytest.param("update", {"updates": [["id", "length(secret)"]]}, "'length(secret)'", id="update"),
+        pytest.param("add_columns", {"new_columns": [{"name": "leak", "expression": "secret"}]}, "'secret'", id="add-columns"),
+    ],
+)
+def test_a_column_labelled_while_a_write_is_served_is_not_copied(
+    table: tuple[Any, RecordingVendor],
+    door: str,
+    body: dict[str, Any],
+    expression: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The label and a new row land between the write's first check and its commit, so the write plans again on them."""
+    catalog, _ = table
+    check = commits.expressions_that_may_read_a_label
+    before: list[lance.LanceDataset] = []
+
+    def alice_labels_after_the_first_check(dataset: lance.LanceDataset, expressions: list[str]) -> list[str]:
+        monkeypatch.setattr(commits, "expressions_that_may_read_a_label", check)
+        read = check(dataset, expressions)
+        _label(catalog, "secret")
+        contacts = pa.array([[("phone", "3")]], pa.map_(pa.string(), pa.string()))
+        row = encode_arrow_stream(pa.table({"id": pa.array([3], pa.int64()), "secret": ["a new secret"], "payload": [{"ssn": "z"}], "contacts": contacts}))
+        inserted = catalog.client.post(f"{TABLE}/insert", content=row, headers={**catalog.bearer("alice"), "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+        assert inserted.status_code == 200, inserted.text
+        before.append(lance.dataset(dataset.uri))
+        return read
+
+    monkeypatch.setattr(commits, "expressions_that_may_read_a_label", alice_labels_after_the_first_check)
+
+    answered = catalog.client.post(f"{TABLE}/{door}", json=body, headers=catalog.bearer("bob"))
+
+    after = lance.dataset(before[0].uri)
+    assert (answered.status_code, answered.json()["code"], after.to_table().to_pydict(), after.version) == (
+        403,
+        PERMISSION_DENIED,
+        before[0].to_table().to_pydict(),
+        before[0].version,
+    )
+    assert answered.json()["detail"] == (
+        f"can_classify required on lance_catalog$db$t: the expression {expression} reads a classified column, or Lance cannot plan it "
+        "without the classified columns, so check its spelling"
+    )
 
 
 @pytest.mark.parametrize(

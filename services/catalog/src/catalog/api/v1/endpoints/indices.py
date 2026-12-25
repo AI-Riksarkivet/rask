@@ -29,7 +29,7 @@ from catalog.api.pagination import page_limit
 from catalog.api.security import CurrentToken
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
 from catalog.core.lineage_emit import DROP_INDEX
-from catalog.services.tables import reads, versions, writes
+from catalog.services.tables import reads, writes
 
 
 spec_router = APIRouter(prefix="/v1/table", tags=["index"])
@@ -139,16 +139,16 @@ async def drop_table_index(
     if body is not None and "branch" in body.model_fields_set:
         branch = body.branch
     reads.refuse_a_branch_this_door_cannot_honour(branch, door="drop_table_index")
-    response = await run_in_threadpool(partial(writes.drop_index, table, so, index_name, transaction_properties=lineage_deps.door_stamp(token, DROP_INDEX)))
-    await lineage_deps.emit_measured_write(
+    stamp = lineage_deps.door_stamp(token, DROP_INDEX)
+    response, readback = await run_in_threadpool(partial(writes.drop_index, table, so, index_name, transaction_properties=stamp))
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=token,
         operation=DROP_INDEX,
         uuids=uuids,
-        pin_version=await run_in_threadpool(partial(versions.committed_version, table, so, response.transaction_id, branch=None)),
+        readback=readback,
         branch=None,
     )
     return response

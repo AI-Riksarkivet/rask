@@ -48,7 +48,7 @@ from catalog.services.table_claims import DoorTable
 from catalog.services.tables.commits import committed_manifest_digest
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.schema import add_columns, alter_columns, drop_columns, update_field_metadata
-from catalog.services.tables.writes import coerce_insert_arrow, delete_from_table, insert_into_table, restore, update_table
+from catalog.services.tables.writes import delete_from_table, insert_into_table, restore, update_table
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import SCHEMA as DATABASE_SCHEMA
 from lakehouse.database import Database
@@ -105,7 +105,7 @@ def test_concurrent_add_columns_each_land_once_and_a_lost_attempt_leaves_nothing
     def add(i: int) -> int | BaseException:
         request = AlterTableAddColumnsRequest(id=TABLE_ID, new_columns=[AddColumnsEntry(name=f"c{i}", expression="id + 1")])
         try:
-            return add_columns(table, StorageOptions(), request, built=BUILT, transaction_properties=STAMP).version
+            return add_columns(table, StorageOptions(), request, built=BUILT, transaction_properties=STAMP)[0].version
         except BaseException as exc:  # noqa: BLE001 — every writer's outcome is inspected
             return exc
 
@@ -211,13 +211,13 @@ def test_a_restore_whose_attempt_loses_deletes_only_its_transaction_file(table: 
 
     monkeypatch.setattr(table_claims.DoorTable, "finalize_version", loses_once)
 
-    _answer, version = restore(table, StorageOptions(), RestoreTableRequest(id=TABLE_ID, version=1), transaction_properties=STAMP)
+    _answer, readback = restore(table, StorageOptions(), RestoreTableRequest(id=TABLE_ID, version=1), transaction_properties=STAMP)
 
     restored = table.open(StorageOptions())
     root = Path(table.location.removeprefix("file://"))
     uuids = {t.uuid for t in (restored.read_transaction(v["version"]) for v in restored.versions()) if t is not None}
     left = sorted(p.name for p in (root / "_transactions").iterdir() if p.name.split("-", 1)[1].removesuffix(".txn") not in uuids)
-    assert (len(lost), version, sorted(restored.to_table(columns=["id"]).column("id").to_pylist()), left) == (1, 3, [1, 2, 3], [])
+    assert (len(lost), readback.version, sorted(restored.to_table(columns=["id"]).column("id").to_pylist()), left) == (1, 3, [1, 2, 3], [])
 
 
 def test_each_attempt_of_a_commit_is_counted_by_how_it_ended(table: DoorTable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -337,7 +337,8 @@ def test_a_finalize_refused_after_its_version_landed_keeps_that_commits_record(
         monkeypatch.setattr("catalog.services.tables.commits.committed_manifest_digest", unanswered)
     request = UpdateTableRequest(id=TABLE_ID, predicate="id >= 0", updates=[["id", "id + 10"]])
     try:
-        outcome: int | type[Exception] = update_table(table, StorageOptions(), request, transaction_properties={**STAMP, "rask.operation": "update"}).version
+        updated, _ = update_table(table, StorageOptions(), request, transaction_properties={**STAMP, "rask.operation": "update"})
+        outcome: int | type[Exception] = updated.version
     except Exception as error:  # noqa: BLE001 — the door's answer is the outcome under test
         outcome = type(error)
 
@@ -377,10 +378,8 @@ def test_an_attempt_whose_table_changes_at_its_finalize_leaves_nothing_it_wrote(
 
 
 def _insert(table: DoorTable, rows: pa.Table, mode: InsertMode) -> int | None:
-    """Insert `rows` as the door does: aligned to the table's schema, then committed."""
-    body = coerce_insert_arrow(table, StorageOptions(), encode_arrow_stream(rows), max_bytes=1 << 20, mode=mode)
     request = InsertIntoTableRequest(id=TABLE_ID, mode=mode.value)
-    return insert_into_table(table, StorageOptions(), request, data=body, max_bytes=1 << 20, transaction_properties=STAMP).version
+    return insert_into_table(table, StorageOptions(), request, data=encode_arrow_stream(rows), max_bytes=1 << 20, transaction_properties=STAMP)[0].version
 
 
 def _overwrite(table: DoorTable) -> object:
@@ -516,29 +515,29 @@ def _resolved(ns, tmp_path: Path, database: Database) -> DoorTable:  # noqa: ANN
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), APPENDED_TO, database=database)
 
 
-def _row(row: int) -> pa.Table:
-    """One appended row, lacking the nullable columns a change adds or drops, which Lance fills with null."""
-    return pa.table({"id": pa.array([row], pa.int64()), "v": pa.array([row], pa.int64())})
+def _row(row: int, columns: list[str]) -> pa.Table:
+    """One appended row with these columns; `n` is the one a change adds, with nulls."""
+    return pa.table({name: pa.array([None], pa.string()) if name == "n" else pa.array([row], pa.int64()) for name in columns})
 
 
 def _add_a_null_column(table: DoorTable) -> int | None:
     request = AlterTableAddColumnsRequest(id=APPENDED_TO, new_columns=[AddColumnsEntry(name="n", expression="cast(NULL as string)")])
-    return add_columns(table, StorageOptions(), request, built=BUILT, transaction_properties=STAMP).version
+    return add_columns(table, StorageOptions(), request, built=BUILT, transaction_properties=STAMP)[0].version
 
 
 def _drop_a_column(table: DoorTable) -> int | None:
     request = AlterTableDropColumnsRequest(id=APPENDED_TO, columns=["w"])
-    return drop_columns(table, StorageOptions(), request, transaction_properties={**STAMP, "rask.operation": "drop_columns"}).version
+    return drop_columns(table, StorageOptions(), request, transaction_properties={**STAMP, "rask.operation": "drop_columns"})[0].version
 
 
 def _update_the_first_row(table: DoorTable) -> int | None:
     request = UpdateTableRequest(id=APPENDED_TO, predicate="id = 0", updates=[["v", "7"]])
-    return update_table(table, StorageOptions(), request, transaction_properties={**STAMP, "rask.operation": "update"}).version
+    return update_table(table, StorageOptions(), request, transaction_properties={**STAMP, "rask.operation": "update"})[0].version
 
 
 def _delete_the_first_row(table: DoorTable) -> int | None:
     request = DeleteFromTableRequest(id=APPENDED_TO, predicate="id = 0")
-    return delete_from_table(table, StorageOptions(), request, transaction_properties={**STAMP, "rask.operation": "delete"}).version
+    return delete_from_table(table, StorageOptions(), request, transaction_properties={**STAMP, "rask.operation": "delete"})[0].version
 
 
 @pytest.mark.parametrize(
@@ -580,17 +579,24 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
     failed: list[BaseException] = []
 
     def append() -> None:
-        writer, row = _resolved(ns, tmp_path, catalog_pool), 1
+        writer, row, columns = _resolved(ns, tmp_path, catalog_pool), 1, seeded.column_names
         while not stop.is_set():
             try:
                 insert_into_table(
                     writer,
                     StorageOptions(),
                     InsertIntoTableRequest(id=APPENDED_TO, mode="append"),
-                    data=encode_arrow_stream(_row(row)),
+                    data=encode_arrow_stream(_row(row, columns)),
                     max_bytes=1 << 20,
                     transaction_properties=STAMP,
                 )
+            except InvalidInputError as exc:
+                # A row must have the table's columns, so once the change has landed the writer sends it with the new ones.
+                sent, columns = columns, writer.open(StorageOptions()).schema.names
+                if columns == sent:
+                    failed.append(exc)
+                    return
+                continue
             except BaseException as exc:  # noqa: BLE001 — every append's outcome is half of the claim
                 failed.append(exc)
                 return

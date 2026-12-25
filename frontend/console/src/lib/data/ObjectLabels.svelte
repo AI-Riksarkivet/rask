@@ -46,7 +46,7 @@
 	/** The catalog answers 400 for an object in no project, which can carry no label. */
 	const shown = $derived(carried !== undefined && (carried.ok || carried.status !== 400));
 
-	const gates = gatesFor(() => (shown && changeable ? { kind, id } : null), ['can_label']);
+	const gates = gatesFor(() => (changeable ? { kind, id } : null), ['can_label']);
 	const mayLabel = $derived(gates.may('can_label'));
 
 	const offered = $derived<LabelDefinition[]>(

@@ -7,11 +7,11 @@ make the caller repeat a write that succeeded.
 import logging
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, Literal
 
 import lance
 import pyarrow as pa
-from lance_namespace import DescribeTransactionRequest, InvalidInputError, ServiceUnavailableError, TableBranchNotFoundError
+from lance_namespace import InvalidInputError, ServiceUnavailableError, TableBranchNotFoundError
 from pydantic import BaseModel, ConfigDict
 
 from catalog.core import manifest_bytes
@@ -20,7 +20,7 @@ from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_
 from catalog.core.schema_facet import SchemaFields, facet_fields
 from catalog.core.table_objects import dataset_fs
 from catalog.core.version_retention import recorded_branch
-from catalog.services import commit_rows, committed_files, table_claims
+from catalog.services import committed_files, table_claims
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.problems.outage import store_refusal
 from lakehouse.process.supervision import is_fault
@@ -32,12 +32,12 @@ __all__ = [
     "BRANCH_IDENTIFIER_KEY",
     "CommitReadback",
     "branch_identifier",
-    "commit_ref_key",
     "commit_time",
-    "committed_version",
     "identifier_of",
+    "identifier_to_commit_to",
     "payload_schema_fields",
     "read_version_and_schema",
+    "readback_of",
     "table_history",
     "tag_event_ref",
     "tag_incarnation",
@@ -58,6 +58,8 @@ class CommitReadback(BaseModel):
     committed_at: str | None = None
     #: Tells this commit from another that had the same version number.
     transaction_uuid: str | None = None
+    #: The identifier of the branch it went to. `None` for main.
+    branch_identifier: str | None = None
 
 
 def read_version_and_schema(
@@ -90,14 +92,39 @@ def read_version_and_schema(
         return CommitReadback(version=pin_version, schema_fields=[], uri=None)
     if pin_version is None:
         return CommitReadback(version=None, schema_fields=[], uri=uri)
-    when, transaction = commit_time(dataset), _transaction_uuid(dataset, pin_version)
+    return readback_of(dataset, table_id, uri=uri, version=pin_version, transaction_uuid=_transaction_uuid(dataset, pin_version))
+
+
+def readback_of(
+    dataset: lance.LanceDataset, table_id: list[str], *, uri: str | None, version: int, transaction_uuid: str | None, branch_identifier: str | None = None
+) -> CommitReadback:
+    """What the event of a commit says about it, from an open handle that has its manifest. It asks the store for nothing.
+
+    A failure is logged and does not raise.
+
+    Args:
+        dataset: The version the commit made, or the detached version it is made from.
+        table_id: The table's name, for messages.
+        uri: Where the table is. The handle of a detached version on a branch names the branch's own directory instead.
+        version: The version's number, which a detached version does not have.
+        transaction_uuid: The uuid of the commit's transaction.
+        branch_identifier: The identifier of the branch it goes to.
+    """
     try:
-        return CommitReadback(version=pin_version, schema_fields=facet_fields(dataset.schema), uri=uri, committed_at=when, transaction_uuid=transaction)
+        fields = facet_fields(dataset.schema)
     except BaseException as exc:
         if not is_fault(exc):
             raise
         log.warning("schema_facet_read_failed", extra={"table": table_id, "error": str(exc)}, exc_info=exc)
-        return CommitReadback(version=pin_version, schema_fields=[], uri=uri, committed_at=when, transaction_uuid=transaction)
+        fields = []
+    return CommitReadback(
+        version=version,
+        schema_fields=fields,
+        uri=uri,
+        committed_at=commit_time(dataset),
+        transaction_uuid=transaction_uuid,
+        branch_identifier=branch_identifier,
+    )
 
 
 def _transaction_uuid(dataset: lance.LanceDataset, version: int) -> str | None:
@@ -125,45 +152,6 @@ def commit_time(dataset: lance.LanceDataset) -> str | None:
         log.warning("commit_time_unread", extra={"uri": str(getattr(dataset, "uri", "")), "error": str(exc)}, exc_info=exc)
         return None
     return when.isoformat() if when is not None else None
-
-
-#: How many versions of a branch to search for a transaction, from the latest back. The one searched for has just committed.
-_TRANSACTION_SEARCH_DEPTH: Final = 64
-
-
-def committed_version(table: table_claims.DoorTable, so: StorageOptions, transaction_id: str | None, *, branch: str | None) -> int | None:
-    """The version a transaction committed, for operations that return a transaction id and no version.
-
-    `None` when it is not found. A failure is logged and does not raise.
-
-    The backend's `describe_transaction` searches main only (pylance 12.0.0), so a branch's versions are searched here.
-    """
-    if not transaction_id:
-        return None
-    table_id = table.segments
-    try:
-        if recorded_branch(branch) is None:
-            described = table.namespace.describe_transaction(DescribeTransactionRequest(id=[*table_id, transaction_id]))
-            raw = (described.properties or {}).get("version")
-            return int(raw) if raw is not None else None
-        dataset = open_resolved_dataset_unchecked(table.location, so, table_id, branch=branch)
-        head = int(dataset.version)
-        # A branch's own commits start after `parent_version`. Reading a version before it raises OSError (pylance 13.0.0).
-        listed = dataset.branches.list().get(cast(str, recorded_branch(branch))) or {}
-        parent = listed.get("parent_version")
-        floor = max(head - _TRANSACTION_SEARCH_DEPTH, int(parent) if isinstance(parent, int) else 0)
-        for version in range(head, floor, -1):
-            transaction = dataset.read_transaction(version)
-            if transaction is not None and transaction.uuid == transaction_id:
-                return version
-    except BaseException as exc:
-        # The write has committed. An error here would skip the request's idempotency record, and a retry would write twice.
-        if not is_fault(exc):
-            raise
-        log.warning(
-            "committed_version_unreadable", extra={"table": table_id, "branch": branch, "error": str(exc), "error_type": type(exc).__name__}, exc_info=exc
-        )
-    return None
 
 
 def branch_identifier(location: str, so: StorageOptions, table_id: list[str], *, branch: str | None) -> str | None:
@@ -252,15 +240,15 @@ def payload_schema_fields(schema: pa.Schema, table_id: list[str]) -> SchemaField
         return []
 
 
-def commit_ref_key(location: str, so: StorageOptions, table_id: list[str], *, branch: str | None) -> str:
-    """The key under which the catalog records commits to a branch: `""` for main, else its name and identifier.
+def identifier_to_commit_to(location: str, so: StorageOptions, table_id: list[str], *, branch: str | None) -> str | None:
+    """The identifier of the branch a commit is about to go to, or `None` for main. Unlike `branch_identifier`, it raises.
 
     Raises:
         ServiceUnavailableError: The store did not answer.
         TableChangedError: There is no readable dataset at the location any more.
     """
     if branch is None:
-        return ""
+        return None
     try:
         listed = open_resolved_dataset_unchecked(location, so, table_id).branches.list() or {}
     except (OSError, ValueError) as exc:
@@ -268,7 +256,7 @@ def commit_ref_key(location: str, so: StorageOptions, table_id: list[str], *, br
             raise ServiceUnavailableError("the object store did not answer listing the table's branches") from exc
         log.warning("commit_ref_unread", extra={"table": table_id, "location": location, "error": str(exc)[:300]})
         raise table_claims.TableChangedError("the table changed while the request was served: its branches could not be listed") from exc
-    return commit_rows.ref_key(branch, identifier_of(listed.get(branch)))
+    return identifier_of(listed.get(branch))
 
 
 #: The fields of a `lance.LanceOperation` class that a history row shows when the operation has them.

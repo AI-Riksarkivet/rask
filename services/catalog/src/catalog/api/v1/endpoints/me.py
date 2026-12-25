@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 management_router = APIRouter(prefix="/management/v1/me", tags=["me"])
 
-#: The time all the OpenFGA lookups share. Each is tried once: the client's default retries alone can take longer.
+#: The time each OpenFGA lookup has. Each is tried once: the client's default retries alone can take longer.
 _LOOKUP_BUDGET_SECONDS = 2.0
 
 
@@ -40,20 +40,20 @@ def _claim(token: Caller, name: str) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-async def _estate_standing(client: OpenFgaClient, settings: FgaSettings, sub: str, *, relation: str, deadline: float) -> bool | None:
+async def _estate_standing(client: OpenFgaClient, settings: FgaSettings, sub: str, *, relation: str) -> bool | None:
     """Whether the caller holds `relation` on the estate root; `None` when OpenFGA does not answer in time."""
     try:
-        async with asyncio.timeout_at(deadline):
+        async with asyncio.timeout(_LOOKUP_BUDGET_SECONDS):
             return await fga_reads.check(client, user=sub, relation=relation, obj=settings.fga_root_object, retry=fga_resilience.ONE_ATTEMPT)
     except ServiceUnavailableError, TimeoutError:
         log.warning("me_estate_standing_unavailable", extra={"relation": relation})
         return None
 
 
-async def _project_ids(client: OpenFgaClient, settings: FgaSettings, sub: str, *, relation: str, deadline: float) -> list[str] | None:
+async def _project_ids(client: OpenFgaClient, settings: FgaSettings, sub: str, *, relation: str) -> list[str] | None:
     """The ids of the projects the caller holds `relation` on, sorted; `None` when OpenFGA does not finish in time."""
     try:
-        async with asyncio.timeout_at(deadline):
+        async with asyncio.timeout(_LOOKUP_BUDGET_SECONDS):
             listing = await fga_reads.list_objects(
                 client,
                 user=sub,
@@ -115,12 +115,12 @@ async def get_me(context: AuthzContextDep, database: DatabaseDep) -> MeResponse:
     if (client := decisions.wired(context.settings, context.client)) is None:
         # With authorization off no endpoint refuses anybody, so the caller can do everything.
         return described(estate_admin=True, can_create_project=True, projects=[], unanswered=[])
-    # The admin list before the member list, so that running out of time costs the weaker one.
-    deadline = asyncio.get_running_loop().time() + _LOOKUP_BUDGET_SECONDS
-    estate_admin = await _estate_standing(client, context.settings, context.token.subject, relation="can_administer_estate", deadline=deadline)
-    can_create_project = await _estate_standing(client, context.settings, context.token.subject, relation="can_create_project", deadline=deadline)
-    admin_ids = await _project_ids(client, context.settings, context.token.subject, relation="can_administer", deadline=deadline)
-    member_ids = await _project_ids(client, context.settings, context.token.subject, relation="member", deadline=deadline)
+    estate_admin, can_create_project, admin_ids, member_ids = await asyncio.gather(
+        _estate_standing(client, context.settings, caller.subject, relation="can_administer_estate"),
+        _estate_standing(client, context.settings, caller.subject, relation="can_create_project"),
+        _project_ids(client, context.settings, caller.subject, relation="can_administer"),
+        _project_ids(client, context.settings, caller.subject, relation="member"),
+    )
     looked_up: dict[MeLookup, object] = {
         "estate_admin": estate_admin,
         "can_create_project": can_create_project,

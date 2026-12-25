@@ -270,6 +270,7 @@ def test_a_database_that_takes_no_write_answers_a_writing_door_unavailable(
         finally:
             owner.execute(sql.SQL("ALTER DATABASE {} RESET default_transaction_read_only").format(read_only))
 
+    assert refused.status_code == 503, f"the write landed on a server that takes none: {refused.text}"
     assert _answer(refused) == UNAVAILABLE
 
 

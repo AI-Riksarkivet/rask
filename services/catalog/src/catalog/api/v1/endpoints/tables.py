@@ -270,7 +270,7 @@ async def declare_table(
     converge = await keyed.begin(target=fga_ids.canonical_object_id(segments), takeover=announcer.landed)
     if converge.replay is not None:
         return DeclareTableResponse.model_validate(converge.replay.body)
-    await hierarchy.require_parent_exists(ns, segments)
+    await hierarchy.require_parent_exists(resolver, segments, ns=ns)
     req = body or DeclareTableRequest()
     req.id = reconcile_body_id(segments, req.id)
     canonical = fga_ids.canonical_object_id(segments)
@@ -647,12 +647,11 @@ def table_exists(*, id: str, table: DoorTableDep, so: StorageOptionsDep, body: T
     Requires `can_get_metadata` on the table. Answered with 200 and an empty body when it exists, and with 404 when the
     table or the `version` asked for does not.
     """
-    segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
-    version = body.version if body else None
-    table.read_natively("table_exists", TableExistsRequest(id=segments, version=version))
-    if version is not None:
-        # Lance ignores the version it is asked about.
-        table.open_unchecked(so, version=version)
+    reconcile_body_id(parse_identifier(id), body.id if body else None)
+    if body is not None and body.version is not None:
+        table.open_unchecked(so, version=body.version)
+    else:
+        table.require_held()
     return Response(status_code=200)
 
 
@@ -911,7 +910,7 @@ async def register_table(
         return RegisterTableResponse.model_validate(converge.replay.body)
 
     segments = parse_identifier(id)
-    await hierarchy.require_parent_exists(ns, segments)
+    await hierarchy.require_parent_exists(resolver, segments, ns=ns)
     body.id = reconcile_body_id(segments, body.id)
     registration = registering.Registration(
         id=id,
@@ -1497,7 +1496,7 @@ async def rename_table(
 
     # Whoever addresses the table by its old name loses it, so protection stops a rename too.
     await hierarchy.require_table_unprotected(database, table, force=force)
-    await hierarchy.require_parent_exists(ns, new_segments)
+    await hierarchy.require_parent_exists(resolver, new_segments, ns=ns)
     renamed = fga_ids.table_object(table.require_uuid())
     reparent = await object_grants.parent_edge_mover(context, resolver=resolver, obj=renamed, source=segments, destination=new_segments)
     destination_ids = await uuids.table(new_segments, uuid=table.uuid)
@@ -1579,18 +1578,15 @@ async def restore_table(
 
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
-    response, committed = await run_in_threadpool(
-        partial(writes.restore, table, so, body, transaction_properties=lineage_deps.door_stamp(token, RESTORE_TABLE))
-    )
-    await lineage_deps.emit_measured_write(
+    response, readback = await run_in_threadpool(partial(writes.restore, table, so, body, transaction_properties=lineage_deps.door_stamp(token, RESTORE_TABLE)))
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=token,
         operation=RESTORE_TABLE,
         uuids=uuids,
-        pin_version=committed,
+        readback=readback,
         branch=body.branch,
     )
     await converge.remember(200, response)

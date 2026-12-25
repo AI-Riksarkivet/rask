@@ -464,15 +464,26 @@ async def list_namespaces(
     return response
 
 
+async def _standing_properties(ns: LanceNamespace, resolver: Resolver, segments: list[str]) -> dict[str, str]:
+    """The properties of the namespace `segments`, empty when none is set.
+
+    Raises:
+        NamespaceNotFoundError: No namespace has the name. The backend words the refusal.
+    """
+    if (properties := await resolver.namespace_properties(segments, ns=ns)) is not None:
+        return properties
+    answered = await run_in_threadpool(native.call, ns, "describe_namespace", DescribeNamespaceRequest(id=segments))
+    return cast("DescribeNamespaceResponse", answered).properties or {}  # typed by the method's name
+
+
 @spec_router.post("/{id}/describe", response_model_exclude_none=True)
-def describe_namespace(id: str, ns: NamespaceDep, body: DescribeNamespaceRequest | None = None) -> DescribeNamespaceResponse:
+async def describe_namespace(*, id: str, ns: NamespaceDep, resolver: ResolverDep, body: DescribeNamespaceRequest | None = None) -> DescribeNamespaceResponse:
     """Return a namespace's properties.
 
     Requires `can_get_metadata` on the namespace. Refused with 404 when it does not exist.
     """
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
-    req = DescribeNamespaceRequest(id=segments)
-    return cast("DescribeNamespaceResponse", native.call(ns, "describe_namespace", req))  # typed by the method's name
+    return DescribeNamespaceResponse(properties=await _standing_properties(ns, resolver, segments))
 
 
 @spec_router.post("/{id}/drop", response_model_exclude_none=True)
@@ -1268,13 +1279,13 @@ async def set_namespace_protection(
 
 # The specification promises an empty body, and without `response_class` FastAPI sends `null`.
 @spec_router.post("/{id}/exists", status_code=200, response_class=Response)
-def namespace_exists(id: str, ns: NamespaceDep, body: NamespaceExistsRequest | None = None) -> Response:
+async def namespace_exists(*, id: str, ns: NamespaceDep, resolver: ResolverDep, body: NamespaceExistsRequest | None = None) -> Response:
     """Answer 200 with an empty body when a namespace exists, and 404 when it does not.
 
     Requires `can_get_metadata` on the namespace.
     """
-    req = NamespaceExistsRequest(id=reconcile_body_id(parse_identifier(id), body.id if body else None))
-    native.call(ns, "namespace_exists", req)
+    segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
+    await _standing_properties(ns, resolver, segments)
     return Response(status_code=200)
 
 

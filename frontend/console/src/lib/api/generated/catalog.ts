@@ -163,9 +163,9 @@ export interface paths {
          *
          *     An item names a table or namespace by its name, with its `uuid` to ask about a dropped one, or a warehouse, project or
          *     classification label by its id, and the actions to answer: all of them when it names none. Each action is false on an
-         *     object you may not see (`can_get_metadata`, or `member` of a project) and on a name or uuid no object has, so the answer
-         *     does not tell the two apart. An action answered true can still be refused for the state of the object: a deactivated
-         *     warehouse refuses everything beneath it but a revoke of access.
+         *     object you may not see (`can_get_metadata`, or `member` of a project) and on a name or uuid the catalog records no
+         *     object under, so the answer does not tell the two apart. An action answered true can still be refused for the state of
+         *     the object: a deactivated warehouse refuses everything beneath it but a revoke of access.
          *
          *     One request asks about at most 1000 pairs of action and object, where the check that you may see an object counts as
          *     one pair unless you ask for it yourself, and about at most 100 tables and namespaces. Refused with 400 (code 13) past
@@ -458,8 +458,8 @@ export interface paths {
          *
          *     Any signed-in caller may ask. It is answered about the objects on which it holds `can_decide_access`, or about every
          *     object when it holds that on the estate. An object outside that scope is answered as not allowed, exactly as one that
-         *     does not exist, and so is a table name that names no table now or lies in a deactivated warehouse. An allowed table is
-         *     answered with its uuid and its namespace's.
+         *     does not exist, and so is a table name that the catalog records no table under or that lies in a deactivated warehouse.
+         *     An allowed table is answered with its uuid and its namespace's.
          *
          *     An object given by its uuid in `objects` is decided from the grants alone, so a table in the trash or in a deactivated
          *     warehouse can be answered as allowed. Asked about by name in `tables`, such a table is answered as not allowed, whatever
@@ -3963,7 +3963,9 @@ export interface paths {
          * Alter Table Add Columns
          * @description Add columns computed from SQL expressions, as one new version of the table.
          *
-         *     A column computed from a classified one also needs `can_classify`.
+         *     A column computed from a classified one also needs `can_classify`. On a table with a classified column, a caller without
+         *     `can_classify` is also refused with 403 for a mistyped expression, and for some that read no classified column, such as
+         *     a lookup in a map.
          */
         post: operations["AlterTableAddColumns"];
         delete?: never;
@@ -4893,7 +4895,9 @@ export interface paths {
          * @description Update the rows of a table that match a condition.
          *
          *     Requires `can_write_data` on the table, and `can_classify` when an expression reads a classified column, since the copy
-         *     would carry no classification. An update that matches no row writes no version.
+         *     would carry no classification. On a table with a classified column, a caller without `can_classify` is also refused with
+         *     403 for a mistyped expression, and for some that read no classified column, such as a lookup in a map. An update that
+         *     matches no row writes no version.
          *
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response and writes nothing. The key is refused with 400 for any other request.

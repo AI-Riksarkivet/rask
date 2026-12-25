@@ -6,7 +6,7 @@ function in the thread pool, where it would wait behind every request's store ca
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from typing import Annotated, Final, cast, overload
@@ -28,12 +28,12 @@ from catalog.core import run_context
 from catalog.core.base_judge import BaseJudge, GovernedStorage
 from catalog.core.config import Settings, StorePlane, get_settings
 from catalog.core.identifiers import is_spelled_as_a_uuid, parse_identifier, transaction_table
-from catalog.core.lineage_emit import LineageEmitter, OriginatorBoundEmitter, is_person_subject
+from catalog.core.lineage_emit import LineageEmitter, OriginatorBoundEmitter, WarehouseOwner, is_person_subject
 from catalog.core.namespace import NO_WAREHOUSE, NamespaceConnections
 from catalog.core.run_context import RunContext
 from catalog.core.store_endpoint import names_the_estate_store
 from catalog.core.vending import CredentialVendor
-from catalog.services import object_uuids, roles, table_claims, warehouses
+from catalog.services import object_uuids, roles, table_claims, table_search, warehouses
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_control import CatalogControl
 from catalog.services.table_claims import DoorTable, ResolvedTable
@@ -43,9 +43,11 @@ from lakehouse.events.control_events import CatalogControlEvent, ControlUuids
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 from lakehouse.governed.settings import FgaSettings
+from lakehouse.lancekit.base_refs import key_uri, store_of
 from lakehouse.naming import CONTROL_ID_RE, uuid_of
 from lakehouse.process.supervision import is_fault
 from lakehouse.records import trash, warehouse_records
+from lakehouse.records.table_rows import TableRow
 from lakehouse.records.trash import TrashKind, TrashRecord
 from lakehouse.storage.options import StorageOptions
 
@@ -114,10 +116,7 @@ class ServedWarehouse(BaseModel):
 
 async def _resolve_warehouse_root(request: Request, settings: Settings, warehouse_id: str) -> ServedWarehouse | None:
     """Where a warehouse is served from, read once per request, so a deactivation takes effect at the next request."""
-    kept = cast("dict[str, ServedWarehouse] | None", getattr(request.state, _REQUEST_ROOTS, None))  # Starlette's state is untyped
-    roots: dict[str, ServedWarehouse] = {} if kept is None else kept
-    if kept is None:
-        setattr(request.state, _REQUEST_ROOTS, roots)
+    roots = _warehouses_read(request)
     if (resolved := roots.get(warehouse_id)) is not None:
         return resolved
     resolved = await _read_warehouse_root(request, settings, warehouse_id)
@@ -128,6 +127,21 @@ async def _resolve_warehouse_root(request: Request, settings: Settings, warehous
 
 #: The attribute of `request.state` that holds the warehouses the request has resolved.
 _REQUEST_ROOTS = "warehouse_roots"
+
+
+def _warehouses_read(request: Request) -> dict[str, ServedWarehouse]:
+    """The warehouses the request has resolved, by id."""
+    kept = cast("dict[str, ServedWarehouse] | None", getattr(request.state, _REQUEST_ROOTS, None))  # Starlette's state is untyped
+    if kept is None:
+        kept = {}
+        setattr(request.state, _REQUEST_ROOTS, kept)
+    return kept
+
+
+def _owner_read(request: Request, warehouse_id: str) -> WarehouseOwner | None:
+    """Who owns a warehouse the request has resolved; `None` for one it has not."""
+    served = _warehouses_read(request).get(warehouse_id)
+    return WarehouseOwner(project=served.project) if served is not None else None
 
 
 async def _read_warehouse_root(request: Request, settings: Settings, warehouse_id: str) -> ServedWarehouse | None:
@@ -298,9 +312,11 @@ class Resolver:
         self._request = request
         self._settings = settings
         self._tables: dict[tuple[str, ...], ResolvedTable] = {}
+        self._settled: dict[str, TableRow] = {}
         self._namespaces: dict[tuple[str, ...], dict[str, str] | None] = {}
         self._trashed: dict[tuple[str, tuple[str, ...]], list[TrashRecord]] = {}
         self._admitted: dict[tuple[str, tuple[str, ...]], list[TrashRecord]] = {}
+        self._answers: dict[tuple[str, str], bool] = {}
 
     @property
     def request(self) -> Request:
@@ -348,6 +364,36 @@ class Resolver:
             connection = ns if ns is not None else await self._connection(segments)
             self._tables[key] = await run_in_threadpool(table_claims.resolve, connection, await get_database(self._request), list(segments))
         return self._tables[key]
+
+    async def read_settled_tables(self, named: Iterable[Sequence[str]]) -> None:
+        """Read the rows of many tables in one statement, so that `table_uuid` and `table_location` need no store for them.
+
+        A table's row holds its name, so a name held by one standing row that owes no step is that row's table. Any other
+        name is still resolved by itself: a row that owes a step may be changing its name, two rows can hold one name while
+        a table is made or moved, and a name no row holds is a table no uuid identifies.
+        """
+        if not (names := {fga_ids.canonical_object_id(list(segments)) for segments in named}):
+            return
+        async with (await get_database(self._request)).reading() as session:
+            self._settled |= await table_search.settled_by_name(session, names)
+
+    async def table_uuid(self, segments: list[str]) -> str | None:
+        """The table's uuid, or `None` when no table has the name.
+
+        Raises:
+            UnidentifiedTableError: The table has no uuid.
+        """
+        if (row := self._settled.get(fga_ids.canonical_object_id(segments))) is not None:
+            return row.uuid
+        resolved = await self.table(segments)
+        return None if resolved.location is None else resolved.require_uuid()
+
+    async def table_location(self, segments: list[str]) -> str | None:
+        """Where the table's files are, or `None` when no table has the name."""
+        row = self._settled.get(fga_ids.canonical_object_id(segments))
+        if row is not None and (root := await self.warehouse_root(segments[0])) is not None:
+            return key_uri(store_of(root), row.path)
+        return (await self.table(segments)).location
 
     async def table_now(self, segments: list[str]) -> ResolvedTable:
         """Like `table`, but read now and not from what the request resolved before."""
@@ -420,8 +466,8 @@ class Resolver:
             UnidentifiedObjectError: The object has no uuid.
         """
         if kind == "table":
-            resolved = await self.table(segments)
-            return None if resolved.location is None else fga_ids.table_object(resolved.require_uuid())
+            table = await self.table_uuid(segments)
+            return None if table is None else fga_ids.table_object(table)
         if len(segments) == 1:
             return warehouse_object(self._settings, segments[0])
         uuid = await self.namespace_uuid(segments)
@@ -469,6 +515,18 @@ class Resolver:
         if len(segments) < 2:
             return []
         return [record for record in await self.trashed("table", segments[:-1]) if record.uuid == segments[-1]]
+
+    def keep_answer(self, relation: str | None, obj: str, held: bool | None) -> None:  # noqa: FBT001 — the answer kept, not a switch
+        """Keep for the endpoint whether the caller holds `relation` on `obj`, asked beside the one the router decided on.
+
+        Keeps nothing where no second relation was asked, which is `None` for both.
+        """
+        if relation is not None and held is not None:
+            self._answers[relation, obj] = held
+
+    def answered(self, relation: str, obj: str) -> bool | None:
+        """Whether the caller holds `relation` on `obj`; `None` when this request did not ask it beside another."""
+        return self._answers.get((relation, obj))
 
     def admit_trashed(self, kind: TrashKind, segments: list[str], records: list[TrashRecord]) -> None:
         """Record which objects in the trash the caller was authorized to act on."""
@@ -608,8 +666,10 @@ async def get_lineage_emitter(
     request: Request,
     x_lance_originator: Annotated[str | None, Header()] = None,
 ) -> LineageEmitter:
-    """The app's lineage emitter, wrapped so that this request's originator goes on this request's events only."""
-    return OriginatorBoundEmitter(inner=app_wire(request, "lineage_emitter", LineageEmitter), originator=originator_hint(x_lance_originator))
+    """The request's lineage emitter: the app's, adding the person a service writes for and the owner of a warehouse the request read."""
+    return OriginatorBoundEmitter(
+        inner=app_wire(request, "lineage_emitter", LineageEmitter), originator=originator_hint(x_lance_originator), owner_read=partial(_owner_read, request)
+    )
 
 
 LineageEmitterDep = Annotated[LineageEmitter, Depends(get_lineage_emitter)]

@@ -19,6 +19,7 @@
 	import ObjectLabels from '#lib/data/ObjectLabels.svelte';
 	import { LabelIndexRead } from '#lib/data/label-index.svelte.ts';
 	import { VisibleProjects } from '#lib/data/project-index.svelte.ts';
+	import { onlyProject } from '#lib/data/project-of.ts';
 	import TablesTable from '#lib/data/TablesTable.svelte';
 	import { ListView } from '#lib/list/list-view.svelte.ts';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
@@ -85,12 +86,7 @@
 
 	const view = new ListView();
 	const visible = new VisibleProjects();
-	// Only its project defines the labels of what is in it, and someone who is no member may not read them.
-	const labels = new LabelIndexRead(() =>
-		visible.state.kind === 'ready'
-			? { kind: 'ready', ids: new Set([...visible.state.ids].filter((id) => id === scope)) }
-			: visible.state,
-	);
+	const labels = new LabelIndexRead(() => onlyProject(visible.state, scope));
 	liveRead(commitTick, () => visible.load());
 
 	// A 403 and a 404 both mean a namespace the reader cannot see, or one in a deactivated warehouse; a trash record tells

@@ -11,6 +11,16 @@ export type VisibleProjectsState =
 	| { kind: 'ready'; ids: ReadonlySet<string> }
 	| { kind: 'failed'; reason: string };
 
+/** `project` alone where the caller can see it, else none. Only an object's own project defines its labels, and only a
+ *  member may read them. */
+export function onlyProject(
+	visible: VisibleProjectsState,
+	project: string | null,
+): VisibleProjectsState {
+	if (visible.kind !== 'ready') return visible;
+	return { kind: 'ready', ids: new Set([...visible.ids].filter((id) => id === project)) };
+}
+
 export type ProjectIndex = {
 	/** Each registered warehouse's project, by warehouse id. */
 	warehouses: ReadonlyMap<string, string>;

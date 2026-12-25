@@ -17,7 +17,7 @@
 	import { tableHref, warehouseHref, type Scope } from '#lib/scope.ts';
 	import { LabelIndexRead } from './label-index.svelte.ts';
 	import { ProjectIndexRead } from './project-index.svelte.ts';
-	import { projectOf } from './project-of.ts';
+	import { onlyProject, projectOf } from './project-of.ts';
 	import { fetchTables, fetchTrash, type FoundTable } from './remote/catalog.api';
 	import TableDeclareForm from './TableDeclareForm.svelte';
 	import TablesTable from './TablesTable.svelte';
@@ -110,7 +110,9 @@
 
 	let declaring = $state(false);
 
-	const labels = new LabelIndexRead(() => projects.visible.state);
+	const labels = new LabelIndexRead(() =>
+		scope === null ? projects.visible.state : onlyProject(projects.visible.state, scope),
+	);
 
 	const trashReads = $derived(
 		warehouseIds.map((warehouse) => ({ warehouse, read: fetchTrash({ warehouse }) })),

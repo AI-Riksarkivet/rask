@@ -10,7 +10,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from lance_namespace import InvalidTableStateError, TableBranchNotFoundError
+from lance_namespace import InvalidTableStateError
 
 from catalog.api.dependencies import DatabaseDep, DoorTableDep, ResolverDep, SettingsDep, VendorDep
 from catalog.api.security import CurrentSubject, CurrentToken
@@ -20,7 +20,6 @@ from catalog.core.vending import (
     requested_tier,
     require_vendable_bases,
     role_session_name,
-    table_has_branch,
     unsanctioned_bases,
     vend_or_refuse,
 )
@@ -100,10 +99,8 @@ async def vend_credentials(
     # `main` is the table itself, which no branch list names.
     branch = recorded_branch(branch) or ""
     try:
-        # Checked before anything is issued: a credential for a branch that does not exist could write files that no
-        # manifest refers to, under a name somebody may create later.
-        if branch and not await run_in_threadpool(table_has_branch, location, settings.storage_options(), branch):
-            raise TableBranchNotFoundError(f"branch {branch!r} not found on this table")
+        # Refuses an unknown branch before anything is issued: a credential for a branch that does not exist could write
+        # files that no manifest refers to, under a name somebody may create later.
         facts = await run_in_threadpool(partial(dataset_facts, location, settings.storage_options(), branch=branch))
         # A writer can put any path in its manifest as a base, and reading through it would hand over another table's bytes,
         # so an unapproved base is refused before either answer below.

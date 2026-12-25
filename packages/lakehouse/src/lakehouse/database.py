@@ -13,7 +13,7 @@ Credentials are short-lived. Each new connection reads the current one, and ever
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Generator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Generator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from enum import StrEnum
@@ -33,7 +33,7 @@ from opentelemetry.metrics import NoOpMeterProvider
 from opentelemetry.trace import Status, StatusCode
 from pydantic import BaseModel, ConfigDict, Field, FilePath, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import TextClause, event, text
+from sqlalchemy import event
 from sqlalchemy import exc as sa_exc
 from sqlalchemy.engine import Connection, ExceptionContext, ExecutionContext
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -79,8 +79,6 @@ _STILL_HERE: Final = "SELECT 1"
 
 #: Whether a transaction is open in the running context.
 _OPEN: Final[ContextVar[bool]] = ContextVar("database_transaction_open", default=False)
-
-_READ_ONLY: Final = (text("SET TRANSACTION READ ONLY"),)
 
 #: OpenTelemetry's attributes for a pool's metrics: its name (`server.address:server.port/db.namespace`), whether a
 #: connection is in use, and the class name of the error a wait ended with.
@@ -486,7 +484,7 @@ class Database:
         """
         async with self._session() as session:
             with _answered_as_the_spec(read_only=True):
-                await self._begin(session, _READ_ONLY)
+                await self._begin(session, read_only=True)
                 yield session
                 await session.commit()
 
@@ -568,7 +566,7 @@ class Database:
         """
         async with self._session() as session:
             with _answered_as_the_spec():
-                await self._begin(session)
+                await self._begin(session, read_only=False)
                 yield session
                 await session.flush()
             commit_begins()
@@ -591,7 +589,7 @@ class Database:
         """
         async with self._session() as session:
             with _answered_as_the_spec():
-                await self._begin(session)
+                await self._begin(session, read_only=False)
                 yield session
                 await session.commit()
 
@@ -607,20 +605,21 @@ class Database:
         finally:
             _OPEN.reset(opened)
 
-    async def _begin(self, session: AsyncSession, first: Sequence[TextClause] = ()) -> None:
-        """Take a connection, record how long that took, and run `first` in its transaction."""
+    async def _begin(self, session: AsyncSession, *, read_only: bool) -> None:
+        """Take a connection for one transaction and record how long that took."""
         attributes = self._measured.attributes
         started = perf_counter()
+        # `None` leaves the access mode to the server, so a standby refuses a write. `False`, which the pool leaves on a
+        # connection that served a read (SQLAlchemy 2.1.9), begins `READ WRITE` whatever `default_transaction_read_only` says.
+        access: dict[str, bool | None] = {"postgresql_readonly": True if read_only else None}
         try:
-            connection = await session.connection()
+            await session.connection(execution_options=access)
         except sa_exc.SQLAlchemyError as failed:
             _INSTRUMENTS.wait_time.record(perf_counter() - started, {**attributes, _ERROR_TYPE: type(failed).__name__})
             if isinstance(failed, sa_exc.TimeoutError):
                 _INSTRUMENTS.timeouts.add(1, attributes)
             raise
         _INSTRUMENTS.wait_time.record(perf_counter() - started, attributes)
-        for statement in first:
-            await connection.execute(statement)
 
     async def dispose(self) -> None:
         """Close every pooled connection and end the pool's threads and metrics."""

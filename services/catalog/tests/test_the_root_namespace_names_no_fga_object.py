@@ -82,6 +82,8 @@ def test_a_cascade_drop_of_the_root_is_refused_before_any_table_is_touched(tmp_p
 
             assert resp.status_code == 400, resp.text
             assert client.post("/v1/table/lance_catalog$db$t/exists").status_code == 200, "a refused root drop must leave every table registered"
+            # The spec's empty object says that no property is set, and an absent one that the server has no such thing.
+            assert client.post("/v1/namespace/$/describe", json={}).json() == {"properties": {}}
             assert lance.dataset(str(root / "t")).count_rows() == 2
     finally:
         get_settings.cache_clear()

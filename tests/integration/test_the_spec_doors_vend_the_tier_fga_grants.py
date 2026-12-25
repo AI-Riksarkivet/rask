@@ -6,6 +6,7 @@ is read-only no write credential is given, because the store would accept writes
 
 import logging
 from collections.abc import Callable, Iterator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -13,6 +14,8 @@ from botocore.exceptions import EndpointConnectionError
 from fastapi import Request
 from fastapi.testclient import TestClient
 from lance_namespace import DeclareTableResponse, DescribeNamespaceResponse
+from openfga_sdk.client import OpenFgaClient
+from openfga_sdk.client.models import ClientBatchCheckRequest, ClientCheckRequest
 from pydantic import SecretStr
 
 from catalog.api.dependencies import get_resolver, get_vendor, request_settings
@@ -94,24 +97,62 @@ def estate(governed_catalog: GovernedCatalog) -> Iterator[tuple[GovernedCatalog,
     app_of(governed_catalog.client).dependency_overrides.pop(get_vendor, None)
 
 
+@pytest.fixture
+def asked_of_tables(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The relations asked on a table by each call to OpenFGA, one after the other."""
+    calls: list[list[str]] = []
+    check, batch_check = OpenFgaClient.check, OpenFgaClient.batch_check
+
+    async def counted_check(client: OpenFgaClient, body: ClientCheckRequest, **kwargs: Any) -> Any:  # noqa: ANN401 — the SDK's own answer
+        calls.extend([[body.relation]] if body.object.startswith("table:") else [])
+        return await check(client, body, **kwargs)
+
+    async def counted_batch_check(client: OpenFgaClient, body: ClientBatchCheckRequest, **kwargs: Any) -> Any:  # noqa: ANN401 — the SDK's own answer
+        calls.extend([relations] if (relations := [item.relation for item in body.checks if item.object.startswith("table:")]) else [])
+        return await batch_check(client, body, **kwargs)
+
+    monkeypatch.setattr(OpenFgaClient, "check", counted_check)
+    monkeypatch.setattr(OpenFgaClient, "batch_check", counted_batch_check)
+    return calls
+
+
+_SEES, _WRITES, _READS, _MAINTAINS = "can_get_metadata", "can_write_data", "can_read_data", "can_maintain"
+#: What a describe that offers a credential asks: first both of these, and then, for a caller who may not write, both of those.
+_ONCE, _TWICE = [[_SEES, _WRITES]], [[_SEES, _WRITES], [_READS, _MAINTAINS]]
+#: A refused caller is asked once more whether it sees the table, which chooses between a 403 and a 404.
+_REFUSED = [[_SEES, _WRITES], [_SEES]]
+_ASK, _DECLINE = {"vend_credentials": True}, {"vend_credentials": False}
+
+
 @pytest.mark.parametrize(
-    ("door", "rungs", "body", "tier", "denied", "read_only"),
+    ("door", "rungs", "body", "tier", "denied", "read_only", "asked", "allowed"),
     [
-        pytest.param("describe", ("reader",), {}, "read", None, False, id="a-reader-gets-the-read-tier"),
-        pytest.param("describe", ("writer",), {}, "write", None, False, id="a-writer-gets-the-write-tier"),
-        pytest.param("describe", ("reader", "maintainer"), {}, "write", None, False, id="a-reader-who-maintains-gets-the-write-tier"),
-        pytest.param("describe", ("maintainer",), {}, None, "can_get_metadata", False, id="a-maintainer-who-may-not-read-is-refused"),
-        pytest.param("describe", ("writer",), {"vend_credentials": True}, "write", None, False, id="an-explicit-ask-gets-the-same-tier"),
-        pytest.param("describe", ("writer",), {"vend_credentials": False}, None, None, False, id="asking-for-none-gets-none"),
-        pytest.param("describe", (), {"vend_credentials": True}, None, "can_get_metadata", False, id="no-rung-that-asks-is-refused"),
-        pytest.param("describe", ("describer",), {"vend_credentials": True}, None, "can_read_data", False, id="one-who-may-not-read-is-refused-its-ask"),
-        pytest.param("describe", ("describer",), {}, None, None, False, id="one-who-sees-and-asks-for-none-is-refused-nothing"),
-        pytest.param("declare", ("writer",), {}, "write", None, False, id="a-declarer-gets-the-write-tier"),
-        pytest.param("describe", ("writer",), {"vend_credentials": True}, "read", None, True, id="a-writer-in-a-read-only-window-gets-the-read-tier"),
+        pytest.param("describe", ("reader",), {}, "read", None, False, _TWICE, [_SEES, _READS], id="a-reader-gets-the-read-tier"),
+        pytest.param("describe", ("writer",), {}, "write", None, False, _ONCE, [_SEES, _WRITES], id="a-writer-gets-the-write-tier"),
+        pytest.param(
+            "describe",
+            ("reader", "maintainer"),
+            {},
+            "write",
+            None,
+            False,
+            _TWICE,
+            [_SEES, _READS, _MAINTAINS],
+            id="a-reader-who-maintains-gets-the-write-tier",
+        ),
+        pytest.param("describe", ("maintainer",), {}, None, _SEES, False, _REFUSED, [], id="a-maintainer-who-may-not-read-is-refused"),
+        pytest.param("describe", ("writer",), _ASK, "write", None, False, _ONCE, [_SEES, _WRITES], id="an-explicit-ask-gets-the-same-tier"),
+        pytest.param("describe", ("writer",), _DECLINE, None, None, False, [[_SEES]], [_SEES], id="asking-for-none-gets-none"),
+        pytest.param("describe", (), _ASK, None, _SEES, False, _REFUSED, [], id="no-rung-that-asks-is-refused"),
+        pytest.param("describe", ("describer",), _ASK, None, _READS, False, _TWICE, [_SEES], id="one-who-may-not-read-is-refused-its-ask"),
+        pytest.param("describe", ("describer",), {}, None, None, False, _TWICE, [_SEES], id="one-who-sees-and-asks-for-none-is-refused-nothing"),
+        pytest.param("declare", ("writer",), {}, "write", None, False, [[_WRITES]], ["can_create_table", _WRITES], id="a-declarer-gets-the-write-tier"),
+        pytest.param("describe", ("writer",), _ASK, "read", None, True, _ONCE, [_SEES, _WRITES], id="a-writer-in-a-read-only-window-gets-the-read-tier"),
     ],
 )
 def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - parametrized
     estate: tuple[GovernedCatalog, MagicMock],
+    asked_of_tables: list[list[str]],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     door: str,
@@ -120,12 +161,17 @@ def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - param
     tier: str | None,
     denied: str | None,
     read_only: bool,
+    asked: list[list[str]],
+    allowed: list[str],
 ) -> None:
-    """`denied` is the relation a refused caller lacks, and the one denial the trail then holds."""
+    """`denied` is the relation a refused caller lacks, and the one denial the trail then holds. `asked` is the relations each
+    OpenFGA call asks on the table, in order. `allowed` is each right that decided something, and none that was asked beside
+    it."""
     catalog, vendor = estate
     if read_only:
         monkeypatch.setenv("LANCE_MAINTENANCE_READ_ONLY", "true")
         get_settings.cache_clear()
+    monkeypatch.setattr(get_settings(), "vending_mode", "web_identity")
     # For a declare the rights on the namespace count, and for a describe those on the table.
     name, kind = ("lance_catalog$db$fresh", "namespace") if door == "declare" else ("lance_catalog$db$t", "table")
     obj = f"{kind}:{catalog.uuid(kind, 'lance_catalog$db' if kind == 'namespace' else name, 'bob')}"
@@ -133,10 +179,14 @@ def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - param
         catalog.store.write(*((catalog.person("alice"), rung, obj) for rung in rungs))
     vendor.vend.reset_mock()
     caplog.clear()
+    asked_of_tables.clear()
 
     with caplog.at_level(logging.INFO, logger="lance.audit"):
         response = catalog.client.post(f"/v1/table/{name}/{door}", json=body, headers=catalog.bearer("alice"))
 
+    assert asked_of_tables == asked
+    allows = [r for r in caplog.records if (getattr(r, "audit.action", None), getattr(r, "audit.outcome", None)) == ("authz", "allow")]
+    assert [getattr(r, "audit.relation") for r in allows] == allowed
     denials = [r for r in caplog.records if (getattr(r, "audit.action", None), getattr(r, "audit.outcome", None)) == ("authz", "deny")]
     assert [(getattr(r, "audit.relation"), getattr(r, "audit.resource"), getattr(r, "audit.table")) for r in denials] == (
         [] if denied is None else [(denied, obj, name)]

@@ -1,6 +1,6 @@
 <script lang="ts">
-	/** The data contract (ODCS) a table's commits are held to. The console only shows it; its owner sets it through the
-	 *  catalog's `contract/set`. */
+	/** The data contract (ODCS) a table's commits are held to. The console only shows it; a modifier or an owner of the
+	 *  table sets it through the catalog's `contract/set`. */
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Spinner } from '@ui-kit/core/spinner';
@@ -33,9 +33,8 @@
 		</Alert.Root>
 	{:else if document === null}
 		<NothingHere>
-			This table holds no contract. Its owner can set one through the catalog's API (<code
-				class="font-mono">contract/set</code
-			>).
+			This table holds no contract. A modifier or an owner of it can set one through the catalog's
+			API (<code class="font-mono">contract/set</code>).
 		</NothingHere>
 	{:else}
 		<dl class="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">

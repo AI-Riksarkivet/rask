@@ -221,7 +221,9 @@ class WriteJudge(AuditRecord):
 
     action: Literal[AuditAction.WRITE_JUDGE]
     op: Annotated[str, Field(description="The operation judged.")]
-    requires_run: Annotated[Literal["true", "false"], Field(description="Whether a namespace above the table requires a run.")]
+    requires_run: Annotated[
+        Literal["true", "false"], Field(description="Whether the write had to name a run; false for a write that adds no data to its namespace.")
+    ]
 
 
 class EventStreamOpened(AuditRecord):

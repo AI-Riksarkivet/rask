@@ -91,7 +91,7 @@ def _ops(table: DoorTable) -> dict[str, Any]:
 
 @pytest.mark.parametrize("op", ["delete_from_table", "update_table", "add_columns", "drop_columns", "update_field_metadata"])
 def test_a_mutating_op_opens_the_dataset_exactly_once(op: str, table: DoorTable, opens: list[str]) -> None:
-    response = _ops(table)[op]()
+    response, _ = _ops(table)[op]()
     assert opens, f"{op} never opened a dataset — the tally is not seeing the op"
-    assert len(opens) == 1, f"{op} opened the dataset {len(opens)}x; the version readback is a second full describe + open"
+    assert len(opens) == 1, f"{op} opened the dataset {len(opens)}x"
     assert int(response.version) == 2, f"{op} reported version {response.version!r}, not the version it just committed"

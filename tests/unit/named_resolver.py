@@ -12,6 +12,7 @@ from catalog.api.dependencies import Resolver
 from catalog.core.config import Settings, get_settings
 from catalog.services.table_claims import ResolvedTable
 from lakehouse.naming import UUID_PROPERTY
+from lakehouse.records.table_rows import TableRow
 from lakehouse.records.trash import TrashRecord
 
 
@@ -45,6 +46,8 @@ class NamedResolver(Resolver):
         self._in_trash = in_trash
         self._table_answer = tables
         self._admitted_trash: dict[tuple[str, tuple[str, ...]], list[TrashRecord]] = {}
+        self._settled: dict[str, TableRow] = {}
+        self._answers: dict[tuple[str, str], bool] = {}
 
     @property
     @override

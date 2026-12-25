@@ -20,6 +20,7 @@ from lakehouse.naming import CATALOG_DELIMITER
 __all__ = [
     "DelimiterQuery",
     "batch_ids",
+    "declines_credentials",
     "json_body_or_400",
     "json_body_or_none",
     "rename_landing",
@@ -67,6 +68,12 @@ async def skips_what_is_absent(request: Request) -> bool:
         return isinstance(mode, str) and DropMode.parse(mode) is DropMode.SKIP
     except InvalidInputError:
         return False
+
+
+async def declines_credentials(request: Request) -> bool:
+    """Whether a table describe's body asks for no storage credentials; one it does not speak of is offered them."""
+    body = await json_body_or_none(request)
+    return isinstance(body, dict) and body.get("vend_credentials") is False
 
 
 def batch_ids(body: Mapping[str, object]) -> Iterator[tuple[str | None, list[str]]]:

@@ -1,5 +1,6 @@
 """The first part of a name is its warehouse, so `wh-a$raw$clips` is a table in the bucket of warehouse `wh-a`."""
 
+import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -12,12 +13,17 @@ from lance_namespace import CreateNamespaceRequest, connect
 from pydantic import BaseModel, ConfigDict
 
 from catalog.core.identifiers import with_minted_uuid
+from catalog.services.owed_lineage import LineageWiring, make_emitter
+from catalog.services.owed_publisher import OwedPublisher
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import SCHEMA
+from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records.warehouse_records import WarehouseRecord
 from lakehouse.storage.objectfs import fs_and_base
 from tests import served_warehouses
+from tests.app_state import app_of
+from tests.bus_double import BusDouble
 from tests.database_statements import statements_naming
 from tests.postgres_server import PostgresDatabase
 
@@ -162,6 +168,22 @@ def test_deactivate_quarantines_then_activate_restores(routing: Routing) -> None
     assert _create("t_after") == 200
 
 
+def test_a_write_a_deactivated_warehouse_refuses_is_not_audited_as_allowed(routing: Routing, caplog: pytest.LogCaptureFixture) -> None:
+    client = routing.client
+    routing.warehouse()
+    created = client.post("/v1/table/wh-a$raw$t/create", content=encode_arrow_stream(pa.table({"id": [1]})), headers=ARROW_STREAM)
+    assert created.status_code == 200, created.text
+    assert client.post("/management/v1/warehouses/wh-a/deactivate").status_code == 200
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
+    caplog.clear()
+
+    refused = client.post("/v1/table/wh-a$raw$t/delete", json={"predicate": "id = 1"})
+
+    assert refused.status_code == 403, refused.text
+    assert "deactivated" in refused.json()["detail"]
+    assert [record for record in caplog.records if record.__dict__.get("audit.action") == "write_judge"] == []
+
+
 def test_an_undropped_namespace_is_rebuilt_in_its_own_warehouse(routing_recoverable: Routing) -> None:
     """Rebuilt in the catalog's own root, a tenant's tables would leave its bucket with no error to tell anybody."""
     client = routing_recoverable.client
@@ -204,6 +226,27 @@ def test_a_listing_reads_its_warehouse_row_once(routing: Routing) -> None:
 
     assert (listed.status_code, listed.json()["tables"]) == (200, ["a", "b", "c", "d"]), listed.text
     assert len(reads) == 1, f"the listing read its warehouse's row {len(reads)} times: {[read.statement for read in reads]}"
+
+
+def test_a_create_names_the_project_of_its_warehouse_at_any_depth_from_the_row_that_routed_it(routing: Routing, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The people who watch a project are found through the event's `rask_lance.project` alone."""
+    client, state, bus, read_again = routing.client, app_of(routing.client).state, BusDouble(), []
+
+    async def project_of(warehouse_id: str) -> str | None:
+        read_again.append(warehouse_id)
+        return None
+
+    publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
+    wiring = LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog", project_resolver=project_of)
+    monkeypatch.setattr(state, "lineage_emitter", make_emitter(enabled=True, publisher=publisher, wiring=wiring), raising=False)
+    routing.warehouse()
+    assert client.post("/v1/namespace/wh-a$raw$deep/create", json={}).status_code == 200
+
+    created = client.post("/v1/table/wh-a$raw$deep$t/create", content=encode_arrow_stream(pa.table({"id": [1]})), headers=ARROW_STREAM)
+
+    assert created.status_code == 200, created.text
+    named = [event["run"]["facets"]["rask_lance"].get("project") for event in bus.events]
+    assert (named, read_again) == (["acme"], [])
 
 
 def test_a_name_whose_first_segment_is_no_warehouse_reaches_nothing_the_estate_root_holds(routing: Routing) -> None:

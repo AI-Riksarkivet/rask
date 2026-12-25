@@ -1288,21 +1288,28 @@ _VISIBLE_BY: Final[frozendict[str, str]] = frozendict(
 )
 
 
-async def _asked_object(resolver: Resolver, item: SelfViewItem) -> str | None:
+def _asked_segments(item: SelfViewItem) -> list[str]:
+    """The segments of the name or id `item` asks about.
+
+    Raises:
+        InvalidInputError: A table's or namespace's name has a segment that is not a name.
+    """
+    segments = parse_identifier(item.id)
+    if item.kind in ("table", "namespace"):
+        require_names(segments)
+    return segments
+
+
+async def _asked_object(resolver: Resolver, item: SelfViewItem, segments: list[str]) -> str | None:
     """The object `item` names, or `None` where no object of the kind has the name or it records no uuid.
 
     With a uuid that is the object dropped under the name, or standing there, which has that uuid. The uuid is the
     caller's own text, so OpenFGA is asked only about one the catalog holds under the name.
 
     A namespace name of one segment is a warehouse, and answers `None` here.
-
-    Raises:
-        InvalidInputError: A table's or namespace's name has a segment that is not a name.
     """
-    segments = parse_identifier(item.id)
     match item.kind:
         case "table" | "namespace" as kind:
-            require_names(segments)
             if not segments:
                 return None
             wanted = None if item.uuid is None else fga_ids.object_of(kind, item.uuid)
@@ -1320,9 +1327,9 @@ async def list_my_permissions(*, context: AuthzContextDep, resolver: ResolverDep
 
     An item names a table or namespace by its name, with its `uuid` to ask about a dropped one, or a warehouse, project or
     classification label by its id, and the actions to answer: all of them when it names none. Each action is false on an
-    object you may not see (`can_get_metadata`, or `member` of a project) and on a name or uuid no object has, so the answer
-    does not tell the two apart. An action answered true can still be refused for the state of the object: a deactivated
-    warehouse refuses everything beneath it but a revoke of access.
+    object you may not see (`can_get_metadata`, or `member` of a project) and on a name or uuid the catalog records no
+    object under, so the answer does not tell the two apart. An action answered true can still be refused for the state of
+    the object: a deactivated warehouse refuses everything beneath it but a revoke of access.
 
     One request asks about at most 1000 pairs of action and object, where the check that you may see an object counts as
     one pair unless you ask for it yourself, and about at most 100 tables and namespaces. Refused with 400 (code 13) past
@@ -1346,11 +1353,13 @@ async def list_my_permissions(*, context: AuthzContextDep, resolver: ResolverDep
         raise InvalidInputError(
             f"the items ask {pairs} (relation, object) pairs, each object's visibility among them; one request asks at most {MOST_SELF_VIEW_QUESTIONS}"
         )
-    # Each name costs a read of the store, so they are counted before any is resolved, and resolved one after another: a
-    # request then holds one thread of the pool at a time.
+    # A namespace costs a read of the store, and so does a table no settled row holds, so they are counted before any is
+    # resolved, and resolved one after another: a request then holds one thread of the pool at a time.
     if (named := sum(item.kind in ("table", "namespace") for item in body.items)) > MOST_TABLES_IN_A_BATCH:
         raise InvalidInputError(f"one request names at most {MOST_TABLES_IN_A_BATCH} tables and namespaces, and this one names {named}")
-    objects = [await _asked_object(resolver, item) for item in body.items]
+    named_as = [_asked_segments(item) for item in body.items]
+    await resolver.read_settled_tables([segments for item, segments in zip(body.items, named_as, strict=True) if item.kind == "table"])
+    objects = [await _asked_object(resolver, item, segments) for item, segments in zip(body.items, named_as, strict=True)]
     subject = fga_ids.user_object(context.token.subject)
     questions = [
         _SelfQuestion(obj=obj, relations=relations, visible_by=_VISIBLE_BY[item.kind]) for item, obj, relations in zip(body.items, objects, asked, strict=True)

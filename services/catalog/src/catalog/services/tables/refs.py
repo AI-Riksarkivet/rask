@@ -126,8 +126,18 @@ def refuse_a_branch_name_that_nests_with_another(name: str, branches: Iterable[s
 
 def listed_tag(table: table_claims.DoorTable, so: StorageOptions, name: str) -> dict[str, object] | None:
     """The tag as Lance lists it now, or `None` when there is none."""
-    entry = table.open_unchecked(so).tags.list().get(name)
-    return dict(entry) if entry is not None else None
+    return _standing_tag(table.open_unchecked(so), name)
+
+
+def _standing_tag(dataset: lance.LanceDataset, name: str) -> dict[str, object] | None:
+    """The tag, with the fields a listing gives it, or `None` when there is none. No tag has a name Lance refuses."""
+    if _ref_file_bytes_past_a_key_segment(name) is not None:
+        return None
+    try:
+        with ref_errors("tag", name):
+            return dict(dataset.tags.get(name))
+    except TableTagNotFoundError, InvalidInputError:
+        return None
 
 
 def list_tags(table: table_claims.DoorTable, so: StorageOptions, req: ListTableTagsRequest) -> ListTableTagsResponse:
@@ -203,10 +213,10 @@ def tag_reference(dataset: lance.LanceDataset, tag: str) -> TagReference:
         TableTagNotFoundError: The table has no such tag.
     """
     _require_a_tag_a_key_segment_can_hold(tag)
-    entry = dataset.tags.list().get(tag)
+    entry = _standing_tag(dataset, tag)
     if entry is None:
         raise TableTagNotFoundError(f"tag {tag!r} not found")
-    return TagReference(tag=tag, branch=recorded_branch(entry.get("branch")), version=entry["version"])
+    return TagReference.model_validate({"tag": tag, "branch": recorded_branch(entry["branch"]), "version": entry["version"]})
 
 
 def get_tag_version(table: table_claims.DoorTable, so: StorageOptions, req: GetTableTagVersionRequest) -> GetTableTagVersionResponse:

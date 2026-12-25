@@ -5,7 +5,6 @@
  * the object's state: the catalog can still refuse the write, as it does in a deactivated warehouse.
  */
 import * as v from 'valibot';
-import { untrack } from 'svelte';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import type { ApiResult } from '#lib/api/client.ts';
 import type { components } from '#lib/api/generated/catalog.ts';
@@ -80,22 +79,33 @@ const failed = (question: Question): boolean =>
 /** The questions whose call failed. */
 export const unanswered = (): Question[] => [...questions].filter(failed);
 
-/** Asks for what was not asked yet. Call it from an effect over the rows on screen. */
+/** What the effects of this moment want to know. */
+let waiting: PermissionItem[] = [];
+
+function ask(): void {
+	const fresh = new Map<string, PermissionItem>();
+	for (const item of waiting) {
+		const known = fresh.get(objectKey(item))?.relations ?? [];
+		const relations = item.relations.filter(
+			(r) => !known.includes(r) && !asked.has(pairKey(item, r)),
+		);
+		if (relations.length > 0)
+			fresh.set(objectKey(item), { ...item, relations: [...known, ...relations] });
+	}
+	waiting = [];
+	for (const call of planCalls([...fresh.values()])) {
+		const question = fetchRights(call);
+		questions.add(question);
+		for (const item of call)
+			for (const relation of item.relations) asked.set(pairKey(item, relation), question);
+	}
+}
+
+/** Asks for what was not asked yet, together with what other components ask in the same moment. Call it from an effect
+ *  over the rows on screen. */
 export function judge(items: readonly PermissionItem[]): void {
-	untrack(() => {
-		const fresh = items
-			.map((item) => ({
-				...item,
-				relations: item.relations.filter((r) => !asked.has(pairKey(item, r))),
-			}))
-			.filter((item) => item.relations.length > 0);
-		for (const call of planCalls(fresh)) {
-			const question = fetchRights(call);
-			questions.add(question);
-			for (const item of call)
-				for (const relation of item.relations) asked.set(pairKey(item, relation), question);
-		}
-	});
+	if (waiting.length === 0) queueMicrotask(ask);
+	waiting.push(...items);
 }
 
 export function gateOf(object: Named, relation: string): Gate {

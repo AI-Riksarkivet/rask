@@ -184,15 +184,15 @@ always works; a refused members or roles read says why in one line.
 **What else an object's page holds.** A table's Overview shows its data contract (`#lib/data/TableContract.svelte`, ADR
 0212), read from `POST /management/v1/table/{id}/contract/describe` (`fetchTableContract`, `#lib/data/contract.ts`): the
 ODCS document's id, version and status, who set it and when, and its columns (a nested one by its dotted path, its physical
-type, required, primary key), or one line saying the table holds none and that its owner sets one at the `contract/set`
-door; the console writes no contract, and a refused read is one line. Both Overviews hold the object's labels
+type, required, primary key), or one line saying the table holds none and that a modifier or an owner of it sets one at the
+`contract/set` door; the console writes no contract, and a refused read is one line. Both Overviews hold the object's labels
 (`#lib/data/ObjectLabels.svelte`, ADR 0211): its chips, each a button that opens who set the label and when
 (`LabelChip.svelte`, on every list that shows labels), and, for whoever the catalog lets label it, an add form offering the
 `available` definitions its own `labels/describe` answers, so an owner who is no member of the project can label. A
 project's page defines its labels and, for who holds `can_administer`, renames them (`ProjectLabels.svelte`; the objects
 keep a renamed label); the Tables and Namespaces lists carry a labels column and a label filter (`label-filter.ts`) fed by `labels/objects`
-per project (`label-index.svelte.ts`). Nothing in the console reads a tier: a namespace's layer, where a project wants one,
-is a label it defines. Connect (`#lib/data/ConnectSnippets.svelte` over `#lib/data/connect.ts`) gives a pylance and a
+of the list's own project, or of every project the reader sees in the workbench's panel (`label-index.svelte.ts`). Nothing in
+the console reads a tier: a namespace's layer, where a project wants one, is a label it defines. Connect (`#lib/data/ConnectSnippets.svelte` over `#lib/data/connect.ts`) gives a pylance and a
 LanceDB snippet that reach a table, a namespace or a warehouse through the catalog's Lance REST namespace
 (`lance_namespace.connect("rest", {"uri": <origin>/api/catalog, "headers.Authorization": ...})`), with the bearer read from
 `RASK_TOKEN` and the storage credential the catalog vends on each open; it names the issuer and the audience scope from
@@ -471,7 +471,8 @@ ellipsis, the whole key in its title.
 **A write control renders only where the reader may make it** (FE-025). A page asks the batch self-view
 (`POST /management/v1/access/my-permissions`, at most 1000 pairs and 100 names a call, `#lib/access/my-permissions.ts`'s
 `planCalls`) for the (relation, object) pairs it offers, through `#lib/remote/my-permissions.svelte.ts` (verdicts held for
-the page's life, each pair asked once): one object's with `const gates = gatesFor(() => ({ kind, id }), [...relations])`
+the page's life, each pair asked once, and what a page's components ask in one moment sent together): one object's with
+`const gates = gatesFor(() => ({ kind, id }), [...relations])`
 while the component is set up, then `{#if gates.may(relation)}`; a list's visible rows with `judge([...])` from an effect
 and `gateOf(object, relation)` per row. An unanswered verdict renders no control, and `#lib/OutOfDate.svelte` says so once
 for the whole page and asks again; where authorization is off (406) every control is offered. A dropped object is asked

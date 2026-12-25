@@ -63,6 +63,7 @@ from catalog.schemas import TableChangesRequest
 from catalog.services import blob_serving
 from catalog.services.tables import reads, writes
 from catalog.services.tables.commits import CommittedUnderKey, KeyFence
+from catalog.services.tables.versions import CommitReadback
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import about_table, audit_read
@@ -223,7 +224,6 @@ async def insert_into_table(
     """
     segments = parse_identifier(id)
     insert_mode = InsertMode.parse(mode)
-    data = await run_in_threadpool(writes.coerce_insert_arrow, table, so, data, branch=branch, max_bytes=settings.max_body_bytes, mode=insert_mode)
     req = InsertIntoTableRequest(id=segments, mode=insert_mode.value, branch=branch)
     converge, answered = await _keyed_table_write(keyed, mode=insert_mode.value, segments=segments, branch=branch, answer=InsertIntoTableResponse)
     if answered is not None:
@@ -231,7 +231,7 @@ async def insert_into_table(
     declared = await lineage_deps.declare_inputs(database=database, resolver=resolver, run=run, table=table)
     # Waited for in the event loop, so a writer waiting for its commit turn holds no request thread.
     await table.wait_for_turn_in_loop(version_retention.recorded_branch(branch))
-    response, landed_before = await _keyed_commit(
+    response, readback = await _keyed_commit(
         converge,
         InsertIntoTableResponse,
         lambda fence: writes.insert_into_table(
@@ -247,18 +247,16 @@ async def insert_into_table(
         ),
         keyed=keyed,
     )
-    if landed_before:
+    if readback is None:
         return response
-    await lineage_deps.emit_measured_write(
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=token,
         operation=OVERWRITE_TABLE if insert_mode is InsertMode.OVERWRITE else INSERT,
         uuids=uuids,
-        # Read back at this version, since another write may have landed after it, and each branch counts its own.
-        pin_version=response.version,
+        readback=readback,
         branch=branch,
         run=run,
         declared=declared,
@@ -281,24 +279,25 @@ async def _keyed_table_write[R: BaseModel](
 
 
 async def _keyed_commit[R: BaseModel](
-    converge: idem.Converge, answer: type[R], write: Callable[[KeyFence | None], R], *, keyed: idem.KeyedDoor
-) -> tuple[R, bool]:
+    converge: idem.Converge, answer: type[R], write: Callable[[KeyFence | None], tuple[R, CommitReadback | None]], *, keyed: idem.KeyedDoor
+) -> tuple[R, CommitReadback | None]:
     """Run `write` under the request's key and record its answer.
 
     Returns:
-        The answer, and whether an earlier attempt under the key had already committed the write. Nothing is written then,
-        and the answer is the one that commit carries.
+        The answer and what the commit's event says, or `None` where this request committed nothing. That is so when no row
+        matched, and when an earlier attempt under the key had committed the write: the answer is then the one that commit
+        carries.
     """
     try:
-        response = await run_in_threadpool(write, converge.fence())
+        response, readback = await run_in_threadpool(write, converge.fence())
     except CommittedUnderKey as landed:
         response = answer.model_validate({**landed.answer, "version": landed.version})
         await converge.remember(200, response)
         keyed.record_replay()
-        return response, True
+        return response, None
     # Recorded before the write is announced, so that a retry after a failed announcement does not write again.
     await converge.remember(200, response)
-    return response, False
+    return response, readback
 
 
 def _keyed_stamp(converge: idem.Converge, stamp: dict[str, str]) -> dict[str, str]:
@@ -380,7 +379,7 @@ async def merge_insert_into_table(
     if answered is not None:
         return answered
     declared = await lineage_deps.declare_inputs(database=database, resolver=resolver, run=run, table=table)
-    response, landed_before = await _keyed_commit(
+    response, readback = await _keyed_commit(
         converge,
         MergeInsertIntoTableResponse,
         lambda fence: writes.merge_insert_into_table(
@@ -394,17 +393,16 @@ async def merge_insert_into_table(
         ),
         keyed=keyed,
     )
-    if landed_before:
+    if readback is None:
         return response
-    await lineage_deps.emit_measured_write(
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=token,
         operation=MERGE_INSERT,
         uuids=uuids,
-        pin_version=response.version,
+        readback=readback,
         branch=branch,
         run=run,
         declared=declared,
@@ -427,7 +425,9 @@ async def update_table(
     """Update the rows of a table that match a condition.
 
     Requires `can_write_data` on the table, and `can_classify` when an expression reads a classified column, since the copy
-    would carry no classification. An update that matches no row writes no version.
+    would carry no classification. On a table with a classified column, a caller without `can_classify` is also refused with
+    403 for a mistyped expression, and for some that read no classified column, such as a lookup in a map. An update that
+    matches no row writes no version.
 
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response and writes nothing. The key is refused with 400 for any other request.
@@ -442,34 +442,28 @@ async def update_table(
     formats.refuse_properties_kept_nowhere(body.properties, door="update")
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
-    expressions = [expression for _, expression in body.updates or []]
-    # Before the classification check, which has Lance plan each expression.
-    await run_in_threadpool(
-        expression_bounds.refuse_unbounded_expressions, [("predicate", body.predicate), *(("updates", expression) for expression in expressions)]
-    )
-    await door_gates.require_classifier_to_copy_a_label(context, table=table, so=so, branch=body.branch, expressions=expressions)
+    judge = await door_gates.label_copy_judge(context, table=table, expressions=[expression for _, expression in body.updates or []])
     converge, answered = await _keyed_table_write(keyed, segments=segments, branch=body.branch, answer=UpdateTableResponse)
     if answered is not None:
         return answered
-    response, landed_before = await _keyed_commit(
+    response, readback = await _keyed_commit(
         converge,
         UpdateTableResponse,
         lambda fence: writes.update_table(
-            table, so, body, transaction_properties=_keyed_stamp(converge, lineage_deps.door_stamp(context.token, UPDATE)), fence=fence
+            table, so, body, transaction_properties=_keyed_stamp(converge, lineage_deps.door_stamp(context.token, UPDATE)), judge_copies=judge, fence=fence
         ),
         keyed=keyed,
     )
-    if landed_before or response.updated_rows == 0:
+    if readback is None:
         return response
-    await lineage_deps.emit_measured_write(
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=context.token,
         operation=UPDATE,
         uuids=uuids,
-        pin_version=response.version,
+        readback=readback,
         branch=body.branch,
     )
     return response
@@ -503,7 +497,7 @@ async def delete_from_table(
     converge, answered = await _keyed_table_write(keyed, segments=segments, branch=body.branch, answer=DeleteFromTableResponse)
     if answered is not None:
         return answered
-    response, landed_before = await _keyed_commit(
+    response, readback = await _keyed_commit(
         converge,
         DeleteFromTableResponse,
         lambda fence: writes.delete_from_table(
@@ -511,17 +505,16 @@ async def delete_from_table(
         ),
         keyed=keyed,
     )
-    if landed_before:
+    if readback is None:
         return response
-    await lineage_deps.emit_measured_write(
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=token,
         operation=DELETE,
         uuids=uuids,
-        pin_version=response.version,
+        readback=readback,
         branch=body.branch,
     )
     return response

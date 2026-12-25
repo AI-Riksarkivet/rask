@@ -10,14 +10,13 @@ import json
 from collections.abc import Iterable
 
 import lance
-import pyarrow.fs as pafs
 from pydantic import BaseModel, ConfigDict, Field
 
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.lancekit.manifest_ids import catalog_id
 from lakehouse.naming import uuid_of
 from lakehouse.records.control_prefixes import NAMESPACE_INDEX
-from lakehouse.storage.objectfs import fs_and_base
+from lakehouse.storage.objectfs import is_lance_dataset_root
 from lakehouse.storage.options import StorageOptions
 
 
@@ -64,10 +63,15 @@ def open_index(root: str, storage_options: StorageOptions, *, session: lance.Ses
         ValueError: Lance refused the open.
         RuntimeError: Lance failed otherwise.
     """
-    fs, base = fs_and_base(root, storage_options)
-    if fs.get_file_info(f"{base}/{NAMESPACE_INDEX}/_versions").type != pafs.FileType.Directory:
+    index = f"{root}/{NAMESPACE_INDEX}"
+    try:
+        return open_dataset(index, storage_options=storage_options.in_clear(), session=session)
+    except OSError, ValueError, RuntimeError:
+        # Callers revoke the grants of what no index records, so an index that does not open is absent only when the store
+        # says that it has no versions.
+        if is_lance_dataset_root(index, storage_options):
+            raise
         return None
-    return open_dataset(f"{root}/{NAMESPACE_INDEX}", storage_options=storage_options.in_clear(), session=session)
 
 
 def _namespace_rows(root: str, storage_options: StorageOptions, *, session: lance.Session) -> list[tuple[str, str | None]]:

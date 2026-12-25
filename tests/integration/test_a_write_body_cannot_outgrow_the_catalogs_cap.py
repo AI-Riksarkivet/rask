@@ -129,3 +129,24 @@ def test_a_dictionary_is_refused_before_the_cast_expands_it(capped: TestClient) 
     assert "as the table's column types" in refused.json()["detail"], refused.json()
     assert pool.max_memory() < 8 * 1024 * 1024, f"the refusal allocated {pool.max_memory():,} bytes: the cast ran first"
     assert _rows(capped, "lance_catalog$db$t", None) == 3
+
+
+@pytest.mark.parametrize(
+    ("fields", "of"),
+    [
+        pytest.param(200, pa.int64(), id="10050-arrays-in-90-KB"),
+        pytest.param(30, pa.dictionary(pa.int32(), pa.string()), id="1550-arrays-and-1500-dictionaries"),
+    ],
+)
+def test_the_arrays_a_cast_adds_are_counted(capped: TestClient, fields: int, of: pa.DataType) -> None:
+    """50 batches of one null each become an array for each field of the struct, and one more for each dictionary."""
+    wide = pa.struct([pa.field(f"f{n}", of) for n in range(fields)])
+    created = capped.post("/v1/table/lance_catalog$db$w/create", content=_stream(pa.table({"wide": pa.nulls(1, wide)})), headers=ARROW_STREAM)
+    assert created.status_code == 200, created.text
+
+    body = _stream(pa.table({"wide": pa.chunked_array([pa.nulls(1)] * 50)}))
+    refused = capped.post("/v1/table/lance_catalog$db$w/insert", content=body, headers=ARROW_STREAM)
+
+    assert refused.status_code == 400, refused.text[:300]
+    assert "as the table's column types" in refused.json()["detail"], refused.json()
+    assert _rows(capped, "lance_catalog$db$w", None) == 1

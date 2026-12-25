@@ -22,7 +22,7 @@ _VALUES_PER_BYTE = 8
 
 #: What an array counts for beside its values: a quarter of the 2 KB that decoding and writing one takes, however few it
 #: holds (pyarrow 26.0.1, pylance 15.0.0).
-_COUNTED_PER_ARRAY = 512
+COUNTED_PER_ARRAY = 512
 
 #: The `MessageHeader` members read below (Arrow format/Message.fbs, apache-arrow-25.0.0).
 _DICTIONARY_BATCH = 2
@@ -120,7 +120,7 @@ def _size_once_inflated(data: bytes, *, max_bytes: int) -> int:
         rows = _scalar(metadata, batch, 0, fmt="<q")
         nodes = [_read(metadata, "<q", at) for at in _vector(metadata, batch, 1, width=_FIELD_NODE_WIDTH)]
         arrays += len(nodes)
-        if (size := max(inflated, held) + arrays * _COUNTED_PER_ARRAY) > max_bytes:
+        if (size := max(inflated, held) + arrays * COUNTED_PER_ARRAY) > max_bytes:
             raise ArrowBodyTooLargeError(
                 f"the body takes at least {size:,} bytes with its {arrays:,} arrays, one for each column of each record batch, over the {max_bytes:,}-byte"
                 " limit on a body; send fewer and larger batches"
@@ -134,7 +134,7 @@ def _size_once_inflated(data: bytes, *, max_bytes: int) -> int:
                     f"the body declares {declared[dictionary, field]:,} values at one field, and its {inflated:,} bytes can carry at most"
                     f" {ceiling:,} values: a type that stores data per value costs at least one bit for each"
                 )
-    return max(inflated, held) + arrays * _COUNTED_PER_ARRAY
+    return max(inflated, held) + arrays * COUNTED_PER_ARRAY
 
 
 def _stored_lengths(metadata: bytes, batch: int) -> int:
@@ -293,6 +293,7 @@ def _decode_metadata(metadata: dict[bytes, bytes] | None, where: str) -> None:
 
 __all__ = [
     "ARROW_STREAM_MEDIA_TYPE",
+    "COUNTED_PER_ARRAY",
     "ArrowBodyError",
     "ArrowBodyTooLargeError",
     "decode_arrow_body",

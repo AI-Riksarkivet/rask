@@ -71,6 +71,8 @@ export async function everyTuple(filter: {
 	return { ok: true, data: { tuples, truncated: true } };
 }
 
+export const fetchObjectTuples = query(v.string(), async (object) => everyTuple({ object }));
+
 /** The tuples on a node, and those that name it as their user. `forms` lists the ways a tuple may name it, each with
  *  the object types that allow it, because OpenFGA reads by user only together with an object type. */
 export const fetchHop = query(
@@ -82,7 +84,7 @@ export const fetchHop = query(
 	}),
 	async ({ node, forms }): Promise<ApiResult<{ tuples: Tuple[]; truncated: boolean }>> => {
 		const reads = [
-			everyTuple({ object: node }),
+			fetchObjectTuples(node),
 			...forms.flatMap(({ relation, objectTypes }) =>
 				objectTypes.map((objectType) =>
 					everyTuple({ user: relation ? `${node}#${relation}` : node, objectType }),
@@ -109,8 +111,6 @@ export const fetchHop = query(
 	},
 );
 
-export const fetchObjectTuples = query(v.string(), async (object) => everyTuple({ object }));
-
 /** What the store and its project say of a role, whose id tells neither. */
 export type StoredRole = {
 	project: string | null;
@@ -124,7 +124,7 @@ export type StoredRole = {
 };
 
 export const fetchStoredRole = query(v.string(), async (role): Promise<StoredRole> => {
-	const stored = await everyTuple({ object: `role:${role}` });
+	const stored = await fetchObjectTuples(`role:${role}`);
 	if (!stored.ok)
 		return {
 			project: null,

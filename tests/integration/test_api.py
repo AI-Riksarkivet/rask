@@ -17,10 +17,13 @@ import lance
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
+from lance.namespace import DirectoryNamespace
 from lance_namespace import (
     CreateNamespaceResponse,
     DescribeTableResponse,
     LanceNamespace,
+    RegisterTableRequest,
+    RegisterTableResponse,
 )
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -182,20 +185,24 @@ def test_a_branchs_version_list_serves_its_own_versions_in_the_order_asked(real_
     assert [v["version"] for v in listed.json()["versions"]] == [3, 2]
 
 
-def test_exists_returns_200_with_no_body(client: TestClient, fake_ns: MagicMock) -> None:
+def test_exists_returns_200_with_no_body(client: TestClient) -> None:
     """The spec promises no content, and a FastAPI route that returns `None` would answer the JSON `null`."""
-    fake_ns.table_exists.return_value = None
-    fake_ns.namespace_exists.return_value = None
     for door in ("/v1/table/lance_catalog$db$t/exists", "/v1/namespace/lance_catalog$db/exists"):
         resp = client.post(door)
         assert resp.status_code == 200, door
         assert resp.content == b"", (door, resp.headers.get("content-type"), resp.content)
 
 
-def test_backend_stub_message_maps_to_unsupported(client: TestClient, fake_ns: MagicMock) -> None:
+def test_backend_stub_message_maps_to_unsupported(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A backend says only in the text of its error that it lacks an operation. The spec's status for that is 406."""
-    fake_ns.register_table.side_effect = RuntimeError("register_table not implemented")
-    resp = client.post("/v1/table/lance_catalog$db$t/register", json={"location": "db-t"})
+
+    def lacking(_ns: DirectoryNamespace, _request: RegisterTableRequest) -> RegisterTableResponse:
+        raise RuntimeError("register_table not implemented")
+
+    _ensure_namespace(real_ns_client, "lance_catalog$db")
+    lance.write_dataset(pa.table({"id": [1]}), str(tmp_path / "db-t"), data_storage_version="2.2", enable_stable_row_ids=True)
+    monkeypatch.setattr(DirectoryNamespace, "register_table", lacking)
+    resp = real_ns_client.post("/v1/table/lance_catalog$db$t/register", json={"location": "db-t"})
     assert resp.status_code == 406
     assert resp.json()["status"] == 406
 
@@ -376,9 +383,7 @@ def _authored_on_a_branch(client: TestClient, monkeypatch: pytest.MonkeyPatch, r
     assert client.post("/v1/table/lance_catalog$db$t/branches/create", json={"name": "b"}).status_code == 200
     caller = person(iss="https://idp.example", exp=2_000_000_000, iat=1_000_000_000)
     monkeypatch.setitem(app_of(client).dependency_overrides, authenticate, lambda: caller)
-    # The author is recorded for this branch and not for an earlier one of the same name, which takes a read of the
-    # branches after the commit.
-    monkeypatch.setattr("catalog.services.tables.versions.open_resolved_dataset_unchecked", lambda *_a, **_k: _panics_now())
+    monkeypatch.setattr("catalog.services.table_claims.DoorTable.record_author", lambda *_a, **_k: _panics_now())
     return client.post(
         "/v1/table/lance_catalog$db$t/insert?branch=b", content=encode_arrow_stream(pa.table({"id": [2]})), headers=ARROW_STREAM
     ), "lance_catalog$db$t"
@@ -453,7 +458,7 @@ def _panics_now() -> None:
         pytest.param(_declared, None, id="declare-the-described-location"),
         pytest.param(_branched, None, id="branch-create-the-recorded-parent"),
         pytest.param(_undropped, None, id="undrop-the-file-version-flags"),
-        pytest.param(_authored_on_a_branch, "commit_author_unrecorded", id="insert-the-author-record-ref"),
+        pytest.param(_authored_on_a_branch, "commit_author_unrecorded", id="insert-the-author-record"),
         pytest.param(_read_from_a_branch, None, id="insert-the-input-branch-incarnation"),
     ],
 )

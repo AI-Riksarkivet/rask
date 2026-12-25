@@ -240,6 +240,7 @@ test('the graph starts with what the reader holds, and a name opens the grants a
 	const table = nodes(page).filter({ hasText: 'orders' });
 	// The reader, alice, owns the table. Bob is not joined to her directly.
 	await expect(table).toBeVisible();
+	expect(new Set(reads.map(String)).size, 'a read sent twice').toBe(reads.length);
 	await expect(nodes(page).filter({ hasText: 'bob' })).toHaveCount(0);
 	const panel = page.getByTestId('node-panel');
 	await nodes(page).filter({ hasText: 'alice' }).click();

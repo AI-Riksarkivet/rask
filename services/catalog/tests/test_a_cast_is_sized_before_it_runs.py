@@ -3,25 +3,11 @@
 The estimate is held to the body cap. One that is too low is a way past the cap, and one far too high refuses a small insert.
 """
 
-from typing import TYPE_CHECKING
-
 import pyarrow as pa
 import pytest
-from lance_namespace import CreateNamespaceRequest, InvalidInputError, connect
 
 from catalog.services.cast_size import bytes_after_cast
-from catalog.services.tables.creation import create_table
-from catalog.services.tables.writes import coerce_insert_arrow
-from lakehouse.arrow_ipc import encode_arrow_stream
-from lakehouse.database import Database
-from lakehouse.records.control_root import ControlRoot
-from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table
 from tests.shared_views import shared_views
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 _ROWS = 10_000
@@ -104,22 +90,3 @@ def test_a_realistic_cast_is_sized_at_what_it_allocates(array: pa.Array, target:
 def test_a_rare_cast_is_never_under_counted(array: pa.Array, target: pa.DataType, allocated: int) -> None:
     """`allocated` is what the cast writes: a list view's 100 rows each reference the same 1,000 one-byte elements."""
     assert bytes_after_cast(pa.chunked_array([array]), target) >= allocated
-
-
-def test_the_coerced_body_is_held_to_the_cap_where_the_estimate_leaves_off(tmp_path: Path, catalog_pool: Database) -> None:
-    """The estimate counts buffers, not IPC framing: 1,000 int32 rows widen to an estimated 8,125 bytes and
-    encode to 8,280. At a cap between the two only the encoded body's own check refuses, and without it the
-    branch arm, which reads the coerced body again, would refuse what main accepts."""
-    ns = connect("dir", {"root": str(tmp_path)})
-    ns.create_namespace(CreateNamespaceRequest(id=["db"]))
-    create_table(ns, StorageOptions(), ["db", "w"], table=pa.table({"id": pa.array([0], pa.int64())}), root=str(tmp_path), mode="create")
-    rows = pa.table({"id": pa.array(range(1000), pa.int32())})
-    body, estimate = encode_arrow_stream(rows), bytes_after_cast(rows.column("id"), pa.int64())
-    encoded = len(encode_arrow_stream(rows.cast(pa.schema([("id", pa.int64())]))))
-    cap = (max(len(body), estimate) + encoded) // 2
-    assert max(len(body), estimate) < cap < encoded, "no cap separates the estimate from the encoded body, so this tests nothing"
-
-    table = door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), ["db", "w"], database=catalog_pool)
-
-    with pytest.raises(InvalidInputError, match="as the table's column types"):
-        coerce_insert_arrow(table, StorageOptions(), body, max_bytes=cap)

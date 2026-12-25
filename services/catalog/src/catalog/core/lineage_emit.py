@@ -331,6 +331,14 @@ def _output_facets_of(write: _Write) -> dict[str, BaseFacet | None]:
 type ProjectResolver = Callable[[str], Awaitable[str | None]]
 
 
+class WarehouseOwner(BaseModel):
+    """The project that owns a warehouse, once read; `None` for the estate's own warehouse, which no project owns."""
+
+    model_config = ConfigDict(frozen=True)
+
+    project: str | None
+
+
 class EmitFields(BaseModel):
     """What an emit may carry beside its required arguments. A wrapping emitter passes it on whole, so none is lost."""
 
@@ -361,6 +369,8 @@ class EmitFields(BaseModel):
     #: Whether this request committed the version. When it did not, as in an ExistOk create of a table that stands, no
     #: provenance is recorded.
     committed: bool = True
+    #: Who owns the table's warehouse; `None` has the emitter read it.
+    owner: WarehouseOwner | None = None
 
 
 NO_FIELDS: Final = EmitFields()
@@ -457,7 +467,7 @@ class LineageEmitter(Protocol):
 
 
 class OriginatorBoundEmitter(BaseModel):
-    """The app's emitter for one request, naming the person a service writes for.
+    """The app's emitter for one request. It adds the person a service writes for, and the owner of a warehouse the request read.
 
     An `originator` in the call's own fields wins. Never set it on the inner emitter: every request shares that one, so
     the event of another caller would name this person.
@@ -467,9 +477,12 @@ class OriginatorBoundEmitter(BaseModel):
 
     inner: SkipValidation[LineageEmitter]
     originator: str | None
+    #: The owner of a warehouse the request has read, or `None` for one it has not.
+    owner_read: Callable[[str], WarehouseOwner | None] | None = None
 
-    def _bind(self, fields: EmitFields) -> EmitFields:
-        return fields.model_copy(update={"originator": fields.originator or self.originator})
+    def _bind(self, fields: EmitFields, *, namespace: str) -> EmitFields:
+        owner = self.owner_read(warehouse_of(namespace)) if fields.owner is None and self.owner_read is not None else fields.owner
+        return fields.model_copy(update={"originator": fields.originator or self.originator, "owner": owner})
 
     async def project_for(self, warehouse_id: str) -> str | None:
         return await self.inner.project_for(warehouse_id)
@@ -483,7 +496,7 @@ class OriginatorBoundEmitter(BaseModel):
         version: int,
         fields: EmitFields = NO_FIELDS,
     ) -> None:
-        await self.inner.emit_create(table_id=table_id, namespace=namespace, author=author, version=version, fields=self._bind(fields))
+        await self.inner.emit_create(table_id=table_id, namespace=namespace, author=author, version=version, fields=self._bind(fields, namespace=namespace))
 
     async def emit_write(
         self,
@@ -495,7 +508,9 @@ class OriginatorBoundEmitter(BaseModel):
         operation: str,
         fields: EmitFields = NO_FIELDS,
     ) -> None:
-        await self.inner.emit_write(table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=self._bind(fields))
+        await self.inner.emit_write(
+            table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=self._bind(fields, namespace=namespace)
+        )
 
     async def seal_write(
         self,
@@ -508,7 +523,7 @@ class OriginatorBoundEmitter(BaseModel):
         fields: EmitFields = NO_FIELDS,
     ) -> CloudEvent | None:
         return await self.inner.seal_write(
-            table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=self._bind(fields)
+            table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=self._bind(fields, namespace=namespace)
         )
 
 
@@ -646,7 +661,7 @@ class BaseLineageEmitter:
         Raises:
             SigningKeyUnavailableError: Its run id is derived under a key the catalog does not hold.
         """
-        project = await self.project_for(warehouse_of(namespace))
+        project = fields.owner.project if fields.owner is not None else await self.project_for(warehouse_of(namespace))
         return build_write_event(
             table_id=table_id,
             namespace=self._dataset_namespace,

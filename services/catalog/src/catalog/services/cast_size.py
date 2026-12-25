@@ -33,6 +33,15 @@ def bytes_in_rows(column: pa.ChunkedArray) -> int:
     return bytes_after_cast(column, column.type) if _holds_a_view(column.type) else int(column.nbytes)
 
 
+def arrays_in(data_type: pa.DataType) -> int:
+    """How many arrays one chunk of `data_type` is: its own, those of every field nested in it, and a dictionary's values."""
+    while isinstance(data_type, pa.BaseExtensionType):
+        data_type = data_type.storage_type
+    if isinstance(data_type, pa.DictionaryType):
+        return 1 + arrays_in(data_type.value_type)
+    return 1 + sum(arrays_in(data_type.field(index).type) for index in range(data_type.num_fields))
+
+
 def value_lengths(values: pa.Array) -> pa.Array:
     """The length in bytes of each text or binary value, null for a null."""
     if not _is_view(values.type):

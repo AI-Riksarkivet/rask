@@ -15,7 +15,7 @@ from lance_namespace import LanceNamespace, NamespaceNotFoundError
 from catalog.api.authz.rungs import TRASH_DOORS
 from catalog.api.dependencies import Resolver
 from catalog.core import write_judge
-from catalog.services import object_uuids, table_claims, table_rows, table_search
+from catalog.services import object_uuids, table_claims, table_rows
 from catalog.services.governed_object import Descendants, GovernedObject, UnidentifiedTable
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
@@ -122,16 +122,12 @@ async def listed_object(resolver: Resolver, kind: Literal["table", "namespace"],
 
 
 async def listed_tables(resolver: Resolver, named: Sequence[tuple[str, Sequence[str]]]) -> list[str | None]:
-    """`listed_object` for a batch of tables, each the name it is listed under and its segments, in one statement.
+    """`listed_object` for a batch of tables, each the name it is listed under and its segments.
 
-    A table's row holds its name, so a name held by one standing row that owes no step is that row's table. Any other name
-    is resolved by itself: a row that owes a step may be changing its name, two rows can hold one name while a table is
-    made or moved, and a name no row holds is a table no uuid identifies.
+    The settled names are read in one statement, and any other by itself.
     """
-    database = await resolver.database()
-    async with database.reading() as session:
-        held = await table_search.settled_by_name(session, [fga_ids.canonical_object_id(list(segments)) for _, segments in named])
-    return await _judged_on(resolver, "table", named, uuids=held)
+    await resolver.read_settled_tables([segments for _, segments in named])
+    return list(await asyncio.gather(*(listed_object(resolver, "table", listed, segments=list(segments)) for listed, segments in named)))
 
 
 async def listed_namespaces(resolver: Resolver, uuids: Mapping[str, str], named: Sequence[tuple[str, Sequence[str]]]) -> list[str | None]:
@@ -139,16 +135,11 @@ async def listed_namespaces(resolver: Resolver, uuids: Mapping[str, str], named:
 
     A name `uuids` lacks is resolved by itself: the namespace is gone by now, or carries no uuid.
     """
-    return await _judged_on(resolver, "namespace", named, uuids=uuids)
 
-
-async def _judged_on(
-    resolver: Resolver, kind: Literal["table", "namespace"], named: Sequence[tuple[str, Sequence[str]]], *, uuids: Mapping[str, str]
-) -> list[str | None]:
     async def judged_on(listed: str, segments: Sequence[str]) -> str | None:
         if (uuid := uuids.get(fga_ids.canonical_object_id(list(segments)))) is not None:
-            return fga_ids.object_of(kind, uuid)
-        return await listed_object(resolver, kind, listed, segments=list(segments))
+            return fga_ids.namespace_object(uuid)
+        return await listed_object(resolver, "namespace", listed, segments=list(segments))
 
     return list(await asyncio.gather(*(judged_on(listed, segments) for listed, segments in named)))
 

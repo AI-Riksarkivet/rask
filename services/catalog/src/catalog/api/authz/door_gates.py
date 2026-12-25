@@ -4,11 +4,12 @@ Each allows where authorization is off. Where it is on, each raises `ServiceUnav
 OpenFGA that does not answer, and `UnauthenticatedError` for a request with no caller.
 """
 
+import asyncio
 import logging
-from collections.abc import Iterable, Mapping, Sequence
-from functools import partial
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Final
 
+import lance
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InvalidInputError, PermissionDeniedError, ServiceUnavailableError, TableAlreadyExistsError
 
@@ -22,15 +23,14 @@ from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
-from lakehouse.storage.options import StorageOptions
 
 
 __all__ = [
+    "label_copy_judge",
     "refuse_unnameable_labels",
     "require_any_relation",
     "require_can_create_warehouse",
     "require_can_drop_table",
-    "require_classifier_to_copy_a_label",
     "require_classifier_to_set_labels",
     "require_may_grant_somewhere",
     "require_relation",
@@ -53,7 +53,7 @@ GRANTING_RUNGS: Final = (
 
 #: OpenFGA takes an object of at most 256 characters, its type included.
 _MAX_LABEL_VALUE_LENGTH = 256 - len(fga_ids.addressed_object("classification", ""))
-#: The most characters of a refused label value its refusal repeats, as the value has no limit of its own.
+#: The most characters of a caller's text that a refusal repeats.
 _ECHOED = 64
 
 
@@ -216,35 +216,55 @@ async def require_relation_on_a_path(
         raise PermissionDeniedError(f"{relation} required on {path}") from None
 
 
-async def require_classifier_to_copy_a_label(
-    context: AuthzContext,
-    *,
-    table: table_claims.DoorTable,
-    so: StorageOptions,
-    branch: str | None,
-    expressions: Sequence[str],
-) -> None:
-    """Refuse an `add_columns` or `update` expression that reads a classified column without `can_classify` on the table.
+async def label_copy_judge(context: AuthzContext, *, table: table_claims.DoorTable, expressions: Sequence[str]) -> Callable[[lance.LanceDataset], None] | None:
+    """What refuses an `add_columns` or `update` that copies a classified column without `can_classify` on the table.
 
     Lance copies the values into a column without the label, which a writer could then read raw through a vended
     credential. A copy made outside the catalog is not stopped here.
 
-    Raises:
-        PermissionDeniedError: An expression reads a classified column, or the labels cannot be read, and the caller does
-            not hold `can_classify`.
+    The write calls the judge from its worker thread with each version it plans on, before it reads that version. The
+    judge asks OpenFGA on the event loop of this call, so call this from the request's loop and never call the judge
+    there, which would deadlock. It raises `PermissionDeniedError` where an expression is not shown to read no classified
+    column, or the labels cannot be read, and the caller does not hold `can_classify`.
+
+    `None` where authorization is off.
     """
     if (authz := authorization(context)) is None:
-        return
-    dataset = await run_in_threadpool(partial(table.open, so, branch=branch))
-    try:
-        read = await run_in_threadpool(commits.expressions_reading_a_label, dataset, list(expressions))
-    except OSError:
-        # Unreadable labels count as reading one.
-        log.warning("copy_labels_unreadable", exc_info=True)
-        read = ["<labels unreadable>"]
-    if read:
-        log.info("copy_of_a_label_asks_can_classify", extra={"expressions": read})
-        await authz.require("can_classify", fga_ids.table_object(table.resolved.require_uuid()), label=fga_ids.canonical_object_id(table.segments))
+        return None
+    loop = asyncio.get_running_loop()
+    obj = fga_ids.table_object(table.resolved.require_uuid())
+    label = fga_ids.canonical_object_id(table.segments)
+    may_classify = False
+
+    def judge(dataset: lance.LanceDataset) -> None:
+        nonlocal may_classify
+        if may_classify:
+            return
+        try:
+            suspects = commits.expressions_that_may_read_a_label(dataset, expressions)
+        except OSError:
+            log.warning("copy_labels_unreadable", exc_info=True)
+            reason = "which of its columns are classified could not be read, so any expression may read one"
+        else:
+            if not suspects:
+                return
+            log.info("copy_of_a_label_asks_can_classify", extra={"expressions": suspects})
+            reason = (
+                f"the expression {_echoed(suspects[0])} reads a classified column, or Lance cannot plan it without the classified columns, "
+                "so check its spelling"
+            )
+        try:
+            asyncio.run_coroutine_threadsafe(authz.require("can_classify", obj, label=label), loop).result()
+        except PermissionDeniedError:
+            raise PermissionDeniedError(f"can_classify required on {label}: {reason}") from None
+        may_classify = True
+
+    return judge
+
+
+def _echoed(value: str) -> str:
+    """As much as a refusal repeats of a caller's text, which can be as long as the body."""
+    return repr(value) if len(value) <= _ECHOED else f"{value[:_ECHOED]!r}… ({len(value)} characters)"
 
 
 def refuse_unnameable_labels(values: Iterable[tuple[str, str]], *, door: str) -> None:
@@ -257,9 +277,8 @@ def refuse_unnameable_labels(values: Iterable[tuple[str, str]], *, door: str) ->
     """
     for key, value in sorted(values):
         if not fga_ids.is_object_id(fga_ids.addressed_object("classification", value)):
-            shown = repr(value) if len(value) <= _ECHOED else f"{value[:_ECHOED]!r}… ({len(value)} characters)"
             raise InvalidInputError(
-                f"{door}: {key} value {shown} cannot name a classification (OpenFGA takes 1 to {_MAX_LABEL_VALUE_LENGTH} characters, "
+                f"{door}: {key} value {_echoed(value)} cannot name a classification (OpenFGA takes 1 to {_MAX_LABEL_VALUE_LENGTH} characters, "
                 "none of them a space, a control character, ':' or '#', and not the wildcard '*')"
             )
 

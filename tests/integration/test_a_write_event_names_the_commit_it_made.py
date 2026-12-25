@@ -7,8 +7,7 @@ again starts over, so a version number alone can name several commits.
 import json
 import threading
 from collections.abc import Callable
-from pathlib import Path
-from typing import Any, Final
+from typing import Any
 
 import httpx2
 import lance
@@ -16,27 +15,22 @@ import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 from lance.dataset import Branches
-from lance_namespace import connect
+from lance_namespace import CreateTableVersionRequest
 
 from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import OwedPublisher
-from catalog.services.tables import versions
+from catalog.services.table_claims import DoorTable
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.storage.options import StorageOptions
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.callers import person
 from tests.control_emitter_double import ControlEmitterDouble
-from tests.door_tables import door_table
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 TABLE = "lance_catalog$written$t"
 BRANCH = "dev"
-#: The project of each warehouse, by the warehouse id a table's name begins with.
-TENANTS: Final = frozendict({"lance_catalog": "acme"})
 
 
 def _rows(*ids: int) -> pa.Table:
@@ -47,17 +41,13 @@ def _rows(*ids: int) -> pa.Table:
 def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDouble:
     """The bus the catalog publishes on. It keeps every event as a follower would receive it."""
     bus = BusDouble()
-
-    async def _tenant_of(warehouse_id: str) -> str | None:
-        return TENANTS.get(warehouse_id)
-
     state = app_of(real_ns_client).state
     # The emitter writes each event as a row in the catalog's database before it publishes it.
     publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
     emitter = make_emitter(
         enabled=True,
         publisher=publisher,
-        wiring=LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog", project_resolver=_tenant_of),
+        wiring=LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog"),
     )
     monkeypatch.setattr(state, "lineage_emitter", emitter, raising=False)
     monkeypatch.setattr(state, "owed_publisher", publisher, raising=False)
@@ -126,21 +116,20 @@ def test_concurrent_appends_each_emit_the_version_that_carries_their_own_rows(re
         assert _ids(location, version) - _ids(location, version - 1) == {marker}, f"v{version} is not the commit that added row {marker}"
 
 
-def test_a_schema_change_names_its_own_commit_when_another_writer_commits_before_the_read_back(
+def test_a_schema_change_names_its_own_commit_when_another_writer_commits_right_after_it(
     real_ns_client: TestClient, location: str, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The door reads the table again to build its event, and must read the version it committed."""
-    read_back = versions.read_version_and_schema
+    """The event is built once the commit has landed, when the latest version may be another writer's."""
+    finalize = DoorTable.finalize_version
     landed: list[int] = []
 
-    def _after_another_commit(*args: Any, **kwargs: Any) -> versions.CommitReadback:
-        if not landed:
-            dataset = lance.dataset(location)
-            dataset.delete("id = 1")
-            landed.append(lance.dataset(location).version)
-        return read_back(*args, **kwargs)
+    def _then_another_commit(door: DoorTable, request: CreateTableVersionRequest) -> object:
+        finalized = finalize(door, request)
+        lance.dataset(location).delete("id = 1")
+        landed.append(lance.dataset(location).version)
+        return finalized
 
-    monkeypatch.setattr(versions, "read_version_and_schema", _after_another_commit)
+    monkeypatch.setattr(DoorTable, "finalize_version", _then_another_commit)
 
     response = real_ns_client.post(f"/v1/table/{TABLE}/add_columns", json={"new_columns": [{"name": "x", "expression": "id + 1"}]})
 
@@ -165,7 +154,7 @@ def test_every_branch_door_emits_its_branch_and_that_branchs_version(real_ns_cli
     for ids in ((4,), (5,), (6,)):
         assert client.post(f"/v1/table/{TABLE}/insert", content=encode_arrow_stream(_rows(*ids)), headers=ARROW).status_code == 200
     restore_to = _head(location).version
-    expected_ref = {"ref": BRANCH, "branchIdentifier": _identifier(location)}
+    expected_ref, table_uri = {"ref": BRANCH, "branchIdentifier": _identifier(location)}, lance.dataset(location).uri
 
     def _nothing() -> None:
         return None
@@ -218,8 +207,10 @@ def test_every_branch_door_emits_its_branch_and_that_branchs_version(real_ns_cli
         event, head = emitted[0], _head(location)
         named = {key: _lance(event).get(key) for key in expected_ref}
         schema = [field["name"] for field in _dataset(event).get("facets", {}).get("schema", {}).get("fields", [])]
-        if (named, _version(event), schema) != (expected_ref, head.version, head.schema.names):
-            wrong.append(f"{operation}: ref {named} v{_version(event)} {schema}, branch head v{head.version} {head.schema.names}")
+        # A branch is written in a directory of its own, and the event names the table's.
+        source = _dataset(event)["facets"]["dataSource"]["uri"]
+        if (named, _version(event), schema, source) != (expected_ref, head.version, head.schema.names, table_uri):
+            wrong.append(f"{operation}: ref {named} v{_version(event)} {schema} at {source}, branch head v{head.version} {head.schema.names}")
         committed = head.read_transaction(head.version)
         stamp = {key: value for key, value in (committed.transaction_properties or {}).items() if key != "rask.traceparent"} if committed is not None else {}
         if stamp != {"rask.author": "dex~alice", "rask.operation": operation}:
@@ -261,22 +252,6 @@ def test_a_recreated_branch_emits_a_different_identifier_for_the_same_version(
         ("table_tag_created", second["branchIdentifier"]),
     ], announced
     assert listed.get("branch_identifier") == second["branchIdentifier"], listed
-
-
-def test_a_branch_lookup_that_walks_past_the_branch_point_finds_nothing_and_raises_nothing(
-    real_ns_client: TestClient, location: str, tmp_path: Path, catalog_pool: Database
-) -> None:
-    """Reading the transaction of a branch's first version panics (pylance 12). The lookup runs after a restore has
-    committed, so a panic would answer 500 for a write that landed."""
-    assert real_ns_client.post(f"/v1/table/{TABLE}/branches/create", json={"name": BRANCH}).status_code == 200
-    assert real_ns_client.post(f"/v1/table/{TABLE}/insert?branch={BRANCH}", content=encode_arrow_stream(_rows(9)), headers=ARROW).status_code == 200
-    ns = connect("dir", {"root": str(tmp_path)})
-
-    from catalog.core.config import get_settings
-    from catalog.services import table_claims
-
-    table = door_table(ns, table_claims.control_root(get_settings()), ["lance_catalog", "written", "t"], database=catalog_pool)
-    assert versions.committed_version(table, StorageOptions(), "00000000-0000-0000-0000-000000000000", branch=BRANCH) is None
 
 
 def test_every_event_names_the_table_and_its_namespace_by_their_uuids(real_ns_client: TestClient, bus: BusDouble, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -367,17 +342,6 @@ def test_an_input_whose_namespace_cannot_be_read_is_announced_without_its_namesp
     (source,) = written["inputs"]
     named = {key: source.get("facets", {}).get("rask_lance", {}).get(key) for key in ("tableUuid", "namespaceUuid")}
     assert named == {"tableUuid": source_uuid, "namespaceUuid": None}, source
-
-
-def test_a_tables_create_names_the_tenant_of_its_warehouse_at_any_depth(real_ns_client: TestClient, bus: BusDouble) -> None:
-    """The people who watch a project are found through the event's `rask_lance.project` alone."""
-    for namespace in ("lance_catalog$written", "lance_catalog$written$raw"):
-        assert real_ns_client.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
-
-    created = real_ns_client.post("/v1/table/lance_catalog$written$raw$t/create", content=encode_arrow_stream(_rows(1)), headers=ARROW)
-
-    assert created.status_code == 200, created.text
-    assert [(_lance(event)["operation"], _lance(event).get("project")) for event in bus.events] == [("create_table", "acme")]
 
 
 def test_a_write_made_for_a_person_names_them_and_the_next_callers_write_names_nobody(real_ns_client: TestClient, location: str, bus: BusDouble) -> None:

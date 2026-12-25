@@ -5,14 +5,12 @@ from lance_namespace import (
     ConcurrentModificationError,
     InvalidInputError,
     LanceNamespace,
-    NamespaceExistsRequest,
     NamespaceNotEmptyError,
     NamespaceNotFoundError,
-    UnsupportedOperationError,
 )
 
 from catalog.api.authz.objects import GovernedObject
-from catalog.core import native
+from catalog.api.dependencies import Resolver
 from catalog.core.identifiers import MAX_NAMESPACE_DEPTH
 from catalog.core.not_found import ProjectNotFoundError
 from catalog.services import object_uuids, protections
@@ -47,21 +45,17 @@ __all__ = [
 ]
 
 
-async def require_parent_exists(ns: LanceNamespace, segments: list[str]) -> None:
+async def require_parent_exists(resolver: Resolver, segments: list[str], *, ns: LanceNamespace) -> None:
     """Refuse a table named in a namespace that does not exist; call it before anything is written.
 
-    No cascade and no grant on a parent would reach such a table. A backend without the optional `namespace_exists`
-    operation passes.
+    No cascade and no grant on a parent would reach such a table. The namespace is the one the request resolved, so one
+    dropped since passes here: ask `object_grants.require_parent_as_authorized` once the table is recorded.
 
     Raises:
         NamespaceNotFoundError: The namespace does not exist.
     """
     parent = segments[:-1]
-    try:
-        await run_in_threadpool(native.call, ns, "namespace_exists", NamespaceExistsRequest(id=parent))
-    except UnsupportedOperationError:
-        return
-    except NamespaceNotFoundError as exc:
+    if await resolver.namespace_properties(parent, ns=ns) is None:
         ident = fga_ids.canonical_object_id(segments)
         parent_id = fga_ids.canonical_object_id(parent)
         raise NamespaceNotFoundError(
@@ -69,7 +63,7 @@ async def require_parent_exists(ns: LanceNamespace, segments: list[str]) -> None
             f"Create it first (POST /v1/namespace/{parent_id}/create, or POST /management/v1/warehouses "
             "for a warehouse) — a table whose namespace is absent is invisible to every "
             "cascade and to every parent-scoped grant."
-        ) from exc
+        )
 
 
 def require_namespace_depth(segments: list[str]) -> None:

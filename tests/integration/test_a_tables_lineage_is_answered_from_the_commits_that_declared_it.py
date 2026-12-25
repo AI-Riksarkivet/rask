@@ -405,13 +405,13 @@ def test_an_input_renamed_after_its_door_judged_it_is_still_the_input_its_commit
     _create(catalog, _RAW)
     _create(catalog, _DERIVED)
     raw = catalog.uuid("table", _RAW, "alice")
-    announce = lineage_deps.emit_measured_write
+    announce = lineage_deps.emit_committed_write
 
     async def renamed_first(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the trailer's own arguments
         await run_in_threadpool(catalog.ok, f"/v1/table/{_RAW}/rename", "alice", json={"new_table_name": "renamed"})
         await announce(*args, **kwargs)
 
-    monkeypatch.setattr(lineage_deps, "emit_measured_write", renamed_first)
+    monkeypatch.setattr(lineage_deps, "emit_committed_write", renamed_first)
     inserted = catalog.ok(f"/v1/table/{_DERIVED}/insert", "alice", content=_rows(3), headers=_run("append", _RAW))
 
     version = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance?version={inserted['version']}")

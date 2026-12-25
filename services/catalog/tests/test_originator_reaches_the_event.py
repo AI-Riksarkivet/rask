@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from catalog.core.lineage_emit import BaseLineageEmitter, EmitFields, InputRef, OriginatorBoundEmitter
+from catalog.core.lineage_emit import BaseLineageEmitter, EmitFields, InputRef, OriginatorBoundEmitter, WarehouseOwner
 from catalog.core.provenance_commits import Commit
 from catalog.core.run_context import RunContext
 
@@ -48,6 +48,7 @@ def _optional() -> EmitFields:
         inputs=[InputRef(name="acme$src", version=2)],
         run=RunContext(run_id="0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07", job_namespace="pipelines", job="nightly"),
         originator="dex~bob",
+        owner=WarehouseOwner(project="tenant"),
     )
 
 
@@ -61,7 +62,7 @@ def test_every_field_in_the_bundle_reaches_the_emitted_event() -> None:
     [event] = emitter.events
     facets = event["run"]["facets"]
     assert event["eventTime"] == "2026-10-25T12:00:00+00:00"
-    assert facets["rask_lance"]["originator"] == "dex~bob"
+    assert (facets["rask_lance"]["originator"], facets["rask_lance"]["project"]) == ("dex~bob", "tenant")
     assert (facets["parent"]["run"], facets["parent"]["job"]) == (
         {"runId": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07"},
         {"namespace": "pipelines", "name": "nightly"},

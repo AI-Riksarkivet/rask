@@ -63,43 +63,55 @@ def on_a_counted_store(
         yield catalog, store
 
 
-def _listed(catalog: GovernedCatalog, path: str, key: str) -> int:
+def _listed(catalog: GovernedCatalog, path: str, key: str, names: list[str]) -> int:
+    """How many tables or namespaces a door answers: a listing by itself, any other door for `names`."""
+    asked: dict[str, dict[str, Any]] = {
+        _DECIDES: {"user": "dex~alice", "relation": "can_read_data", "tables": names},
+        _SELF_VIEW: {"items": [{"kind": "table", "id": name, "relations": ["can_drop"]} for name in names]},
+    }
+    if path in asked:
+        return len(catalog.ok(path, "alice", json=asked[path])[key])
     answer = catalog.client.get(path, headers=catalog.bearer("alice"))
     assert answer.status_code == 200, answer.text
     return len(answer.json()[key])
 
 
 _ONE_TABLE: Final = f"/v1/table/{TABLES}${{}}/create"
-#: A page of two that leaves out the tables never written to, which only each table's storage tells.
-_WRITTEN_ONLY: Final = "?include_declared=false&limit=2"
+#: Leaves out the tables never written to, which only each table's storage tells.
+_WRITTEN: Final = "?include_declared=false"
+_DECIDES, _SELF_VIEW = "/management/v1/decisions/check", "/management/v1/access/my-permissions"
 
 
 @pytest.mark.parametrize(
-    ("path", "key", "made", "answered"),
+    ("path", "key", "made", "answered", "more"),
     [
-        pytest.param(f"/v1/namespace/{TABLES}/table/list", "tables", _ONE_TABLE, [2, 10], id="a-namespaces-tables"),
-        pytest.param("/v1/table", "tables", _ONE_TABLE, [2, 10], id="every-warehouses-tables"),
-        pytest.param(f"/v1/namespace/{SPACES}/list", "namespaces", f"/v1/namespace/{SPACES}${{}}/create", [2, 10], id="a-namespaces-namespaces"),
-        pytest.param(f"/v1/namespace/{TABLES}/table/list{_WRITTEN_ONLY}", "tables", _ONE_TABLE, [2, 2], id="a-namespaces-written-tables"),
-        pytest.param(f"/v1/table{_WRITTEN_ONLY}", "tables", _ONE_TABLE, [2, 2], id="every-warehouses-written-tables"),
+        pytest.param(f"/v1/namespace/{TABLES}/table/list", "tables", _ONE_TABLE, [2, 10], 0, id="a-namespaces-tables"),
+        pytest.param("/v1/table", "tables", _ONE_TABLE, [2, 10], 0, id="every-warehouses-tables"),
+        pytest.param(f"/v1/namespace/{SPACES}/list", "namespaces", f"/v1/namespace/{SPACES}${{}}/create", [2, 10], 0, id="a-namespaces-namespaces"),
+        pytest.param(f"/v1/namespace/{TABLES}/table/list{_WRITTEN}", "tables", _ONE_TABLE, [2, 10], 8, id="a-namespaces-written-tables"),
+        pytest.param(f"/v1/table{_WRITTEN}&limit=2", "tables", _ONE_TABLE, [2, 2], 0, id="every-warehouses-written-tables"),
+        pytest.param(_DECIDES, "tables", _ONE_TABLE, [2, 10], 0, id="a-decision-on-tables-by-name"),
+        pytest.param(_SELF_VIEW, "results", _ONE_TABLE, [2, 10], 0, id="the-callers-permissions-on-tables-by-name"),
     ],
 )
-def test_a_page_asks_the_store_no_more_when_more_tables_or_namespaces_stand(
-    on_a_counted_store: tuple[GovernedCatalog, CountedStore], path: str, key: str, made: str, answered: list[int]
+def test_a_door_asks_the_store_only_what_its_answer_depends_on_when_more_tables_or_namespaces_stand(  # noqa: PLR0913 — the catalog and the case
+    on_a_counted_store: tuple[GovernedCatalog, CountedStore], path: str, key: str, made: str, answered: list[int], more: int
 ) -> None:
+    """`more` is what the ten ask beyond the two: one look at each table's storage where the listing depends on it."""
     catalog, store = on_a_counted_store
     found: list[int] = []
     asked: list[int] = []
     for first, following in ((0, 2), (2, 10)):
         for number in range(first, following):
-            body: dict[str, Any] = {"content": ROWS, "headers": {"content-type": ARROW_STREAM_MEDIA_TYPE}} if key == "tables" else {"json": {}}
+            body: dict[str, Any] = {"content": ROWS, "headers": {"content-type": ARROW_STREAM_MEDIA_TYPE}} if made == _ONE_TABLE else {"json": {}}
             catalog.ok(made.format(f"o{number}"), "alice", **body)
-        _listed(catalog, path, key)  # The first listing after a write reads the store for what the cache lacks.
+        names = [f"{TABLES}$o{number}" for number in range(following)]
+        _listed(catalog, path, key, names)  # The first listing after a write reads the store for what the cache lacks.
         store.taken()
-        found.append(_listed(catalog, path, key))
+        found.append(_listed(catalog, path, key, names))
         asked.append(len(store.taken()))
 
-    assert (found, asked[1] - asked[0]) == (answered, 0), asked
+    assert (found, asked[1] - asked[0]) == (answered, more), asked
 
 
 async def _unanswered(*_args: Any, **_kwargs: Any) -> ListObjectsResponse:  # noqa: ANN401 — the SDK call's own arguments

@@ -297,15 +297,18 @@ async def create_table_version(
         operation=staged.operation,
         branch=staged.branch,
     )
-    await lineage_deps.emit_measured_write(
+    # The client made the transaction, so what the event says of it is read from the version.
+    readback = await run_in_threadpool(
+        versions.read_version_and_schema, table.location, so, segments, judge=table.judge, pin_version=staged.version, branch=staged.branch
+    )
+    await lineage_deps.emit_committed_write(
         emitter,
         segments,
         table=table,
-        so=so,
         token=context.token,
         operation=managed_versions.lineage_operation(staged),
         uuids=uuids,
-        pin_version=staged.version,
+        readback=readback.model_copy(update={"branch_identifier": ref.identifier}),
         branch=staged.branch,
         run=judged.run,
         declared=judged.declared,

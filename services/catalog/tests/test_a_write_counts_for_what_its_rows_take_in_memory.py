@@ -11,6 +11,7 @@ import psycopg
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
+from psycopg import sql
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from tests.catalog_sessions import until_waiting_on_a_lock
@@ -72,16 +73,27 @@ def _rows_in(client: TestClient, table: str) -> int | None:
 
 
 @pytest.mark.parametrize(
-    ("door", "body", "sent", "standing"),
+    ("door", "body", "sent", "standing", "waits_on"),
     [
-        pytest.param("create", _compressed(_numbers(_ROWS, pa.int64())), _ROWS, None, id="a-compressed-body-unpacked"),
-        pytest.param("insert", encode_arrow_stream(_numbers(_ROWS, pa.int8())), _ROWS, _numbers(1, pa.int64()), id="rows-cast-to-the-tables-type"),
-        pytest.param("create", encode_arrow_stream(pa.table({"t": shared_views("x" * 10_000, 70)})), 70, None, id="rows-that-share-one-text"),
-        pytest.param("create", encode_arrow_stream(pa.table({"j": _JSON_VALUE})), 1, None, id="a-json-value"),
+        # A create unpacks its rows before it claims its key.
+        pytest.param("create", _compressed(_numbers(_ROWS, pa.int64())), _ROWS, None, "idempotency_keys", id="a-compressed-body-unpacked"),
+        # An insert casts its rows once it has opened the table, and records the files it wrote after that.
+        pytest.param(
+            "insert",
+            encode_arrow_stream(_numbers(_ROWS, pa.int8())),
+            _ROWS,
+            _numbers(1, pa.int64()),
+            "committed_files",
+            id="rows-cast-to-the-tables-type",
+        ),
+        pytest.param(
+            "create", encode_arrow_stream(pa.table({"t": shared_views("x" * 10_000, 70)})), 70, None, "idempotency_keys", id="rows-that-share-one-text"
+        ),
+        pytest.param("create", encode_arrow_stream(pa.table({"j": _JSON_VALUE})), 1, None, "idempotency_keys", id="a-json-value"),
     ],
 )
 def test_a_write_whose_rows_would_take_those_held_past_the_bytes_is_refused_until_they_are_given_back(
-    narrow_catalog: TestClient, catalog_database: PostgresDatabase, door: str, body: bytes, sent: int, standing: pa.Table | None
+    narrow_catalog: TestClient, catalog_database: PostgresDatabase, door: str, body: bytes, sent: int, standing: pa.Table | None, waits_on: str
 ) -> None:
     client = narrow_catalog
     assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
@@ -92,17 +104,17 @@ def test_a_write_whose_rows_would_take_those_held_past_the_bytes_is_refused_unti
     key = str(uuid.uuid4())
 
     with psycopg.connect(catalog_database.url) as holder, ThreadPoolExecutor(max_workers=2) as pool:
-        # A write claims its key once its rows are unpacked and cast, so it waits here holding them.
-        holder.execute("LOCK TABLE rask.idempotency_keys IN SHARE MODE")
+        # The write waits here holding its rows.
+        holder.execute(sql.SQL("LOCK TABLE rask.{} IN SHARE MODE").format(sql.Identifier(waits_on)))
         first = pool.submit(_send, client, "first", door, body, str(uuid.uuid4()))
         until_waiting_on_a_lock(catalog_database, 1, unless=first.done)
         second = pool.submit(_send, client, "second", door, body, key)
         until_waiting_on_a_lock(catalog_database, 2, unless=second.done)
-        before_its_key = second.done()
+        before_its_wait = second.done()
         holder.commit()
         held, refused = first.result(timeout=60), second.result(timeout=60)
 
-    assert (before_its_key, refused.status_code, refused.json().get("code"), refused.headers.get("retry-after")) == (True, 429, 21, "1")
+    assert (before_its_wait, refused.status_code, refused.json().get("code"), refused.headers.get("retry-after")) == (True, 429, 21, "1")
     assert (held.status_code, _rows_in(client, "second")) == (200, rows_before)
     assert _send(client, "second", door, body, key).status_code == 200
     assert _rows_in(client, "second") == (rows_before or 0) + sent

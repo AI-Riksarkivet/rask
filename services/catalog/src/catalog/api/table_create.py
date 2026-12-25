@@ -146,7 +146,7 @@ async def create_governed_table(
     `ns` is rooted at `root`, and a new table gets a directory of its own beneath it. `run` is judged already. `converge`
     is the claim of the request's idempotency key: a `Create` records on it, before the write, the answer for a resend.
     """
-    await hierarchy.require_parent_exists(ns, parse_identifier(id))
+    await hierarchy.require_parent_exists(resolver, parse_identifier(id), ns=ns)
     # The base may not reach governed storage, or the table could be made to read another one's bytes.
     external_base = await run_in_threadpool(
         table_bases.requested_external_blob_base,
@@ -162,7 +162,7 @@ async def create_governed_table(
     created_by = context.token.subject if context.token is not None else None
     if context.settings.lineage_emit_enabled:
         table = stamp_lineage_metadata(table, build_lineage_metadata(namespace=context.settings.lineage_dataset_namespace))
-    # Only an Overwrite asks this. Whether an ExistOk kept a table is known from its write (`CreatedTable.committed`),
+    # Only an Overwrite asks this. Whether an ExistOk kept a table is known from its write (`CreatedTable.readback`),
     # since another create may write the table after a check here.
     overwrote_existing = mode is CreateMode.OVERWRITE and await run_in_threadpool(table_exists, ns, segments)
     overwriting: table_claims.DoorTable | None = None
@@ -229,7 +229,7 @@ async def create_governed_table(
                 run=run,
                 declared=declared,
                 overwrote_existing=overwrote_existing,
-                committed=written.committed,
+                readback=written.readback,
             ),
             context=context,
             grants=grants,
@@ -237,7 +237,7 @@ async def create_governed_table(
             lineage=(emitter, uuids, so),
         )
         # An ExistOk that kept a table created nothing, and an Overwrite is announced as an `overwrite_table` write.
-        if announced and written.committed:
+        if announced and written.readback is not None:
             await filing.send(_with_landing(announced[0], response))
     return response
 
@@ -257,12 +257,13 @@ async def _govern_the_written(
 
     # An existing table gains no grant from this request: making the caller its owner would hand over someone's table.
     # Grants written for a uuid that lost the race to the name are revoked.
-    table_uuid = await run_in_threadpool(table_claims.uuid_at, database, response.location or "", segments)
+    table_uuid = written.uuid or await run_in_threadpool(table_claims.uuid_at, database, response.location or "", segments)
     await grants.take_back_unless_kept(table_uuid)
-    if not written.committed:
+    if written.readback is None:
         # The answer holds the kept table's location and version, which a caller who may not see it must not learn.
         await door_gates.require_sight_of_kept(context, segments=segments, location=response.location or "", database=database)
-    await _announce_the_create_on_lineage(created, emitter=emitter, uuids=uuids, so=so, judge=declared_base_judge(context.settings, database))
+    judge = declared_base_judge(context.settings, database)
+    await _announce_the_create_on_lineage(created, table_uuid=table_uuid, emitter=emitter, uuids=uuids, so=so, judge=judge)
     return response
 
 
@@ -382,7 +383,7 @@ async def _write_the_table(
             # raised and a retry finds the table.
             if mode is not CreateMode.EXIST_OK or (winner := await run_in_threadpool(kept)) is None:
                 raise
-            return creation.CreatedTable(response=winner, committed=False)
+            return creation.CreatedTable(response=winner, readback=None)
     except Exception:
         # A declaration that could not be rolled back keeps its grants, or nobody could reach the table.
         await grants.take_back_unless_standing(ns)
@@ -407,24 +408,25 @@ class _Created(BaseModel):
     #: The run's inputs, by the uuid each was authorized as.
     declared: dict[str, RunInput]
     overwrote_existing: bool
-    #: Whether this request wrote the version it answers; an ExistOk that kept a table did not.
-    committed: bool
+    #: What the write answered about its commit; `None` for an ExistOk that kept a table, whose version is another request's.
+    readback: versions.CommitReadback | None
 
 
-async def _announce_the_create_on_lineage(created: _Created, *, emitter: LineageEmitter, uuids: UuidReader, so: StorageOptions, judge: BaseJudge) -> None:
+async def _announce_the_create_on_lineage(
+    created: _Created, *, table_uuid: str, emitter: LineageEmitter, uuids: UuidReader, so: StorageOptions, judge: BaseJudge
+) -> None:
     """Emit the lineage event of a create: a write when it overwrote a table, else the table's creation."""
     response, table, segments, mode, run = created.response, created.table, created.segments, created.mode, created.run
     table_id, namespace, created_by = created.table_id, created.namespace, created.created_by
-    overwrote_existing, committed = created.overwrote_existing, created.committed
-    readback = await run_in_threadpool(
+    overwrote_existing, committed = created.overwrote_existing, created.readback is not None
+    readback = created.readback or await run_in_threadpool(
         versions.read_version_and_schema, str(response.location), so, segments, judge=judge, pin_version=response.version, branch=None
     )
     # The request's schema is the table's only when the create was new: a kept table has its own, and an overwrite keeps the
     # table's provenance metadata.
     schema_fields = readback.schema_fields if mode is CreateMode.EXIST_OK or overwrote_existing else versions.payload_schema_fields(table.schema, segments)
     inputs = await input_refs(run_inputs(run, judged=created.declared), uuids=uuids) if committed else None
-    # Looked up by location, because the name may belong to another table by now.
-    table_uuids = await uuids.table(segments, location=response.location)
+    table_uuids = await uuids.table(segments, uuid=table_uuid)
     if overwrote_existing:
         await emitter.emit_write(
             table_id=table_id,

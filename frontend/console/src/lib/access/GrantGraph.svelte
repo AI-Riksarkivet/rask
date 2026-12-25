@@ -149,7 +149,11 @@
 			: `${kindWords(kind)} ${title}`;
 	});
 
-	const refresh = (): void => hops.forEach((hop) => void hop.refresh());
+	function refresh(): void {
+		// First, because a hop takes the tuples on its node from this read, which may have settled just before the change.
+		for (const node of opened) fetchObjectTuples.refreshIfRead(node);
+		for (const hop of hops) void hop.refresh();
+	}
 	liveRead(controlTick, refresh);
 </script>
 

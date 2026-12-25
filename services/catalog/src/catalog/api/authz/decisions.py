@@ -36,6 +36,7 @@ __all__ = [
     "Right",
     "audit_refusal_of_any",
     "authorization",
+    "check_both_recording_outage",
     "check_recording_outage",
     "holds_any",
     "record_undeclared",
@@ -86,6 +87,23 @@ async def check_recording_outage(
         raise
 
 
+async def check_both_recording_outage(
+    client: OpenFgaClient, *, user: str, relations: tuple[str, str], obj: str, context: Mapping[str, Any] | None = None, **recorded: str
+) -> tuple[bool, bool]:
+    """Whether `user` holds each of `relations` on `obj`, asked in one call. An outage is audited once, under the first.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer both.
+    """
+    questions = {relation: fga_reads.CheckQuestion(fga_user=fga_ids.user_object(user), relation=relation, obj=obj) for relation in relations}
+    try:
+        held = await fga_reads.check_each(client, questions, context=None if context is None else dict(context))
+    except ServiceUnavailableError:
+        audit(AuditAction.AUTHZ, AuditOutcome.FAILURE, relation=relations[0], subject=user, **{"resource": obj, **recorded, "reason": "authz_unavailable"})
+        raise
+    return held[relations[0]], held[relations[1]]
+
+
 def _named(obj: str, label: str | None) -> dict[str, str]:
     """The audit field that names a table or namespace, whose uuid tells nobody which one it was once it is gone."""
     kind = obj.partition(":")[0]
@@ -93,8 +111,16 @@ def _named(obj: str, label: str | None) -> dict[str, str]:
 
 
 async def require_audited(
-    client: OpenFgaClient, *, user: str, relation: str, obj: str, label: str | None = None, context: Mapping[str, Any] | None = None, **recorded: str
-) -> None:
+    client: OpenFgaClient,
+    *,
+    user: str,
+    relation: str,
+    obj: str,
+    label: str | None = None,
+    context: Mapping[str, Any] | None = None,
+    beside: str | None = None,
+    **recorded: str,
+) -> bool | None:
     """Refuse unless `user` holds `relation` on `obj`, the decision audited.
 
     Args:
@@ -105,18 +131,27 @@ async def require_audited(
         label: What the refusal names: a table's or namespace's name, so that it reads the same whether the name holds an
             object or not. The audit record then carries the name too.
         context: As in `check_recording_outage`.
+        beside: A second relation to ask on `obj` in the same call. It decides nothing here, so it is not audited.
         **recorded: More fields of the audit record.
+
+    Returns:
+        Whether `user` holds `beside`; `None` when it was not asked.
 
     Raises:
         PermissionDeniedError: The caller does not hold the relation.
         ServiceUnavailableError: OpenFGA did not answer.
     """
     fields = {**_named(obj, label), **recorded}
-    allowed = await check_recording_outage(client, user=user, relation=relation, obj=obj, context=context, **fields)
+    held_beside: bool | None = None
+    if beside is None:
+        allowed = await check_recording_outage(client, user=user, relation=relation, obj=obj, context=context, **fields)
+    else:
+        allowed, held_beside = await check_both_recording_outage(client, user=user, relations=(relation, beside), obj=obj, context=context, **fields)
     audit(AuditAction.AUTHZ, AuditOutcome.ALLOW if allowed else AuditOutcome.DENY, relation=relation, subject=user, resource=obj, **fields)
     if not allowed:
         log.info("access_denied", extra={"relation": relation, "object": obj})
         raise PermissionDeniedError(f"{relation} required on {label or obj}")
+    return held_beside
 
 
 def refusal_of_absent(*, user: str, relation: str, label: str, **recorded: str) -> PermissionDeniedError:
@@ -135,6 +170,7 @@ async def require_rung(
     rung: write_judge.Rung,
     context: Mapping[str, Any] | None = None,
     absent_succeeds: bool = False,
+    beside: str | None = None,
     **recorded: str,
 ) -> str:
     """Refuse unless `user` holds `rung` on the object its name resolves to, and return that object.
@@ -155,6 +191,8 @@ async def require_rung(
         context: As in `check_recording_outage`. Not used for a name in the trash.
         absent_succeeds: Whether the endpoint answers a not found with success. One raised for a name that holds no object
             is then no refusal, and is not audited; one that hides an object the caller may not act on is.
+        beside: A second relation the endpoint will need on the same object, asked in the same call and its answer left on
+            `resolver` (`Resolver.answered`). Not asked for a name in the trash.
         **recorded: More fields of the audit record.
 
     Raises:
@@ -192,7 +230,9 @@ async def require_rung(
     try:
         if obj is None:
             raise refusal_of_absent(user=user, relation=rung.relation, label=label, **recorded)
-        await require_audited(client, user=user, relation=rung.relation, obj=obj, label=label, context=context, **recorded)
+        resolver.keep_answer(
+            beside, obj, await require_audited(client, user=user, relation=rung.relation, obj=obj, label=label, context=context, beside=beside, **recorded)
+        )
     except PermissionDeniedError:
         if not isinstance(rung.on, str):
             await refuse_as_absent(client, resolver, user=user, named=rung.on, asked=[] if obj is None else [obj])

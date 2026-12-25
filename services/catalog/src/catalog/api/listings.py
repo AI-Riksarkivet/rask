@@ -21,5 +21,5 @@ async def holds_a_version(resolver: Resolver, so: StorageOptions, segments: Sequ
         so: The options the table's storage is read with.
         segments: The segments of the table's name.
     """
-    table = await resolver.table(list(segments))
-    return table.location is not None and await run_in_threadpool(table_objects.holds_a_version, table.location, so)
+    location = await resolver.table_location(list(segments))
+    return location is not None and await run_in_threadpool(table_objects.holds_a_version, location, so)

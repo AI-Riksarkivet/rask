@@ -163,9 +163,9 @@ Two contracts stack here, and confusing them is how bugs happen:
   `DoorTable.finalize_version`) and backfill (`DoorTable.write_natively`). A plain
   describe answers from the resolution's own DescribeTable (`ResolvedTable.described`, [[LH-611]]) while the location
   still holds that table (`require_held`); one pinned to a version or asking `with_table_uri` describes again and answers
-  for the name off that describe (`require_described_at`). A readback after a committed write (the lineage
-  trailer, `tables.versions.committed_version`, `branch_identifier`) opens the location unguarded: a 409 after a commit would
-  make a retry commit twice. An `Overwrite` create writes at the table it asked `can_drop` on, and one whose door found
+  for the name off that describe (`require_described_at`). What a committed write reads afterwards (`tables.versions.readback_of`
+  on the commit's own handle, `read_version_and_schema` for a commit whose transaction the catalog did not stage and for
+  the table an ExistOk create kept) is unguarded: a 409 after a commit would make a retry commit twice. An `Overwrite` create writes at the table it asked `can_drop` on, and one whose door found
   no table creates in Create mode, so a table created under the name meanwhile answers TableAlreadyExists rather than
   being overwritten without `can_drop`. The catalog has no by-name open; a test arranging a table by its name opens
   through `services/catalog/tests/tables_by_name.py`. The merge reads each `*_filt` as its clause's own condition and
@@ -567,14 +567,16 @@ the rule:
   `lineage.*` namespace key are refused 400 (`write_judge.declares_requires_run`).
 - **Every write is judged.** `route_guard.authorize` hands each non-read `table` / `materialized_view` door and each
   create of one to `write_judge.judge`, with FGA on or off. The judge asks the route's declared rung first, then
-  reads the rule off the request's `Resolver.namespace_properties`, the one description of each namespace the router,
-  the judge and an event's namespace uuid share ([[LH-611]]), and audits `write_judge` with `requires_run`. What still
+  whether the warehouse is active (`admits`), then, for a write that adds data to its namespace, reads the rule off the
+  request's `Resolver.namespace_properties`, the one description of each namespace the router, the judge and an event's
+  namespace uuid share ([[LH-611]]), and audits `write_judge` with `requires_run`, whether the write had to name a run
+  (`false` for a write that adds no data). What still
   reads `__manifest` in a commit, measured on pylance 14.0.3 (3 store requests a lookup): the resolution, the walk's
   namespaces (each namespace inside the warehouse; the warehouse's own row is never read, since no door can give it the
   rule), the guard before a native call (`require_named`) and the backend's own lookup inside that call: 4 lookups for
   an insert in `<warehouse>$<namespace>`; a stock append makes 1 (describe), 3 (`version/list`: resolution, the
   backend's, the guard after it) and 4 (`version/create`), pinned by
-  `test_an_insert_and_a_stock_commit_read_the_namespace_manifest_only_for_their_resolutions_and_guards`.
+  `test_an_insert_a_create_and_a_stock_commit_read_the_namespace_manifest_only_for_their_resolutions_and_guards`.
 - **Pinned by tests.** `services/catalog/tests/test_an_undeclared_door_is_refused.py` walks every mounted route and
   fails on a write that skips the judge; `tests/integration/test_the_run_rule_is_declared_by_its_admin_and_judged_on_every_write.py`
   covers the admin gate and the judged rule over HTTP.
@@ -704,7 +706,7 @@ the rule:
   commit, which no transaction can share, then publishes the row and marks it sent (`owed_publisher.OwedPublisher.owe`, the process's one publisher, which the control emitter shares); a
   row the database will not write (an outage, a request past its deadline) leaves the event published once with no row,
   counted under `reason="no_row"` (alert `CatalogEventsSentWithoutRow`), and one the catalog sends unsigned while it signs (no author) is published once and owed nowhere
-  (`OwedPublisher.direct`). Every caller of `lineage_deps.emit_measured_write` and the reconciler's re-announcement run
+  (`OwedPublisher.direct`). Every caller of `lineage_deps.emit_committed_write` and the reconciler's re-announcement run
   it after their commit, holding no transaction. A versioned announcement's OpenLineage run id is a UUIDv8 of HMAC-SHA256
   under `commit-id-key` (a secret only the catalog reads; a stack with no store derives under the empty key) over the
   table's uuid, the ref, its incarnation and the version (`catalog.core.commit_ids`), and its `eventTime` is the
@@ -1619,11 +1621,14 @@ governing their data. The project-scoped surface is the console's project page, 
   field another way: `alter_columns` and `drop_columns` commit with `keeps_labels` (`tables.commits.commit_stamped`), which
   refuses 400 a commit losing or changing a field's `rask.*` keys by Lance field id (a same-type re-type re-mints the id
   with no metadata, measured on pylance 13.0.0), as `version/create` already refuses for a stock commit; an
-  `add_columns` or `update` expression that reads a classified column asks `can_classify`, Lance itself telling which
-  columns it reads (`tables.commits.expressions_reading_a_label` plans it with and without the labelled columns); and a
+  `add_columns` or `update` expression asks `can_classify` unless Lance plans it on an empty table without the labelled
+  columns and every column whose name differs from one only in case, since Lance falls back on such a name
+  (`tables.commits.expressions_that_may_read_a_label`), so a mistyped one on a labelled table asks it too, and so does
+  one that is exactly a labelled column's name, which Lance reads as that column whatever it means in SQL; judged
+  on each version the write plans on, before it reads that version (`door_gates.label_copy_judge`); and a
   create, through the door (on the parent namespace's `can_classify`) or a first `version/create` (on the table's),
   that carries a label asks what labelling asks. A vend whose table cannot be opened is refused, never read as
-  unlabelled (`vending._open_vended_ref`, [[LH-572]]): an outage answers 503 (code 17) and a committed version that
+  unlabelled (`vending._open_vended_main`, [[LH-572]]): an outage answers 503 (code 17) and a committed version that
   does not open 500 (code 18); only a table holding no committed version (`table_objects.holds_a_version`) has no labels.
   Pinned by `services/catalog/tests/test_a_classified_column_is_never_vended_raw.py`. A copy made outside the catalog by
   a writer who reads the column is LH-288's.
@@ -1671,7 +1676,7 @@ governing their data. The project-scoped surface is the console's project page, 
   index with its files, except a vector index covering no fragment, which Lance writes until there is enough to train on; what a new index's files hold is not judged, so whoever may commit
   an index can hide rows from the queries that use it; blob
   sidecars against the table's recorded external bases, every descriptor wherever its blob field lies beneath a Struct, List or LargeList ([[LH-539]]); the primary key across new rows and carried rows (`primary_keys.refuse_repeats_in_version`, across every row when the commit names another key, over at most `MOST_ROWS_A_KEY_IS_NAMED_OVER` rows; every catalog door's commit meets it too, in `tables.commits.commit_stamped`, [[LH-540]]); a
-  rewrite's `require_compactable`. The finalize is announced with `emit_measured_write`. A lost answer is Lance's own
+  rewrite's `require_compactable`. The finalize is announced with `emit_committed_write`. A lost answer is Lance's own
   to recover ([[LH-491]], `verify_commit_outcome` in Lance's `rust/lance/src/io/commit.rs` at v13.0.0): it reads the
   version back and keeps the commit only when the inline transaction there is the one it staged, so the finalize must
   land the writer's transaction byte for byte
@@ -1748,11 +1753,11 @@ governing their data. The project-scoped surface is the console's project page, 
   the run, `version/create` refuses a commit adding data under the run rule without a run and inputs, and the finalize's
   lineage event names the inputs at their versions. See the run-rule bullets under "rask's hierarchy layer".
 - **A write's lineage event names the commit that write made, never a reopen** ([[LH-214]]).
-  `lineage_deps.emit_measured_write` takes `pin_version` and `branch` with no default: a new write door
-  passes its handle's `version` after the commit, its response's `version`, or
-  `tables.versions.committed_version(transaction_id, branch=...)` (the spec's `DescribeTransaction` on main; a
-  bounded walk of the branch's own handle on a branch, because the `dir` `describe_transaction` reads
-  main only, measured on pylance 12.0.0). A branch write also carries `lance.branchIdentifier`, the last
+  `lineage_deps.emit_committed_write` takes `readback` and `branch` with no default: a new write door passes the
+  `CommitReadback` its write answered, which `tables.commits.commit_stamped` builds from the version it staged
+  (`Landed.readback`) and which asks the store for nothing. `tables.versions.read_version_and_schema` opens a pinned
+  version, for a commit whose transaction the catalog did not stage (`version/create`, `commit_reconcile`) and for the
+  table an ExistOk create kept. A branch write also carries `lance.branchIdentifier`, the last
   uuid of pylance's `branch_identifier` chain, because a recreated branch restarts its numbering. Pinned
   by `tests/integration/test_a_write_event_names_the_commit_it_made.py`, which drives every branch door.
 - **`version/delete` reclaims through `cleanup_old_versions(versions=[...])`, never the `dir` backend's raw

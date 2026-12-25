@@ -223,10 +223,11 @@ the action names it reads must survive a member it does not know, since the lake
    stamps the commit's author from the caller it verified, which is that service's sub — "never trust the request
    body" is doing its job, and your human is gone. Carrying the human's sub through your own call graph is the only fix.
 3. **No `rask_lance.project` disables WATCH silently.** The catalog resolves the tenant in the emitter itself, in
-   `BaseLineageEmitter.emit_write` (`catalog/core/lineage_emit.py`), the one method every catalog event passes, through
-   `project_for` on the table's warehouse, the first segment of its name (`identifiers.warehouse_of`), whose registry
-   record names its project (`warehouses.project_of`, one read, at any depth; [[LH-573]], [[LH-593]]); no caller passes a
-   project. Two
+   `BaseLineageEmitter.emit_write` (`catalog/core/lineage_emit.py`), the one method every catalog event passes, for
+   the table's warehouse, the first segment of its name (`identifiers.warehouse_of`), whose registry record names its
+   project ([[LH-573]], [[LH-593]]): a request's emitter hands over the record the request was served by
+   (`dependencies._owner_read`, `EmitFields.owner`), and an emitter outside a request reads it (`project_for`,
+   `warehouses.project_of`); no door passes a project. Two
    properties of that are the reusable part: resolve the tenant ONCE at the choke point, and **omit rather than
    sanitize** a project that fails `is_safe_project` — a project-less run reaches its author and no watchers, while a
    coerced one could reach the WRONG tenant's watchers, which is disclosure rather than a miss. The residue:

@@ -93,21 +93,32 @@ def _relations_of(obj: str) -> frozenset[str]:
     return frozenset()
 
 
-async def _named_table(resolver: Resolver, name: str) -> tuple[str, str | None] | None:
-    """The uuids of the table `name` names now and of its namespace, or `None` where no grant on it can be decided.
-
-    That is a name that is no table identifier or names no table, a table in a deactivated warehouse, and one with no uuid.
-    """
+def _table_segments(name: str) -> list[str] | None:
+    """The segments of `name`, or `None` where it is no table identifier."""
     segments = parse_identifier(name)
     try:
         require_names(segments)
-        if len(segments) < 2:
-            return None
+    except InvalidInputError:
+        return None
+    return segments if len(segments) > 1 else None
+
+
+async def _named_tables(resolver: Resolver, names: list[str]) -> dict[str, tuple[str, str | None]]:
+    """The uuids of the table the catalog records under each of `names` and of its namespace, without the names on which no grant can be decided.
+
+    Those are a name that is no table identifier or that the catalog records no table under, a table in a deactivated
+    warehouse, and one with no uuid.
+    """
+    named = {name: segments for name in names if (segments := _table_segments(name)) is not None}
+    await resolver.read_settled_tables(named.values())
+    return {name: uuids for name, segments in named.items() if (uuids := await _named_table(resolver, name, segments)) is not None}
+
+
+async def _named_table(resolver: Resolver, name: str, segments: list[str]) -> tuple[str, str | None] | None:
+    try:
         await resolver.require_active_warehouse(segments[0])
-        resolved = await resolver.table(segments)
-        if resolved.location is None:
-            return None
-        return resolved.require_uuid(), await resolver.namespace_uuid(segments[:-1])
+        table = await resolver.table_uuid(segments)
+        return None if table is None else (table, await resolver.namespace_uuid(segments[:-1]))
     except InvalidInputError, PermissionDeniedError:
         return None
     except UnidentifiedObjectError:
@@ -155,8 +166,8 @@ async def check_decision(
 
     Any signed-in caller may ask. It is answered about the objects on which it holds `can_decide_access`, or about every
     object when it holds that on the estate. An object outside that scope is answered as not allowed, exactly as one that
-    does not exist, and so is a table name that names no table now or lies in a deactivated warehouse. An allowed table is
-    answered with its uuid and its namespace's.
+    does not exist, and so is a table name that the catalog records no table under or that lies in a deactivated warehouse.
+    An allowed table is answered with its uuid and its namespace's.
 
     An object given by its uuid in `objects` is decided from the grants alone, so a table in the trash or in a deactivated
     warehouse can be answered as allowed. Asked about by name in `tables`, such a table is answered as not allowed, whatever
@@ -171,7 +182,7 @@ async def check_decision(
     if refusal := _why_not_asked(body):
         raise _refused(subject, refusal, **asked)
     try:
-        resolved = {name: uuids for name in body.tables if (uuids := await _named_table(resolver, name)) is not None}
+        resolved = await _named_tables(resolver, body.tables)
     except Exception:
         audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=subject, reason="resolution_failed", **asked)
         raise

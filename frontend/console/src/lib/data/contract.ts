@@ -1,5 +1,5 @@
 /**
- * A table's data contract: the ODCS v3 document its owner set, whose columns every commit must keep. The
+ * A table's data contract: the ODCS v3 document set for it, whose columns every commit must keep. The
  * console only shows it.
  */
 import * as v from 'valibot';

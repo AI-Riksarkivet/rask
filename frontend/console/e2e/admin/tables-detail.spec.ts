@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { catalogDown, catalogUp } from '../outage';
+import { SELF_VIEW_PATH } from '../mock-permissions';
 import { tableSize, tableStats } from '../table-figures';
 import { warehouse } from '../warehouse';
 
@@ -1130,6 +1131,8 @@ test('a person who may change a table attaches a label its project defines, and 
 	await expect(labels).toContainText('This table carries no label.');
 
 	await labels.getByLabel('Label to add').click();
+	const rights = (await calls(page)).filter((c) => c.path === SELF_VIEW_PATH);
+	expect(rights, 'one request asks for every right the page shows').toHaveLength(1);
 	await expect(page.getByRole('option', { name: 'zone' })).toHaveCount(0);
 	await page.getByRole('option', { name: 'pii' }).click();
 	await labels.getByRole('button', { name: 'Add label' }).click();
@@ -1268,13 +1271,13 @@ test('a table holding a contract shows its id, version, status, who set it and i
 	await expect(rows.nth(2)).toHaveText(/address\.city\s*string\s*no\s*no/);
 });
 
-test('a table holding no contract says so in one line, and names where its owner sets one', async ({
+test('a table holding no contract says so in one line, and names who can set one and where', async ({
 	page,
 }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	const contract = page.getByTestId('table-contract');
 	await expect(contract).toContainText(
-		"This table holds no contract. Its owner can set one through the catalog's API (contract/set).",
+		"This table holds no contract. A modifier or an owner of it can set one through the catalog's API (contract/set).",
 	);
 	await expect(contract.getByRole('table')).toHaveCount(0);
 });

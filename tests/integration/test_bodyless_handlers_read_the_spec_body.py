@@ -31,10 +31,10 @@ def test_describe_transaction_reconciles_a_body_id(client: TestClient, fake_ns: 
     assert _sent(fake_ns.describe_transaction).id == ["db", "t", "tx1"]
 
 
-def test_table_exists_honours_a_body_version(client: TestClient, fake_ns: MagicMock) -> None:
-    """The caller asks whether the table has that version."""
-    client.post("/v1/table/lance_catalog$db$t/exists", json={"version": 3})
-    assert _sent(fake_ns.table_exists).version == 3, "the body's version was dropped, so the answer is about the latest version"
+def test_table_exists_honours_a_body_version(client: TestClient) -> None:
+    """The caller asks whether the table has that version, and the one described has version 1 alone."""
+    answered = {version: client.post("/v1/table/lance_catalog$db$t/exists", json={"version": version}).status_code for version in (1, 3)}
+    assert answered == {1: 200, 3: 404}
 
 
 @pytest.mark.parametrize(
@@ -104,7 +104,7 @@ _ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
     [
         # A namespace door reads the namespace before the body, so its backend call happens either way.
         pytest.param("/v1/namespace/lance_catalog$db/describe", {"id": ["other"]}, None, id="describe-namespace"),
-        pytest.param("/v1/namespace/lance_catalog$db/exists", {"id": ["other"]}, "namespace_exists", id="namespace-exists"),
+        pytest.param("/v1/namespace/lance_catalog$db/exists", {"id": ["other"]}, None, id="namespace-exists"),
         pytest.param("/v1/transaction/db$t$tx1/describe", {"id": ["db", "t", "other"]}, "describe_transaction", id="describe-transaction"),
         pytest.param("/v1/table/lance_catalog$db$t/deregister", {"id": ["db", "other"]}, "deregister_table", id="deregister"),
         # Only the form that wraps the metadata carries an id. In a flat body, "id" is a metadata key like any other. The

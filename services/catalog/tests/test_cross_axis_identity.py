@@ -17,8 +17,10 @@ from catalog.api.announcing import Filing
 from catalog.api.authz.context import AuthzContext
 from catalog.core.config import Settings
 from catalog.core.provenance_stamp import declare_dataset_id
+from catalog.core.schema_facet import facet_fields
 from catalog.services.announcement_intents import Announcement, Evidence
 from catalog.services.tables.creation import CreatedTable
+from catalog.services.tables.versions import CommitReadback
 from lakehouse.arrow_ipc import encode_arrow_stream
 from tests.callers import person
 from tests.catalog_database_lifespan import opened_catalog_database
@@ -72,9 +74,10 @@ def test_create_handler_keeps_both_name_axes_identical(monkeypatch: pytest.Monke
     def _facade_create(_ns: object, _so: object, _segments: list[str], table: pa.Table, **_kw: object) -> Any:
         # The write is faked, and the table handed to it kept, since the metadata must be on it.
         written["table"] = table
-        return CreatedTable(response=CreateTableResponse(version=1, location="s3://lakehouse/0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01"), committed=True)
+        table_uuid = "0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01"
+        readback = CommitReadback(version=1, schema_fields=facet_fields(table.schema), uri=None)
+        return CreatedTable(response=CreateTableResponse(version=1, location=f"s3://lakehouse/{table_uuid}"), readback=readback, uuid=table_uuid)
 
-    monkeypatch.setattr(table_create.table_claims, "uuid_at", lambda *_a: "0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01")
     monkeypatch.setattr(table_create, "build_lineage_metadata", _build_meta)
     monkeypatch.setattr(table_create.creation, "create_table", _facade_create)
 

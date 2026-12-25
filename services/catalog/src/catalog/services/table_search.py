@@ -25,6 +25,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from catalog.core.rows import LabelDefinitionRow, LabelRow
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records.governed_objects import GovernedObjectRow
+from lakehouse.records.table_rows import TableRow, table_row
 
 
 __all__ = ["MAX_QUERY_LENGTH", "Among", "Beneath", "FoundTable", "SearchKey", "TableSearch", "count_beneath", "search_page", "settled_by_name"]
@@ -170,19 +171,19 @@ async def search_page(session: AsyncSession, wanted: TableSearch, *, after: Sear
     ]
 
 
-async def settled_by_name(session: AsyncSession, names: Collection[str]) -> dict[str, str]:
-    """The uuid of the table each of `names` names, by name, where exactly one standing row holds it and owes no step."""
+async def settled_by_name(session: AsyncSession, names: Collection[str]) -> dict[str, TableRow]:
+    """The table each of `names` names, by name, where exactly one standing row holds it and owes no step."""
     rows = await session.exec(
-        select(col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid), col(GovernedObjectRow.owed_step)).where(
+        select(GovernedObjectRow).where(
             col(GovernedObjectRow.kind) == literal_column("'table'"),
             col(GovernedObjectRow.dropped_at).is_(None),
             col(GovernedObjectRow.name) == any_(literal(sorted(names), ARRAY(Text(collation="C")))),
         )
     )
-    held: dict[str, list[UUID | None]] = {}
-    for name, object_uuid, owed in rows:
-        held.setdefault(str(name), []).append(object_uuid if owed is None else None)
-    return {name: str(found[0]) for name, found in held.items() if len(found) == 1 and found[0] is not None}
+    held: dict[str, list[TableRow]] = {}
+    for found in map(table_row, rows):
+        held.setdefault(found.name, []).append(found)
+    return {name: standing[0] for name, standing in held.items() if len(standing) == 1 and standing[0].owed_step is None}
 
 
 class Beneath(BaseModel):

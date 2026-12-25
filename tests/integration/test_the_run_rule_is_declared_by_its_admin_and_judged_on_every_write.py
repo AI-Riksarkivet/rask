@@ -155,18 +155,21 @@ def test_a_write_names_its_run_where_a_namespace_above_it_requires_one(grants: G
     assert client.post(f"/v1/table/{WAREHOUSE}$served$t/insert", content=ROWS, headers=ARROW).status_code == 200
     for ns in spaces:
         assert client.post(f"/v1/table/{ns}$t/insert", content=ROWS, headers={**ARROW, **_RUN}).status_code == 200
+    # A delete adds no data, so it names no run under the rule either.
+    assert client.post(f"/v1/table/{SALES}$t/delete", json={"predicate": "id = 1"}).status_code == 200
     judged = [
-        (r.__dict__["audit.resource"], r.__dict__["audit.requires_run"], r.__dict__["audit.outcome"])
+        (r.__dict__["audit.op"], r.__dict__["audit.resource"], r.__dict__["audit.requires_run"], r.__dict__["audit.outcome"])
         for r in caplog.records
-        if r.name == AUDIT_LOGGER and r.__dict__.get("audit.action") == "write_judge" and r.__dict__.get("audit.op") == "insert"
+        if r.name == AUDIT_LOGGER and r.__dict__.get("audit.action") == "write_judge"
     ]
     assert judged == [
-        (f"table:{SALES}$t", "true", "deny"),
-        (f"table:{SALES}$lane$t", "true", "deny"),
-        (f"table:{WAREHOUSE}$served$t", "false", "allow"),
-        (f"table:{SALES}$t", "true", "allow"),
-        (f"table:{SALES}$lane$t", "true", "allow"),
-        (f"table:{WAREHOUSE}$served$t", "false", "allow"),
+        ("insert", f"table:{SALES}$t", "true", "deny"),
+        ("insert", f"table:{SALES}$lane$t", "true", "deny"),
+        ("insert", f"table:{WAREHOUSE}$served$t", "false", "allow"),
+        ("insert", f"table:{SALES}$t", "true", "allow"),
+        ("insert", f"table:{SALES}$lane$t", "true", "allow"),
+        ("insert", f"table:{WAREHOUSE}$served$t", "false", "allow"),
+        ("delete", f"table:{SALES}$t", "false", "allow"),
     ]
 
 

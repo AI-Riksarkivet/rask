@@ -49,7 +49,7 @@ from catalog.core.vending import classified_columns, labelled_fields
 from catalog.core.version_retention import recorded_branch
 from catalog.services import commit_attempts, commit_rows, commit_turns, committed_files, contracts, table_claims
 from catalog.services.commit_attempts import Ending, WrittenBy
-from catalog.services.tables.versions import commit_ref_key
+from catalog.services.tables.versions import CommitReadback, identifier_to_commit_to, readback_of
 from lakehouse.lancekit import branch_layout, manifest_names
 from lakehouse.lancekit.commit_verdict import CommitVerdict, classify_commit_failure, is_retryable_conflict
 from lakehouse.lancekit.lance_session import open_dataset
@@ -62,11 +62,12 @@ from lakehouse.storage.options import StorageOptions
 __all__ = [
     "CommittedUnderKey",
     "KeyFence",
+    "Landed",
     "NothingStaged",
     "captured",
     "commit_stamped",
     "committed_manifest_digest",
-    "expressions_reading_a_label",
+    "expressions_that_may_read_a_label",
     "forget_unlanded_author",
     "writing_data",
 ]
@@ -112,8 +113,8 @@ def commit_stamped[T](
     branch: str | None = None,
     opened: lance.LanceDataset | None = None,
     fence: KeyFence | None = None,
-) -> tuple[int, T]:
-    """Commit a planned transaction with extra transaction properties. Return its version, and what `plan` measured.
+) -> Landed[T]:
+    """Commit a planned transaction with extra transaction properties.
 
     Never commit the transaction with `LanceDataset.commit` alone. That rebases it over a writer who came first, and a
     merge planned in Python then no longer checks its keys, so that two writers can insert the same key (pylance
@@ -155,7 +156,7 @@ def commit_stamped_keeping_labels[T](
     plan: Callable[[lance.LanceDataset], tuple[Transaction, T]],
     branch: str | None = None,
     opened: lance.LanceDataset | None = None,
-) -> tuple[int, T]:
+) -> Landed[T]:
     """Do what `commit_stamped` does, and refuse a commit that removes or changes the `rask.*` metadata of a column.
 
     Use it for every change of the schema. A dropped column, or one whose type is set again, loses its classification
@@ -178,7 +179,7 @@ def _land[T](
     *,
     opened: lance.LanceDataset | None,
     fence: KeyFence | None = None,
-) -> tuple[int, T]:
+) -> Landed[T]:
     """Try the commit until one attempt succeeds or none is left."""
     table, ref = commit.table, commit.ref
     turn: str | None = None
@@ -199,6 +200,20 @@ def _land[T](
                 commit_attempts.record(WrittenBy.CATALOG, commit.operation, Ending.LOST)
         commit_attempts.record(WrittenBy.CATALOG, commit.operation, Ending.GAVE_UP)
         raise ConcurrentModificationError(f"the commit lost the race for the next version {_STAMPED_COMMIT_ATTEMPTS} times; retry it")
+
+
+class Landed[T](BaseModel):
+    """A commit that was made."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    version: int
+    #: What `plan` measured.
+    measured: SkipValidation[T]
+    #: What the commit's event says about it.
+    readback: CommitReadback
+    #: The table's schema at the version, with its metadata.
+    table_schema: SkipValidation[pa.Schema]
 
 
 class KeyFence(BaseModel):
@@ -297,11 +312,11 @@ class _Attempt(BaseModel):
 
 
 class _AttemptOutcome[T](BaseModel):
-    """The version and what `plan` measured, or `None` where another attempt is needed, and the turn if it is held."""
+    """The commit, or `None` where another attempt is needed, and the turn if it is held."""
 
     model_config = ConfigDict(frozen=True)
 
-    landed: SkipValidation[tuple[int, T] | None]
+    landed: SkipValidation[Landed[T] | None]
     turn: str | None
 
 
@@ -379,12 +394,24 @@ def _attempt_once[T](
         commit.table.record_committed_files(wrote)
         recorded = True
         planted = _write_the_finalize_manifest(commit, attempt)
-        _await_the_finalize(commit, attempt, planted)
+        identifier = _prepare_the_finalize(commit, attempt, planted)
+        landing = Landed[T](
+            version=attempt.version,
+            measured=measured,
+            readback=readback_of(
+                attempt.detached,
+                commit.table.segments,
+                uri=dataset.uri,
+                version=attempt.version,
+                transaction_uuid=attempt.stamped.uuid,
+                branch_identifier=identifier,
+            ),
+            table_schema=attempt.detached.schema,
+        )
         finalizing = True
         finalized = _finalize_attempt(commit, attempt, planted, wrote=wrote, next_turn=next_turn)
-        turn = finalized.turn
         if not finalized.landed:
-            return _AttemptOutcome[T](landed=None, turn=turn)
+            return _AttemptOutcome[T](landed=None, turn=finalized.turn)
     except BaseException:
         discard_detached_manifest(attempt.location, commit.so, attempt.finalize_id)
         if not finalizing:
@@ -394,19 +421,26 @@ def _attempt_once[T](
         raise
     finally:
         discard_detached_manifest(attempt.location, commit.so, attempt.detached.version)
-    return _AttemptOutcome[T](landed=(attempt.version, measured), turn=turn)
+    return _AttemptOutcome[T](landed=landing, turn=finalized.turn)
 
 
-def _await_the_finalize(commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize) -> None:
-    """Wait while another commit has the branch's turn, then record the author.
+def _prepare_the_finalize(commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize) -> str | None:
+    """Wait while another commit has the branch's turn, then record the author. Return the branch's identifier.
+
+    A commit that was not announced is announced later only in the name of the author recorded for exactly this manifest
+    (ADR 0187).
 
     Raises:
         TurnWaitRefusedError: Too many threads are already waiting.
-        ServiceUnavailableError: The catalog's database did not answer.
+        TableChangedError: The table's branches cannot be listed any more.
+        ServiceUnavailableError: The catalog's database or the object store did not answer.
     """
     commit.table.wait_for_turn(commit.ref, mine=attempt.turn)
+    identifier = identifier_to_commit_to(commit.table.location, commit.so, commit.table.segments, branch=commit.ref)
     if commit.author is not None:
-        _record_attempt_author(commit, attempt, planted, author=commit.author)
+        ref_key = commit_rows.ref_key(commit.ref, identifier)
+        commit.table.record_author(attempt.stamped.uuid, version=attempt.version, ref=ref_key, author=commit.author, manifest=planted.judged)
+    return identifier
 
 
 def _file_the_attempt(commit: _StampedCommit) -> None:
@@ -462,16 +496,6 @@ def _write_the_finalize_manifest(commit: _StampedCommit, attempt: _Attempt) -> _
         manifest_size=len(body),
     )
     return _PlantedFinalize(request=request, judged=commit_rows.manifest_digest(body))
-
-
-def _record_attempt_author(commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize, *, author: str) -> None:
-    """Record who makes the commit, before it is made.
-
-    A commit that was not announced is announced later only in the name of the author recorded for exactly this manifest
-    (ADR 0187).
-    """
-    ref_key = commit_ref_key(commit.table.location, commit.so, commit.table.segments, branch=commit.ref)
-    commit.table.record_author(attempt.stamped.uuid, version=attempt.version, ref=ref_key, author=author, manifest=planted.judged)
 
 
 def _finalize_attempt(
@@ -617,31 +641,37 @@ _UNPLANNED: Final = (ValueError, OSError, RuntimeError, pa.ArrowException)
 
 def _plans(dataset: lance.LanceDataset, expression: str) -> bool:
     try:
-        dataset.to_table(columns={"probe": expression}, limit=0)
+        # Lance refuses a scan that computes constants alone (pylance 15.0.0), and every table has `_rowid`.
+        dataset.to_table(columns={"probe": expression, "beside": "_rowid"}, limit=0)
     except _UNPLANNED:
         return False
     return True
 
 
-def expressions_reading_a_label(dataset: lance.LanceDataset, expressions: Sequence[str]) -> list[str]:
-    """Return those SQL expressions that read a classified column.
+def expressions_that_may_read_a_label(dataset: lance.LanceDataset, expressions: Sequence[str]) -> list[str]:
+    """Return those SQL expressions that are not shown to read no classified column.
 
-    Never parse the SQL for this: quoted and unusual names are easy to get wrong. Lance plans each expression on an empty
-    table with all columns and on one without the classified ones, and an expression that works only on the first reads
-    a classified column. One that works on neither is invalid and is left out.
+    Never parse the SQL for this: quoted and unusual names are easy to get wrong. An expression is left out only if Lance
+    plans it on an empty table without the classified columns. Every other one is returned, an invalid one too: a
+    write runs some expressions that a scan refuses, such as an `update` from a lookup in a map (pylance 15.0.0), so a
+    refusal does not tell what an expression reads.
+
+    An expression that is exactly a classified column's name is returned without planning it: it is that column whatever
+    it means in SQL, so `current_date` reads a column of that name (pylance 15.0.0) and plans as the date without it.
+
+    A name that no column has falls back on one that differs only in case (pylance 15.0.0), so such columns are taken out
+    with the classified one, and an expression that reads only them is returned too.
 
     Raises:
-        OSError: The schema could not be read.
+        OSError: The schema could not be read, or the empty table not written.
     """
-    labelled = {path.split(".", 1)[0] for path in classified_columns(dataset)}
+    labelled = {path.split(".", 1)[0].casefold() for path in classified_columns(dataset)}
     if not labelled or not expressions:
         return []
-    schema = dataset.schema
+    unlabelled = pa.schema([field for field in dataset.schema if field.name.casefold() not in labelled])
     with tempfile.TemporaryDirectory() as scratch:
-        full = lance.write_dataset(schema.empty_table(), f"{scratch}/full")  # noqa: TID251
-        unlabelled = pa.schema([field for field in schema if field.name not in labelled])
         kept = lance.write_dataset(unlabelled.empty_table(), f"{scratch}/kept")  # noqa: TID251
-        return [expression for expression in expressions if _plans(full, expression) and not _plans(kept, expression)]
+        return [expression for expression in expressions if expression.casefold() in labelled or not _plans(kept, expression)]
 
 
 def _refuse_a_lost_label(before: lance.LanceDataset, after: lance.LanceDataset) -> None:

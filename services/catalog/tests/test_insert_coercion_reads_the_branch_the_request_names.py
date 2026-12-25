@@ -1,7 +1,6 @@
 """An insert's rows are aligned to the schema of the branch the request names.
 
-The alignment drops columns the schema does not hold, so aligning to main's would lose a column only the branch has, and
-the insert would still succeed.
+Aligned to main's, rows with a column that only the branch has would be refused.
 """
 
 from pathlib import Path
@@ -13,7 +12,7 @@ from tables_by_name import open_by_name
 
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.creation import create_table
-from catalog.services.tables.writes import coerce_insert_arrow, insert_into_table
+from catalog.services.tables.writes import insert_into_table
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.records.control_root import ControlRoot
@@ -59,11 +58,9 @@ def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN
 
 def test_a_branch_insert_lands_the_branch_only_column(ns, table: DoorTable) -> None:  # noqa: ANN001
     payload = pa.table({"id": pa.array([2], pa.int64()), "s": pa.array(["b"]), BRANCH_ONLY: pa.array(["keep me"])})
-    data = coerce_insert_arrow(table, StorageOptions(), encode_arrow_stream(payload), branch=BRANCH, max_bytes=BODY_LIMIT)
+    request = InsertIntoTableRequest(id=TABLE_ID, mode="append", branch=BRANCH)
 
-    insert_into_table(
-        table, StorageOptions(), InsertIntoTableRequest(id=TABLE_ID, mode="append", branch=BRANCH), data=data, max_bytes=BODY_LIMIT, transaction_properties={}
-    )
+    insert_into_table(table, StorageOptions(), request, data=encode_arrow_stream(payload), max_bytes=BODY_LIMIT, transaction_properties={})
 
     written = open_by_name(ns, StorageOptions(), TABLE_ID, branch=BRANCH).to_table().to_pydict()
     assert "keep me" in (written.get(BRANCH_ONLY) or []), f"the branch row lost its {BRANCH_ONLY!r} value: {written}"

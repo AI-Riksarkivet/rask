@@ -105,6 +105,9 @@ class _EveryNameHolds(Resolver):
     def admit_trashed(self, kind: str, segments: list[str], records: list[TrashRecord]) -> None:
         del kind, segments, records
 
+    def keep_answer(self, relation: str | None, obj: str, held: bool | None) -> None:
+        del relation, obj, held
+
 
 def _authorize(template: str, body: dict[str, object] | None = None, query: str = "") -> None:
     asyncio.run(
@@ -207,9 +210,15 @@ def judged(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     recorded: list[str] = []
 
     async def judge(
-        write: write_judge.Write, *, caller: str | None, check: write_judge.RungCheck | None, inputs: write_judge.InputsCheck, properties: object
+        write: write_judge.Write,
+        *,
+        caller: str | None,
+        check: write_judge.RungCheck | None,
+        inputs: write_judge.InputsCheck,
+        properties: object,
+        admits: object,
     ) -> write_judge.Judgement:
-        del caller, inputs, properties
+        del caller, inputs, properties, admits
         recorded.append(write.op)
         if check is not None and write.rung is not None:
             await check(write.rung)

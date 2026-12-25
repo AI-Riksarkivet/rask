@@ -1,7 +1,7 @@
 """What the API asks the write judge: which write a request makes, the run it names, and the credential it may be given."""
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from functools import partial
 from typing import Literal
 
@@ -17,7 +17,7 @@ from lance_namespace import (
 from openfga_sdk import OpenFgaClient
 
 from catalog.api.authz.context import AuthzContext
-from catalog.api.authz.decisions import authorization, check_recording_outage, require_rung
+from catalog.api.authz.decisions import authorization, check_both_recording_outage, check_recording_outage, require_rung
 from catalog.api.authz.objects import rung_label, rung_on
 from catalog.api.authz.request_reads import json_body_or_none, rename_landing
 from catalog.api.authz.rungs import (
@@ -244,18 +244,13 @@ async def judge_write(context: AuthzContext, *, resolver: Resolver, write: write
         NamespaceNotFoundError: As in `refuse_as_absent`.
         InvalidInputError: The run rule refuses the write.
     """
-    check = _rung_check(context, resolver=resolver)
-
-    async def properties(segments: list[str]) -> Mapping[str, str] | None:
-        await resolver.require_active_warehouse(segments[0])
-        return await resolver.namespace_properties(segments)
-
     await write_judge.judge(
         write,
         caller=caller_subject(context.token),
-        check=check,
+        check=_rung_check(context, resolver=resolver),
         inputs=partial(require_declared_inputs, context=context, resolver=resolver),
-        properties=properties,
+        properties=resolver.namespace_properties,
+        admits=partial(resolver.require_active_warehouse, write.table[0]),
     )
 
 
@@ -300,16 +295,23 @@ async def judge_staged_run(
     return declared
 
 
-async def _granted_vend_tier(client: OpenFgaClient, subject: str, obj: str) -> Literal["read", "write"] | None:
-    """The credential tier `subject`'s rungs on `obj` open, each rung that decided it audited."""
+async def _granted_vend_tier(client: OpenFgaClient, resolver: Resolver, *, subject: str, obj: str) -> Literal["read", "write"] | None:
+    """The credential tier `subject`'s rungs on `obj` open, each rung that decided it audited.
+
+    The router asks a describe's right to write beside its own question; a declare's table is new, so it is asked here.
+    """
     writing = VEND_TIER_RUNGS["write"]
-    if await check_recording_outage(client, user=subject, relation=writing, obj=obj):
+    writes = resolver.answered(writing, obj)
+    if writes is None:
+        writes = await check_recording_outage(client, user=subject, relation=writing, obj=obj)
+    if writes:
         audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=writing, subject=subject, resource=obj)
         return "write"
-    if not await check_recording_outage(client, user=subject, relation="can_read_data", obj=obj):
+    reads, maintains = await check_both_recording_outage(client, user=subject, relations=("can_read_data", "can_maintain"), obj=obj)
+    if not reads:
         return None
     audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation="can_read_data", subject=subject, resource=obj)
-    if not await check_recording_outage(client, user=subject, relation="can_maintain", obj=obj):
+    if not maintains:
         return "read"
     audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation="can_maintain", subject=subject, resource=obj)
     return "write"
@@ -339,10 +341,11 @@ async def spec_vend_tier(
     Raises:
         ServiceUnavailableError: FGA is on and unwired, or OpenFGA did not answer.
         UnauthenticatedError: FGA is on and nobody is signed in.
+        PermissionDeniedError: The table's warehouse is deactivated.
     """
     obj = fga_ids.table_object(table_uuid)
     if (authorized := authorization(context)) is not None:
-        granted = await _granted_vend_tier(authorized.client, authorized.subject, obj)
+        granted = await _granted_vend_tier(authorized.client, resolver, subject=authorized.subject, obj=obj)
         if granted != "write":
             return granted
     if context.settings.maintenance_read_only:
@@ -350,7 +353,12 @@ async def spec_vend_tier(
 
     write = write_judge.Write(op=door, obj=fga_ids.addressed_object("table", list(segments)), rung=None, table=tuple(segments))
     await write_judge.judge(
-        write, caller=caller_subject(context.token), check=None, inputs=_names_no_run, properties=partial(resolver.namespace_properties, ns=ns)
+        write,
+        caller=caller_subject(context.token),
+        check=None,
+        inputs=_names_no_run,
+        properties=partial(resolver.namespace_properties, ns=ns),
+        admits=partial(resolver.require_active_warehouse, segments[0]),
     )
     return "write"
 

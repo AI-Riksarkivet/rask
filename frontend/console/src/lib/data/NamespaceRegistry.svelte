@@ -27,6 +27,7 @@
 	import ReadFailed from '#lib/ReadFailed.svelte';
 	import { namespaceHref, warehouseHref } from '#lib/scope.ts';
 	import { VisibleProjects } from './project-index.svelte.ts';
+	import { onlyProject } from './project-of.ts';
 	import { LabelIndexRead } from './label-index.svelte.ts';
 	import { labelFilter, labelsInWords } from './label-filter.ts';
 	import LabelChips from './LabelChips.svelte';
@@ -63,7 +64,7 @@
 	const unauthorized = $derived(failure?.status === 401);
 
 	const visible = new VisibleProjects();
-	const labels = new LabelIndexRead(() => visible.state);
+	const labels = new LabelIndexRead(() => onlyProject(visible.state, project));
 
 	/** Reads the lists again, and with the projects their labels. */
 	async function load(): Promise<void> {
