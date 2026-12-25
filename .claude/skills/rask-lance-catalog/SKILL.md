@@ -398,7 +398,9 @@ destroyed tables, which a cascade does not take, in `BytesAwaitingPurgeError`, b
 `rows_that_fit` is the largest `k` that fits (`catalog.core.query_bounds`), and so is an update or a merge, whose
 `rows_that_fit` is the most rows of one request (`catalog.services.tables.rewrite_bounds`). Both ask `catalog.core.scan_bounds`
 how wide a row is and what one request may hold, a third of the pod's memory limit; a scan the catalog runs itself takes its
-batch size there too. The console reads those, never the sentence.
+batch size there too. A client's commit at `version/create` is refused the same way, by the third of the catalog's own pods' limit
+(`resources.catalog`, not the rows pods'): 8 bytes for each key it writes (`catalog.core.primary_keys`) and 40 for each row it
+moves (`catalog.core.row_versions`), its `rows_that_fit` the most rows of one commit. The console reads those, never the sentence.
 A caller's SQL is judged before Lance plans it, all of a request's expressions in one call
 (`catalog.core.expression_bounds.refuse_unbounded_expressions`, 400). Once the table is open, what they read of its large
 values and build of them is held to the request's budget: where Lance picks the batch by

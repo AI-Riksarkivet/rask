@@ -246,21 +246,68 @@ def test_append_delete_merge_insert_update_and_restore_each_commit_through_versi
     assert [table for table, _location in seeding.commit_filings(catalog_database.url)] == [table_uuid] * 6
 
 
-def test_a_stock_append_is_judged_in_a_few_bytes_a_row(served: Served) -> None:
-    """Each appended row is judged against the ids the table gave out. Held as Python integers those cost over 100 bytes a row,
-    or some 450 MB for an append of 5M rows."""
+def test_a_stock_append_and_a_delete_are_judged_in_a_few_bytes_a_row(served: Served) -> None:
+    """An append's keys are compared with one another and with the table's, and a delete's fragment with itself, whatever its
+    size. Held by value, 20M keys take over a gigabyte, and so do the rows of one fragment that large."""
     stock = _created(served)
     rows = 200_000
     appended = _keyed(list(range(10, 10 + rows)), ["x"] * rows)
-    tracemalloc.start()
-    try:
-        lance.write_dataset(appended, namespace_client=stock, table_id=_TABLE, mode="append")
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
 
-    assert _opened(stock).count_rows() == rows + 3
-    assert peak < 50 * rows, f"judging {rows:,} appended rows held {peak:,} bytes"
+    def held_by(commit: Callable[[], object]) -> tuple[int, int]:
+        """The most Python and numpy memory, and the most Arrow memory, that this process held during `commit`."""
+        with measured_pool() as pool:
+            tracemalloc.start()
+            try:
+                commit()
+                return tracemalloc.get_traced_memory()[1], pool.max_memory()
+            finally:
+                tracemalloc.stop()
+
+    append = held_by(lambda: lance.write_dataset(appended, namespace_client=stock, table_id=_TABLE, mode="append"))
+    whole = _opened(stock)
+    delete = held_by(lambda: whole.delete("id = 10"))
+
+    assert (_opened(stock).version, _opened(stock).count_rows()) == (3, rows + 2)
+    assert max(append) < 20 * rows, f"judging {rows:,} appended rows held {append} bytes"
+    assert max(delete) < 20 * rows, f"judging a delete from a fragment of {rows:,} rows held {delete} bytes"
+
+
+def _append(stock: lance_namespace.LanceNamespace, ids: list[int]) -> None:
+    lance.write_dataset(_keyed(ids, ["x"] * len(ids)), namespace_client=stock, table_id=_TABLE, mode="append")
+
+
+def _refusal_of(served: Served, stock: lance_namespace.LanceNamespace, commit: Callable[[], object]) -> str:
+    """The detail the catalog refuses `commit` with, whose staged manifest is then removed so that another may be staged."""
+    held = _opened(stock)
+    with contextlib.suppress(OSError):
+        commit()
+    status, code, detail = _answer_to_the_staged_commit(served, "lance_catalog$db$t", held.version + 1)
+    for staged in staged_manifests(served, held.uri, ""):
+        Path("/", staged).unlink()
+    assert (status, code) == (400, 13), detail
+    return detail
+
+
+def test_a_repeated_key_among_many_new_rows_is_named(served: Served) -> None:
+    stock = _created(served)
+    new = list(range(10, 20_010))
+
+    assert "{'id': 777}" in _refusal_of(served, stock, lambda: _append(stock, [*new, 777]))
+    assert "already holds a row with primary key {'id': 2}" in _refusal_of(served, stock, lambda: _append(stock, [*new, 2]))
+
+
+def test_a_commit_of_more_rows_than_the_catalog_can_judge_is_told_how_many_fit(served: Served, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("catalog.core.query_bounds.request_budget_bytes", lambda: 80_000)
+    stock = _created(served)
+    new = list(range(10, 20_010))
+
+    assert "at most 10,000 rows" in _refusal_of(served, stock, lambda: _append(stock, new))
+    _append(stock, new[:10_000])
+    assert _opened(stock).count_rows() == 10_003
+    # An update writes its rows again under the ids they had, which are held to be found in the fragments they left.
+    assert "at most 2,000 rows" in _refusal_of(served, stock, lambda: _opened(stock).update({"v": "'y'"}))
+    _opened(stock).update({"v": "'y'"}, where="id < 2000")
+    assert _opened(stock).count_rows("v = 'y'") == 1_993
 
 
 def test_a_stock_compaction_is_judged_without_holding_its_rows(served: Served) -> None:

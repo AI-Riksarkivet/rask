@@ -31,6 +31,11 @@ dependencies = [
     "cachetools>=6",
     # Seals a listing's page tokens (`catalog.api.pagination`).
     "cryptography>=49",
+    # Passes a row door's request on to the rows pods (`catalog.api.row_doors`): it reads an answer while it still sends the
+    # body, which httpx (0.28.1) does not. `multidict` and `yarl` are the types it takes headers and an address as.
+    "aiohttp>=3.14.4",
+    "multidict>=6",
+    "yarl>=1",
 ]
 
 [build-system]

@@ -8,10 +8,12 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from heapq import nlargest
 from typing import Final, NoReturn, cast
 
 import lance
 import pyarrow as pa
+import pyarrow.compute as pc
 from lance import Transaction
 from lance.fragment import write_fragments  # noqa: TID251 — the insert door plans a keyed write uncommitted
 from lance_namespace import (
@@ -39,8 +41,9 @@ from catalog.core.modes import InsertMode
 from catalog.core.namespace import disarm_commit_path_cleanup
 from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY, OPERATION_PROPERTY
 from catalog.core.version_retention import recorded_branch
+from catalog.core.write_load import rows_take
 from catalog.services import commit_attempts, commit_authors, committed_files, table_claims
-from catalog.services.cast_size import bytes_after_cast
+from catalog.services.cast_size import bytes_after_cast, bytes_in_rows, value_lengths
 from catalog.services.commit_attempts import Ending, WrittenBy
 from catalog.services.tables.commits import KeyFence, NothingStaged, captured, commit_stamped, writing_data
 from catalog.services.tables.rewrite_bounds import refuse_a_merge_past_the_budget, refuse_an_update_past_the_budget
@@ -67,6 +70,27 @@ __all__ = [
 #: The most levels a JSON value may nest. Lance recurses once per level, and a few thousand levels overflow the stack and
 #: end the process (pylance 15.0.0).
 MAX_JSON_NESTING: Final = 128
+#: What a JSON value counts for each `{`, `[` and `,` in it, beside twice its length: a quarter of the most that Lance's conversion
+#: (pylance 15.0.0) or `_decode_json` (CPython 3.15.2) takes for an object, an array and an element or a name, since a write takes
+#: about four times what it counts for.
+_COUNTED_PER_JSON_MARK: Final = (("{", 420), ("[", 164), (",", 83))
+#: The most those come to for each byte of a value, which `[{},{},…]` reaches.
+_COUNTED_PER_JSON_BYTE: Final = 170
+#: A JSON value has its marks counted when it could count for more than this part of the largest body.
+_LONG_JSON_PART: Final = 16
+#: Rows that a write holds five times, where it holds others four times at most, count for a quarter more: those of a merge,
+#: and JSON texts, which Lance stores at up to three times their length (pylance 15.0.0).
+_FIVE_FOR_FOUR: Final = 4
+#: What a blob, an array of blobs and an array of a merge count for beside their bytes: a quarter of what Lance takes for one,
+#: however little it holds, 360 bytes for a blob and up to 4 KB for an array (pylance 15.0.0).
+_COUNTED_PER_BLOB: Final = 90
+_COUNTED_PER_BLOB_ARRAY: Final = 512
+_COUNTED_PER_MERGED_ARRAY: Final = 1024
+#: The most characters of a caller's name, or of a message that may quote one, that a refusal repeats.
+_QUOTED_CHARACTERS: Final = 300
+#: About how many bytes of JSON texts are held as Python strings at once, and what a short one takes beside its bytes.
+_JSON_SLICE_BYTES: Final = 1024 * 1024
+_STRING_OVERHEAD: Final = 64
 
 
 def read_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
@@ -77,50 +101,131 @@ def read_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
 
     Args:
         data: The body.
-        max_bytes: The most bytes it may take once its compressed buffers are inflated.
+        max_bytes: The most bytes it may take once its compressed buffers are inflated and each row holds its own value.
 
     Raises:
         InvalidInputError: The body is too large, is not a valid stream, names a column twice, or has a JSON value that
-            Lance cannot store.
+            Lance cannot store or that takes too much memory to convert.
+        ThrottlingError: Unpacked, the rows would take the writes in flight past their limit.
     """
+    unpacked = 0
+
+    def before_decoding(size: int) -> None:
+        nonlocal unpacked
+        unpacked = size
+        rows_take(size)
+
     try:
-        rows = decode_arrow_body(data, max_bytes=max_bytes)
+        rows = decode_arrow_body(data, max_bytes=max_bytes, before_decoding=before_decoding)
+        # Views let every row name one value, and Lance writes it for each.
+        written = unpacked + sum(bytes_in_rows(column) - column.nbytes for column in rows.columns)
+        written += sum(_counted_for_blobs(field, chunk) for field, column in zip(rows.schema, rows.columns, strict=True) for chunk in column.chunks)
+        if written > max_bytes:
+            raise ArrowBodyTooLargeError(
+                f"its rows take {written:,} bytes when each holds its own value and each blob its descriptor, over the {max_bytes:,}-byte limit on a body"
+            )
     except ArrowBodyTooLargeError as exc:
         raise InvalidInputError(
             f"the request body is too large once decoded: {exc}; write large payloads directly to object storage with vended credentials"
             " instead of through the catalog"
         ) from exc
     except ArrowBodyError as exc:
-        raise InvalidInputError(f"the request body is not a valid Arrow IPC stream: {exc}") from exc
+        raise InvalidInputError(f"the request body is not a valid Arrow IPC stream: {_beginning(str(exc))}") from exc
     if repeated := sorted(name for name, count in Counter(rows.schema.names).items() if count > 1):
-        raise InvalidInputError(f"the rows name a column more than once: {', '.join(map(repr, repeated))}; give each column a name of its own")
+        raise InvalidInputError(f"the rows name a column more than once: {_beginning(', '.join(map(repr, repeated)))}; give each column a name of its own")
+    _count_rows(rows, taking=written, max_bytes=max_bytes)
     _refuse_values_that_are_not_json(rows)
     return rows
 
 
-def _refuse_values_that_are_not_json(rows: pa.Table) -> None:
-    """Raise `InvalidInputError` for a JSON value that Lance could not store. It would fail with a plain `OSError`.
+def _beginning(text: str) -> str:
+    """As much as a refusal repeats of a caller's text, which can be as long as the body."""
+    return text if len(text) <= _QUOTED_CHARACTERS else f"{text[:_QUOTED_CHARACTERS]}…"
 
-    Values below a null struct or list are checked too, since Lance encodes them (pylance 13.0.0). Do not combine the
+
+def _counted_for_blobs(field: pa.Field, values: pa.Array) -> int:
+    """What the blobs, and the bytes marked to become them, in an array of `field` count for beside their bytes, at any depth."""
+    if blobs.is_blob_field(field) or blobs.LEGACY_MARK.encode() in (field.metadata or {}):
+        return _COUNTED_PER_BLOB_ARRAY + _COUNTED_PER_BLOB * len(values)
+    if isinstance(values, pa.ExtensionArray):
+        return _counted_for_blobs(field.with_type(values.storage.type), values.storage)
+    children = blobs.nested_fields(field)
+    if isinstance(values, pa.StructArray):
+        return sum(_counted_for_blobs(child, values.field(index)) for index, child in enumerate(children))
+    return sum(_counted_for_blobs(child, cast("pa.ListArray", values).values) for child in children)
+
+
+def _count_rows(rows: pa.Table, *, taking: int, max_bytes: int, converted_at_once: int = 1) -> None:
+    """Count the write for its rows, `taking` bytes, and for what their JSON takes more, stored and while it is converted.
+
+    Raises:
+        InvalidInputError: The conversion of one value alone would count for more than `max_bytes`.
+        ThrottlingError: The rows would take the writes in flight past their limit.
+    """
+    texts = 0
+    costs: list[int] = []
+    for path, first, values in _json_arrays(rows):
+        lengths = value_lengths(values.storage).fill_null(0).to_numpy()
+        texts += int(lengths.sum())
+        long = lengths > max_bytes // _LONG_JSON_PART // _COUNTED_PER_JSON_BYTE
+        costs.append(int(lengths[~long].max(initial=0)) * _COUNTED_PER_JSON_BYTE)
+        for at in long.nonzero()[0].tolist():
+            marks = _json_marks(values.storage.slice(at, 1))
+            # Python holds a text with a character past U+FFFF at four bytes a character, and twice while it decodes it.
+            cost = 2 * int(lengths[at]) + sum(count * each for count, (_, each) in zip(marks, _COUNTED_PER_JSON_MARK, strict=True))
+            if cost > max_bytes:
+                objects, arrays, commas = marks
+                raise InvalidInputError(
+                    f"column {_beginning(path)!r} holds a JSON value at position {first + at} that takes too much memory to convert: {lengths[at]:,} bytes with"
+                    f" up to {objects:,} objects, {arrays:,} arrays and {commas:,} commas between elements; split it over rows, keep it as text, or write"
+                    " it directly to object storage with vended credentials"
+                )
+            costs.append(cost)
+    rows_take(taking + texts // _FIVE_FOR_FOUR + sum(nlargest(converted_at_once, costs)))
+
+
+def _json_marks(text: pa.Array) -> list[int]:
+    """Count each of `_COUNTED_PER_JSON_MARK` in an array of one text. Those inside its strings count too, so none is missed."""
+    # `count_substring` takes no view (pyarrow 26.0.1).
+    plain = text.cast(pa.large_string()) if pa.types.is_string_view(text.type) else text
+    return [pc.call_function("count_substring", [plain], pc.MatchSubstringOptions(mark))[0].as_py() for mark, _ in _COUNTED_PER_JSON_MARK]
+
+
+def _refuse_values_that_are_not_json(rows: pa.Table) -> None:
+    """Raise `InvalidInputError` for a JSON value that Lance could not store. It would fail with a plain `OSError`."""
+    for path, first, values in _json_arrays(rows):
+        _require_json(path, values, first=first)
+
+
+def _json_arrays(rows: pa.Table) -> Iterator[tuple[str, int, pa.ExtensionArray]]:
+    """Yield every JSON array of the rows with its path and the position of its first value.
+
+    Values below a null struct or list are among them, since Lance encodes them (pylance 13.0.0). Do not combine the
     chunks first: pyarrow cannot do that for an extension column without chunks (25.0.0).
     """
     for field in rows.schema:
         seen: Counter[str] = Counter()
         for chunk in rows.column(field.name).chunks:
             for path, values in _json_values(field.name, chunk):
-                _require_json(path, values, first=seen[path])
+                yield path, seen[path], values
                 seen[path] += len(values)
 
 
 def _require_json(path: str, values: pa.ExtensionArray, *, first: int) -> None:
-    """Check every value of one array. `first` is the position of its first value, for the message."""
-    for position, value in enumerate(values.storage.to_pylist(), start=first):
-        if value is None:
-            continue
-        try:
-            _decode_json(value)
-        except ValueError as exc:
-            raise InvalidInputError(f"column {path!r} holds a value that is not JSON at position {position}: {exc}") from exc
+    """Check every value of one array, one at a time. `first` is the position of its first value, for the message."""
+    texts = values.storage
+    if not len(texts):
+        return
+    longest = int(value_lengths(texts).fill_null(0).to_numpy().max())
+    at_once = max(1, _JSON_SLICE_BYTES // (longest + _STRING_OVERHEAD))
+    for start in range(0, len(texts), at_once):
+        for position, value in enumerate(texts.slice(start, at_once).to_pylist(), start=first + start):
+            if value is None:
+                continue
+            try:
+                _decode_json(value)
+            except ValueError as exc:
+                raise InvalidInputError(f"column {_beginning(path)!r} holds a value that is not JSON at position {position}: {exc}") from exc
 
 
 def _decode_json(value: str) -> None:
@@ -151,13 +256,13 @@ def _refuse_computed_json(schema: pa.Schema, updates: dict[str, str]) -> None:
             continue
         if given is None or given.text is None or not isinstance(kind, pa.JsonType):
             raise InvalidInputError(
-                f"updates computes a value for column {path!r}, which holds JSON; set it to one quoted JSON text, to null or to another JSON column, "
-                "or write computed values with merge_insert"
+                f"updates computes a value for column {_beginning(path)!r}, which holds JSON; set it to one quoted JSON text, to null or to another JSON "
+                "column, or write computed values with merge_insert"
             )
         try:
             _decode_json(given.text)
         except ValueError as exc:
-            raise InvalidInputError(f"updates sets column {path!r} to a value that is not JSON: {exc}") from exc
+            raise InvalidInputError(f"updates sets column {_beginning(path)!r} to a value that is not JSON: {exc}") from exc
 
 
 def _holds_json(kind: pa.DataType) -> bool:
@@ -187,16 +292,19 @@ def _refuse_a_constant(name: str) -> NoReturn:
     raise ValueError(f"{name} is no JSON value")
 
 
-def _named_once(members: list[tuple[str, object]]) -> dict[str, object]:
-    """Build an object, and refuse one with the same name twice, which Lance cannot encode."""
-    held = dict(members)
-    if len(held) < len(members):
+def _named_once(members: list[tuple[str, object]]) -> None:
+    """Refuse an object with the same name twice, which Lance cannot encode."""
+    if len({name for name, _ in members}) < len(members):
         twice = next(name for name, count in Counter(name for name, _ in members).items() if count > 1)
-        raise ValueError(f"an object names {twice!r} twice")
-    return held
+        raise ValueError(f"an object names {_beginning(twice)!r} twice")
 
 
-_JSON: Final = json.JSONDecoder(object_pairs_hook=_named_once, parse_constant=_refuse_a_constant)
+def _drop(_items: list[object]) -> None:
+    """Keep nothing of an array: small nested ones, kept, take 49 times their text (CPython 3.15.2)."""
+
+
+#: Checks a text, and answers none of the objects and arrays in it.
+_JSON: Final = json.JSONDecoder(object_pairs_hook=_named_once, array_hook=_drop, parse_constant=_refuse_a_constant)
 
 
 #: The types whose arrays have their children in `values`. For a map these are structs of a key and a value.
@@ -242,7 +350,7 @@ def update_table(
     if not named:
         raise InvalidInputError("update requires at least one [path, expression] pair")
     if twice := sorted(path for path, count in named.items() if count > 1):
-        raise InvalidInputError(f"update names each column once, but names {twice} more than once")
+        raise InvalidInputError(f"update names each column once, but names {_beginning(str(twice))} more than once")
     updates = dict(req.updates)
     where = req.predicate
     condition, *values = refuse_unbounded_expressions([("predicate", where), *(("updates", expression) for expression in updates.values())])
@@ -474,6 +582,10 @@ def merge_insert_into_table(
     dataset = disarm_commit_path_cleanup(table.open(so, branch=req.branch), table.segments)
     primary_keys.refuse_repeats_within(rows, primary_keys.key_columns(dataset.lance_schema), door="merge_insert")
     refuse_a_merge_past_the_budget(dataset, rows, req, update_filter=update_filter, delete_filter=delete_filter)
+    sent = sum(bytes_in_rows(column) for column in rows.columns)
+    # A merge of several record batches converts up to two JSON values at once, a create or an insert one (pylance 15.0.0).
+    taking = sent + sent // _FIVE_FOR_FOUR + _COUNTED_PER_MERGED_ARRAY * sum(column.num_chunks for column in rows.columns)
+    _count_rows(rows, taking=taking, max_bytes=max_bytes, converted_at_once=2)
     # Build the merge inside `caller_sql`: Lance refuses a column that does not exist already then.
     with write_schema_errors(), caller_sql("invalid merge_insert key, filter or rows"):
         version, stats = commit_stamped(
@@ -524,12 +636,12 @@ def refuse_a_restore_carrying_refused_config(target: lance.LanceDataset, *, vers
     config = target.config()
     if armed := auto_cleanup.armed_keys(config):
         raise InvalidInputError(
-            f"restore refused: version {version} carries commit-path auto-cleanup config {armed}, and restoring it would delete "
+            f"restore refused: version {version} carries commit-path auto-cleanup config {_beginning(str(armed))}, and restoring it would delete "
             "table versions inside the restore's own commit. Version reclamation belongs to maintenance; restore a version without these keys"
         )
     if steering := formats.compaction_config_keys(config):
         raise InvalidInputError(
-            f"restore refused: version {version} carries compaction config {steering}, which Lance would plan a compaction from in place "
+            f"restore refused: version {version} carries compaction config {_beginning(str(steering))}, which Lance would plan a compaction from in place "
             "of the table's maintenance policy; restore a version without these keys"
         )
 
@@ -577,7 +689,7 @@ def drop_index(table: table_claims.DoorTable, so: StorageOptions, name: str, *, 
     """
     held = {index.name for index in table.open_unchecked(so).describe_indices()}
     if name not in held:
-        raise TableIndexNotFoundError(f"Table index not found: the table holds no index named {name!r}")
+        raise TableIndexNotFoundError(f"Table index not found: the table holds no index named {_beginning(name)!r}")
     if name in SYSTEM_INDICES:
         raise UnsupportedOperationError(f"System index '{name}' cannot be dropped via this API")
     version, _ = commit_stamped(table, so, transaction_properties, plan=captured(table, so, lambda handle: handle.drop_index(name), branch=None))
@@ -602,6 +714,7 @@ def coerce_insert_arrow(
     Raises:
         InvalidInputError: The body is not a valid stream, lacks a column or has an unknown one, has a value that does
             not fit its column, sets a reserved key, or takes more than `max_bytes` with the table's types.
+        ThrottlingError: The rows would take the writes in flight past their limit.
     """
     incoming = read_arrow_body(data, max_bytes=max_bytes)
     if mode is InsertMode.OVERWRITE:
@@ -611,7 +724,7 @@ def coerce_insert_arrow(
     if aligned is incoming:
         return data
     body = encode_arrow_stream(aligned)
-    _refuse_over_the_cap(len(body), max_bytes)
+    _count_under_the_cap(len(body), max_bytes)
     return body
 
 
@@ -625,18 +738,18 @@ def _aligned(incoming: pa.Table, target: pa.Schema, *, mode: InsertMode, max_byt
     present = set(incoming.column_names)
     missing = [f.name for f in target if f.name not in present]
     if missing:
-        raise InvalidInputError(f"insert rows are missing column(s): {', '.join(missing)}")
+        raise InvalidInputError(f"insert rows are missing column(s): {_beginning(', '.join(missing))}")
     # Do not just drop them: the caller would believe that they were stored.
     unexpected = sorted(present - {f.name for f in target})
     if unexpected:
-        raise InvalidInputError(f"insert rows carry column(s) the table does not have: {', '.join(unexpected)}")
+        raise InvalidInputError(f"insert rows carry column(s) the table does not have: {_beginning(', '.join(unexpected))}")
     selected = pa.table({f.name: _with_blobs(incoming.column(f.name), incoming.schema.field(f.name), f) for f in target})
     # Before the cast: a small dictionary column can grow far beyond the limit in it.
-    _refuse_over_the_cap(sum(bytes_after_cast(selected.column(f.name), f.type) for f in target), max_bytes)
+    _count_under_the_cap(sum(bytes_after_cast(selected.column(f.name), f.type) for f in target), max_bytes)
     try:
         return selected.cast(target if overwrite else pa.schema([pa.field(f.name, f.type, f.nullable) for f in target]))
     except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as exc:
-        raise InvalidInputError(f"insert rows don't match the table schema: {exc}") from exc
+        raise InvalidInputError(f"insert rows don't match the table schema: {_beginning(str(exc))}") from exc
 
 
 def _with_blobs(column: pa.ChunkedArray, sent: pa.Field, target: pa.Field) -> pa.ChunkedArray:
@@ -664,9 +777,11 @@ def _made_blobs(values: pa.Array, sent: pa.Field, target: pa.Field) -> pa.Array:
     return pa.ExtensionArray.from_storage(target.type, pa.StructArray.from_arrays(stored, fields=list(storage), mask=values.is_null()))
 
 
-def _refuse_over_the_cap(size: int, max_bytes: int) -> None:
+def _count_under_the_cap(size: int, max_bytes: int) -> None:
+    """Refuse rows that take more than one body may as the table's types, and count the others for what they take."""
     if size > max_bytes:
         raise InvalidInputError(
             f"the insert rows take {size:,} bytes as the table's column types, over the {max_bytes:,}-byte limit on a body;"
             " send them as those types, or in smaller inserts"
         )
+    rows_take(size)

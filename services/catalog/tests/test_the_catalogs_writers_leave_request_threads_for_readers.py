@@ -1,7 +1,7 @@
-"""The catalog refuses to start with a request thread pool its own writers could fill, so a read always finds a thread.
+"""The catalog refuses to start with write limits that would keep reads, or the largest write, from ever being served.
 
-A bulk write holds a thread while it commits, and a commit waiting for its turn holds another. A pool given no size is
-anyio's own, which the catalog does not judge.
+A bulk write holds a thread while it commits, and a commit waiting for its turn holds another, so a pool they could fill
+leaves no thread for a read. A pool given no size is anyio's own, which the catalog does not judge.
 """
 
 import pytest
@@ -28,15 +28,24 @@ def test_a_pool_that_keeps_a_thread_from_its_writers_is_taken(threads: str | Non
 
 
 @pytest.mark.parametrize(
-    ("writes", "refusal"),
+    ("limits", "refusal"),
     [
-        pytest.param(str(16 - COMMIT_TURN_THREAD_WAITERS), "must stay below LANCE_REQUEST_THREADS", id="writers-reach-the-pool"),
-        pytest.param("0", "admits every write at once", id="no-cap-on-writes"),
+        pytest.param(
+            {"LANCE_REQUEST_THREADS": "16", "LANCE_MAX_CONCURRENT_WRITES": str(16 - COMMIT_TURN_THREAD_WAITERS)},
+            "must stay below LANCE_REQUEST_THREADS",
+            id="writers-reach-the-pool",
+        ),
+        pytest.param({"LANCE_REQUEST_THREADS": "16", "LANCE_MAX_CONCURRENT_WRITES": "0"}, "admits every write at once", id="no-cap-on-writes"),
+        pytest.param(
+            {"LANCE_MAX_BODY_BYTES": "1000", "LANCE_MAX_CONCURRENT_WRITE_BYTES": "999"},
+            "must be at least LANCE_MAX_BODY_BYTES",
+            id="the-largest-write-is-past-the-bytes",
+        ),
     ],
 )
-def test_a_pool_its_writers_could_hold_whole_is_refused(writes: str, refusal: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LANCE_REQUEST_THREADS", "16")
-    monkeypatch.setenv("LANCE_MAX_CONCURRENT_WRITES", writes)
+def test_write_limits_that_would_never_serve_a_request_are_refused(limits: dict[str, str], refusal: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in limits.items():
+        monkeypatch.setenv(name, value)
 
     with pytest.raises(ValidationError, match=refusal):
         Settings()

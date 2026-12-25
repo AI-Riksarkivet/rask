@@ -61,7 +61,7 @@ _PUBLIC = (*PUBLIC_SA_ISSUER_ARGS, "--set-string", f"openfga.authn.oidc.issuer={
         pytest.param(
             (),
             ("/var/run/secrets/rask/sa-fetch/token", "/var/run/secrets/rask/sa-fetch/ca.crt"),
-            ["Deployment/rask-catalog", "Deployment/rask-issuer-mirror"],
+            ["Deployment/rask-catalog", "Deployment/rask-catalog-rows", "Deployment/rask-issuer-mirror"],
             id="private",
         ),
         pytest.param(_PUBLIC, (None, None), [], id="public"),

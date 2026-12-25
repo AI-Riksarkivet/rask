@@ -48,6 +48,8 @@ class HeldIndices(BaseModel):
     taken_from: set[int]
     #: Whether another rule compares every value of the rows it moves.
     values_compared: bool
+    #: The first stable row id the followed version has not given out.
+    next_row_id: int
 
 
 def refuse_changed(indices: HeldIndices, *, files_of: Callable[[IndexEntry], Mapping[str, int]]) -> None:
@@ -139,9 +141,8 @@ def _come_from(indices: HeldIndices, gained: set[int], sources: set[int]) -> boo
     """Whether every row of the new fragments `gained` was in one of `sources`, when the commit's new rows are those it took out."""
     if sources == indices.taken_from:
         return True
-    moved = row_versions.live_row_ids(indices.proposed, gained)
-    # A version holds a stable row id once, so as many hits as rows is all of them.
-    return sum(int(row_versions.among(rows.row_ids, moved).sum()) for rows in row_versions.read(indices.followed, sources)) == len(moved)
+    moved, held = row_versions.read(indices.proposed, gained), row_versions.read(indices.followed, sources)
+    return row_versions.came_from(moved, held, ids=indices.next_row_id)
 
 
 def _keep_their_values(indices: HeldIndices, gained: set[int], sources: set[int], *, field_ids: list[int]) -> bool:

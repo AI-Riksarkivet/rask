@@ -38,7 +38,7 @@ _FLAG = "--timeout-graceful-shutdown="
 #: Workloads whose app arms `lakehouse.process.draining.arm_drain_on_sigterm` (every service the app factory builds, and the
 #: issuer mirror in its own lifespan), so the drain hands SIGTERM to THIS uvicorn. A floor: a detection that stopped
 #: finding uvicorn must not pass by finding nothing.
-_DRAIN_ARMED = frozenset({"Deployment/rask-catalog", "Deployment/rask-issuer-mirror"})
+_DRAIN_ARMED = frozenset({"Deployment/rask-catalog", "Deployment/rask-catalog-rows", "Deployment/rask-issuer-mirror"})
 
 _DEFAULTS = yaml.safe_load((REPO / "chart" / "values.yaml").read_text(encoding="utf-8"))["lifecycle"]
 
@@ -100,7 +100,7 @@ def test_every_uvicorn_drains_inside_its_own_pods_grace_period(lifecycle: dict[s
 
 
 #: Each service whose doors answer at a deadline, and the variable that carries it (ADR 0203).
-_DEADLINES = {"Deployment/rask-catalog": "LANCE_REQUEST_DEADLINE_SECONDS"}
+_DEADLINES = dict.fromkeys(("Deployment/rask-catalog", "Deployment/rask-catalog-rows"), "LANCE_REQUEST_DEADLINE_SECONDS")
 
 
 @pytest.mark.parametrize("deadline", [None, 45], ids=["default-deadline", "deadline-moved"])
@@ -241,7 +241,8 @@ def test_every_uvicorn_refuses_a_header_past_64_kib_while_it_still_arrives(tmp_p
                 )
 
     refused_unfinished = (b"HTTP/1.1 200 OK", b"HTTP/1.1 400 Bad Request")
-    assert answers == {"Deployment/rask-catalog/catalog": refused_unfinished, "Deployment/rask-issuer-mirror/mirror": refused_unfinished}
+    served = ("Deployment/rask-catalog/catalog", "Deployment/rask-catalog-rows/catalog", "Deployment/rask-issuer-mirror/mirror")
+    assert answers == dict.fromkeys(served, refused_unfinished)
 
 
 def test_every_deployment_keeps_each_pod_serving_until_its_replacement_is_ready() -> None:
@@ -256,4 +257,4 @@ def test_every_deployment_keeps_each_pod_serving_until_its_replacement_is_ready(
 
     taken_away = {doc["metadata"]["name"]: (doc["spec"].get("strategy") or {}).get("rollingUpdate", {}).get("maxUnavailable") for doc in own}
 
-    assert taken_away == dict.fromkeys(("rask-catalog", "rask-console", "rask-issuer-mirror", "rask-maintenance-worker"), 0)
+    assert taken_away == dict.fromkeys(("rask-catalog", "rask-catalog-rows", "rask-console", "rask-issuer-mirror", "rask-maintenance-worker"), 0)

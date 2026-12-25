@@ -120,15 +120,15 @@ class Drills:
                     self.unanswered.append(run)
             return None
 
-    def insert(self, table: list[str], ids: range, *, within: float) -> Commit | Refusal:
-        """Insert through the catalog's own door, waiting `within` seconds for an answer.
+    def insert(self, table: list[str], ids: range, *, within: float, at: str = CATALOG) -> Commit | Refusal:
+        """Insert through the catalog's own door at the address `at`, waiting `within` seconds for an answer.
 
         A run that got no answer in time is kept as unanswered, since the catalog may still commit it.
         """
         run = self.run(table)
         try:
             answer = self.pipeline.http.post(
-                f"{CATALOG}/v1/table/{'$'.join(table)}/insert",
+                f"{at}/v1/table/{'$'.join(table)}/insert",
                 params={"mode": "append"},
                 data=encode_arrow_stream(scenario.rows_of(ids)),
                 headers={"content-type": ARROW_STREAM_MEDIA_TYPE, **run.context()},
@@ -371,7 +371,9 @@ def test_a_sealed_secret_store_is_ridden_through_until_the_catalogs_login_runs_o
         chaos.until(
             lambda: chaos.catalog_signing() == {False}, "the catalog still held its signing key with its store sealed", within=chaos.signer_drop_seconds()
         )
-        refused = drills.insert(table, range(8, 12), within=RECOVERY_SECONDS)
+        # A rows pod commits an insert, and the Services send to no pod that has been without a key for long.
+        with chaos.one_pod(chaos.CATALOG_ROWS) as rows_pod:
+            refused = drills.insert(table, range(8, 12), within=RECOVERY_SECONDS, at=rows_pod)
     chaos.until(lambda: chaos.catalog_signing() == {True}, "the catalog did not sign again once its store was unsealed", within=RECOVERY_SECONDS)
     drills.serving(table)
     drills.append(table, range(12, 16))

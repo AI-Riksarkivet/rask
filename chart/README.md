@@ -55,9 +55,11 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | auth.serviceAccountIssuerEgress | list | `[]` | NetworkPolicy egress rules ({to, ports}) admitting the readers of a public ServiceAccount issuer to it. Required under networkPolicy.enabled with `serviceAccountIssuerPublic`. |
 | auth.serviceAccountIssuerPublic | bool | `false` | Whether the cluster serves `serviceAccountIssuer`'s discovery and keys to anyone over a publicly trusted certificate, as EKS, GKE and AKS do. False: only to a token, over the cluster's own CA, as k3s and kubeadm do. |
 | auth.serviceAccountMaxTokenSeconds | int | `3600` | Longest lifetime, in seconds, a ServiceAccount token presented at a door may have been minted with (RASK_SA_MAX_TOKEN_SECONDS). The chart's own pods project 600. |
-| autoscaling.enabled | bool | `true` | Render a CPU-based HorizontalPodAutoscaler for the catalog. Scaling past `minReplicas` needs metrics-server. |
-| autoscaling.maxReplicas | int | `3` | Most catalog replicas. Each keeps its database pool full while idle, so the render refuses a number whose connections do not fit `postgres.maxConnections`. |
-| autoscaling.minReplicas | int | `2` | Fewest catalog replicas. On one pod at its CPU limit, stock clients' appends can run out of Lance's 30 s commit retries. |
+| autoscaling.catalog.maxReplicas | int | `3` | Most catalog replicas. Each keeps its database pool full while idle, so the render refuses a number whose connections do not fit `postgres.maxConnections`. |
+| autoscaling.catalog.minReplicas | int | `2` | Fewest catalog replicas. On one pod at its CPU limit, stock clients' appends can run out of Lance's 30 s commit retries. |
+| autoscaling.catalogRows.maxReplicas | int | `3` | Most rows pods. Their database pools count against `postgres.maxConnections` as the catalog's do. |
+| autoscaling.catalogRows.minReplicas | int | `2` | Fewest rows pods. A request that ends one for memory leaves the others to answer. |
+| autoscaling.enabled | bool | `true` | Render a CPU-based HorizontalPodAutoscaler for the catalog and one for its rows pods. Scaling past `minReplicas` needs metrics-server. |
 | autoscaling.scaleDownStabilizationSeconds | int | `300` | Seconds the load must stay low before a replica is removed. |
 | autoscaling.targetCPUUtilizationPercentage | int | `70` | Target CPU as a percentage of the pod's CPU request, not its limit. |
 | backendKeepAliveSeconds | int | `3700` | Seconds the catalog's uvicorn keeps an idle connection open (--timeout-keep-alive); must exceed the Gateway's idle timeout for its backend connections. |
@@ -80,8 +82,9 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | catalog.lanceCache.metadataMb | int | `128` | MiB of table metadata one catalog process keeps in memory across requests (LANCE_METADATA_CACHE_MB). |
 | catalog.manifestReclaim.periodSeconds | int | `600` | Seconds between two ticks of the timer that removes old `__manifest` versions (LANCE_MANIFEST_RECLAIM_PERIOD_SECONDS). |
 | catalog.manifestReclaim.retainSeconds | int | `3600` | Seconds a `__manifest` version is kept (LANCE_MANIFEST_RETAIN_SECONDS); a dropped name stays readable in the history this long. |
-| catalog.maxBodyBytes | int | `268435456` | Most request-body bytes on create, insert and merge_insert, which buffer the body in memory (LANCE_MAX_BODY_BYTES); a larger one is answered 413. Send larger data straight to the store on a vended credential. |
-| catalog.maxConcurrentWrites | int | `8` | Most Arrow writes one catalog replica admits at once; one more is answered 429 with Retry-After. They buffer up to this times `maxBodyBytes`. |
+| catalog.maxBodyBytes | int | `268435456` | Most request-body bytes on create, insert and merge_insert (LANCE_MAX_BODY_BYTES); a larger one is answered 413. Send larger data straight to the store on a vended credential. |
+| catalog.maxConcurrentWriteBytes | int | `536870912` | Most bytes those writes may count for together in one rows pod (LANCE_MAX_CONCURRENT_WRITE_BYTES). A write counts for its body as it is sent, or for what has arrived where it declares no length, and from just before its rows are unpacked for what they take unpacked and cast to the table's types. One that would pass the limit is answered 429 with Retry-After and has changed nothing. |
+| catalog.maxConcurrentWrites | int | `8` | Most Arrow writes one rows pod admits at once (LANCE_MAX_CONCURRENT_WRITES); one more is answered 429 with Retry-After. Plus four it must stay below `services.catalog.requestThreads`. |
 | catalog.maxJsonBodyBytes | int | `8388608` | Most request-body bytes on every other route, whose JSON is parsed on the serving loop (LANCE_MAX_JSON_BODY_BYTES); a larger one is answered 413. Default 8 MiB; a lower `maxBodyBytes` caps these routes too. |
 | catalog.multibase.dataBases | list | `[]` | Bucket URIs a table's fragments may be spread across (`?data_base=` on create). A platform store's operator creates them. Empty: one location per table. |
 | catalog.queryMaxResponseMb | int | `16` | The most MiB one `/query` answer may carry (LANCE_QUERY_MAX_RESPONSE_MB); a query that could carry more is refused 400. |
@@ -251,7 +254,8 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | postgres.catalog.pool.idleInTransactionTimeoutSeconds | int | `300` | Seconds a session may sit idle inside a transaction before the database ends it and frees its locks. Keep it far above an OpenFGA call, which a transaction may wait for. |
 | postgres.catalog.pool.maintenanceSize | int | `1` | Most connections one maintenance worker holds; it runs one task at a time. |
 | postgres.catalog.pool.recycleSeconds | int | `900` | Seconds after which a connection is replaced at its next use. |
-| postgres.catalog.pool.size | int | `0` | Most connections one catalog replica holds. 0 derives `catalog.maxConcurrentWrites` + 4: one for each admitted write, four for reads and timers. |
+| postgres.catalog.pool.rowsSize | int | `5` | Most connections one rows pod holds. A write holds one for moments, not for as long as it runs. |
+| postgres.catalog.pool.size | int | `6` | Most connections one catalog pod holds, for its reads, the commits of clients and its timers. |
 | postgres.catalog.pool.statementTimeoutSeconds | int | `30` | Seconds one statement may run before the database cancels it and the request is answered 503. Keep it above the ten seconds a write waits for a row lock, or the wait would end as an outage instead of a conflict. |
 | postgres.catalog.roles.catalog | string | `"rask_catalog"` | Role the catalog acts as. |
 | postgres.catalog.roles.issuer | string | `"rask_issuer"` | Role the store's database engine logs in as: `CREATEROLE`, `ADMIN` on the three roles without acting as one, and `EXECUTE` on `rask_revocation.end_sessions_of_dropped_roles()`. |
@@ -272,6 +276,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | pubsub.topic | string | `"lineage.events.v1"` | Topic the commit announcements and maintenance's run reports are published on (RASK_LINEAGE_TOPIC). |
 | readOnlyWindow | bool | `false` | Read-only window: the catalog refuses every write with 503 and Retry-After, vends read credentials only and holds its timers, and maintenance's worker takes no task. A change rolls both services. |
 | resources.catalog | object | `{"limits":{"cpu":"1","memory":"640Mi"},"requests":{"cpu":"250m","memory":"384Mi"}}` | CPU/memory of the catalog. |
+| resources.catalogRows | object | `{"limits":{"cpu":"1","memory":"3Gi"},"requests":{"cpu":"250m","memory":"512Mi"}}` | CPU/memory of the rows pods. |
 | resources.default | object | `{"limits":{"cpu":"1","memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | CPU/memory of a lakehouse app container that has no tier of its own below. |
 | resources.maintenanceWorker | object | `{"limits":{"cpu":"1","memory":"512Mi"},"requests":{"cpu":"50m","memory":"256Mi"}}` | CPU/memory of maintenance's worker pods. |
 | route.enabled | bool | `true` | Render the HTTPRoutes that publish `/api/*`, the console's `/` and, with the development Dex, `/dex`. |
@@ -285,6 +290,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | services.catalog.probesPort | int | `2334` | Container port of the catalog's `/livez` and `/readyz`, answered from a thread of their own so a probe does not wait behind requests (LANCE_PROBES_PORT). On no Service. |
 | services.catalog.replicas | int | `1` | Replicas of the catalog while `autoscaling.enabled` is off. Not rendered while it is on. |
 | services.catalog.requestThreads | int | `24` | Most threads the catalog's blocking calls (store reads, Lance commits) run on at once (LANCE_REQUEST_THREADS). |
+| services.catalogRows.replicas | int | `1` | Replicas of the rows pods while `autoscaling.enabled` is off. Not rendered while it is on. |
 | signing.doors | string | `"enforce"` | What a door does with an event whose signature does not verify: "enforce" drops and counts it, "observe" only counts it, "off" does not check. Keep the quotes: YAML reads a bare off as false. |
 | signing.provisioned | bool | `false` | Attest that the platform's store holds `signing-public-<name>` and `signing-key-<name>` for every signer. The render names the missing attestation and fails until it is true. |
 | vending.encryption | object | `{}` | Server-side encryption of direct writes: `algorithm` (AES256, aws:kms or aws:kms:dsse) and, with a kms value only, `kmsKeyId` (the key's ARN under `web_identity`). Empty: the bucket's default. |

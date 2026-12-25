@@ -975,27 +975,27 @@ def _refuse_false_rows(version: _Judged) -> None:
 
 
 def _rows_gone(version: _Judged, fragment_ids: set[int], *, restated: set[int]) -> Iterator[row_versions.RowVersions]:
-    """The rows the commit takes out of each fragment. One it keeps gains no row and, if `restated`, no false version.
+    """The rows the commit takes out of the fragments. One it keeps gains no row and, if `restated`, no false version.
 
-    Each fragment is compared with itself, since a row deleted from one by an update is live in another under the same id.
+    Rows are compared by address, since a row deleted from a fragment by an update is live in another under the same id. A
+    fragment that is kept keeps the id of each address, which `_refuse_changed_held_files` has found.
     """
-    kept_fragments = {fragment.fragment_id: fragment for fragment in row_versions.fragments_of(version.proposed, fragment_ids & (version.redeleted | restated))}
-    for group in row_versions.grouped(row_versions.fragments_of(version.followed, fragment_ids)):
-        compared = [kept_fragments[fragment.fragment_id] for fragment in group if fragment.fragment_id in kept_fragments]
-        named = {fragment.fragment_id for fragment in compared}
-        before = row_versions.by_fragment(version.followed, group)
-        with _reading_deletion_files(named), _reading_row_metadata(named):
-            after = row_versions.by_fragment(version.proposed, compared)
-        for fragment_id, rows in before.items():
-            if fragment_id not in after:
-                yield rows
-                continue
-            if not row_versions.among(after[fragment_id].row_ids, rows.row_ids).all():
-                raise InvalidInputError("commit refused: rows a delete removed come back; restore a version through the restore door")
-            kept = row_versions.among(rows.row_ids, after[fragment_id].row_ids)
-            if fragment_id in restated:
-                row_versions.refuse_restated(rows.where(kept), after[fragment_id], version=version.staged.version)
-            yield rows.where(~kept)
+    stated_anew = np.array(sorted(restated), np.uint64)
+    kept_fragments = fragment_ids & (version.redeleted | restated)
+    for before, after in row_versions.side_by_side(row_versions.read(version.followed, fragment_ids), _read_again(version, kept_fragments)):
+        if not row_versions.among(after.addresses, before.addresses).all():
+            raise InvalidInputError("commit refused: rows a delete removed come back; restore a version through the restore door")
+        kept = row_versions.among(before.addresses, after.addresses)
+        if restated:
+            was, now = (rows.where(row_versions.among(rows.fragment_ids, stated_anew)) for rows in (before.where(kept), after))
+            row_versions.refuse_restated(was, now, version=version.staged.version)
+        yield before.where(~kept)
+
+
+def _read_again(version: _Judged, fragment_ids: set[int]) -> Iterator[row_versions.RowVersions]:
+    """The rows the commit leaves in the fragments `fragment_ids`, read beside the deletion files and row metadata it gives them."""
+    with _reading_deletion_files(fragment_ids), _reading_row_metadata(fragment_ids):
+        yield from row_versions.read(version.proposed, fragment_ids)
 
 
 #: Operations whose new fragments have ids given out before: by an earlier version, or by a `ReserveFragments`.
@@ -1289,6 +1289,7 @@ def _refuse_changed_held_indices(version: _Judged) -> None:
             new=version.new_ids,
             taken_from=version.taken_from,
             values_compared=version.staged.operation == "Rewrite",
+            next_row_id=version.held.next_row_id,
         ),
         files_of=lambda entry: _index_directory(version, entry.uuid, base_id=entry.base_id),
     )

@@ -109,7 +109,7 @@ def test_only_a_tuple_writer_holds_an_openfga_token_and_no_governed_service_deci
     assert {subject: roles for subject, roles in seeded.items() if subject not in deciding} == {
         "kubernetes~system:serviceaccount:default:rask-sa-maintenance": ["reclaimer", "reconciler"]
     }, seeded
-    assert reachers == {"catalog", "openfga-model"}, f"OpenFGA's API is reachable from {sorted(reachers)}"
+    assert reachers == {"catalog", "catalog-rows", "openfga-model"}, f"OpenFGA's API is reachable from {sorted(reachers)}"
 
 
 @pytest.mark.parametrize(

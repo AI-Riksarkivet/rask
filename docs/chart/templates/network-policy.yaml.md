@@ -26,7 +26,7 @@ as the pods' store logins, so a new reader is admitted without an edit here.
 
 ## `values: {{- toYaml (include "lance.postgresClients" . | fromJsonArray) | nindent 18 }}`
 
-The development Postgres admits the catalog, its migration Job, the maintenance worker, the postgres fixture's
+The development Postgres admits the catalog and its rows pods, its migration Job, the maintenance worker, the postgres fixture's
 provisioning Job, OpenFGA's migrate Job while the chart runs OpenFGA, and the development secret store, whose database
 engine creates and drops each credential. OpenFGA's own pods carry the subchart's labels, so they have a selector of their
 own below.
@@ -36,6 +36,12 @@ own below.
 The development object store admits the pods that hold a store session, the provisioning hook, and the rustfs fixture's
 `bucket-events` Job, which sets up each bucket's change events. A pod missing from the list has its packets dropped with no
 error.
+
+## `name: {{ include "lance.fullname" . }}-catalog-rows`
+
+The rows pods admit the catalog's pods on the app port and nobody else, because every request reaches them through the
+catalog. They authenticate each request all the same (ADR 0239). Policies add up, so the general ingress rule above leaves
+their component out.
 
 ## `name: {{ include "lance.fullname" $ }}-edge-{{ $row.component }}`
 

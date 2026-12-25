@@ -56,10 +56,10 @@ for row in object-store:203.0.113.20/32 bus:198.51.100.30/32 issuer:203.0.113.30
   grep -A40 "name: rask-allow-${row%%:*}-egress$" "$OUT" | grep -q "cidr: ${row#*:}" \
     || fail "prod's NetworkPolicy must admit the ${row%%:*}'s clients to the peers its egress value states (${row#*:})"
 done
-# NetworkPolicies add up, so the general ingress rule must leave the nats pods out, or their own rule limits nothing. That
-# rule admits 4222 from the bus's clients and 6222 between its servers.
-grep -qF "values: [openbao, postgres, rustfs, nats, authorization-controller]" "$OUT" \
-  || fail "the general intra-namespace ingress allow must exclude the nats pods (with openbao/postgres/rustfs)"
+# NetworkPolicies add up, so the general ingress rule must leave out each pod with a rule of its own, or that rule limits
+# nothing. The nats pods' rule admits 4222 from the bus's clients and 6222 between its servers.
+grep -qF "values: [openbao, postgres, rustfs, nats, authorization-controller, catalog-rows]" "$OUT" \
+  || fail "the general intra-namespace ingress allow must exclude the pods with a rule of their own (openbao, postgres, rustfs, nats, authorization-controller, catalog-rows)"
 grep -q "name: rask-nats-clients" "$OUT" || fail "prod NetworkPolicy set missing the nats-clients (4222) rule"
 for port in 4222 6222; do
   grep -A40 "name: rask-nats-clients" "$OUT" | grep -q "port: $port" \
@@ -80,20 +80,19 @@ grep -q 'S="tls://nats.example.com:4222"' "$OUT" || fail "prod's stream Job must
 
 # 4. PodDisruptionBudgets, checked by name because a subchart may render its own.
 pdb_names=$(awk '/^kind: PodDisruptionBudget$/{f=1} f&&/^  name: /{print $2; f=0}' "$OUT")
-for p in catalog console maintenance-worker; do
+for p in catalog catalog-rows console maintenance-worker; do
   grep -qx "rask-$p" <<<"$pdb_names" \
     || fail "prod is missing the rask-$p PodDisruptionBudget (got: $(tr '\n' ' ' <<<"$pdb_names"))"
 done
 
 # 5. Each Deployment with a budget spreads across nodes, or losing one node could take all its pods.
 spread_names=$(awk '/^kind: /{k=$2} /^  name: /{n=$2} /topologySpreadConstraints:/ && k=="Deployment" {print n}' "$OUT")
-for p in catalog console maintenance-worker; do
+for p in catalog catalog-rows console maintenance-worker; do
   grep -qx "rask-$p" <<<"$spread_names" \
     || fail "prod must spread rask-$p across nodes (spread: $(tr '\n' ' ' <<<"$spread_names"))"
 done
 
-# 6. The catalog buffers Arrow bodies, so its memory limit must be above the chart's default for it (values.yaml
-# `resources.catalog.limits.memory`), which is what one process needs. Section 9 checks the size.
+# 6. Production's catalog and rows pods have a memory limit of at least the chart's own (values.yaml `resources`).
 to_bytes() { # Gi/Mi → bytes (the only units the chart's memory quantities use)
   case "$1" in
     *Gi) echo $((${1%Gi} * 1024 * 1024 * 1024)) ;;
@@ -101,15 +100,24 @@ to_bytes() { # Gi/Mi → bytes (the only units the chart's memory quantities use
     *) fail "unparseable memory quantity: $1" ;;
   esac
 }
-# The `catalog:` key of the top-level `resources:` block, and its `limits:` line.
-chart_tier=$(awk '/^resources:/{r=1; next} r&&/^[^ #]/{r=0} r&&/^  catalog:/{c=1; next} c&&/^  [^ #]/{c=0}
-  c&&/limits:/{if (match($0, /memory: *[0-9]+[MG]i/)) {q=substr($0, RSTART, RLENGTH); sub(/memory: */, "", q); print q; exit}}' "$CHART/values.yaml")
-[ -n "$chart_tier" ] || fail "could not read the chart's own catalog tier (resources.catalog.limits.memory) from $CHART/values.yaml"
-# Only the catalog's Deployment sets LANCE_MAX_BODY_BYTES, and its limits follow in the same document.
-cat_mem=$(awk '/LANCE_MAX_BODY_BYTES/{n=1} n&&/limits:/{l=1} l&&/memory:/{print $2; exit}' "$OUT")
-[ -n "$cat_mem" ] || fail "could not extract the catalog memory limit from the render"
-[ "$(to_bytes "$cat_mem")" -gt "$(to_bytes "$chart_tier")" ] \
-  || fail "prod must tier the memory-heavy workload (the catalog) above the chart's own $chart_tier, got $cat_mem"
+# The memory limit of `resources.<key>` in the chart's values.
+chart_limit() {
+  awk -v key="  $1:" '/^resources:/{r=1; next} r&&/^[^ #]/{r=0} r&&index($0, key)==1{c=1; next} c&&/^  [^ #]/{c=0}
+    c&&/limits:/{if (match($0, /memory: *[0-9]+[MG]i/)) {q=substr($0, RSTART, RLENGTH); sub(/memory: */, "", q); print q; exit}}' "$CHART/values.yaml"
+}
+# The memory limit of the container the Deployment `$1` renders, its init containers left out.
+rendered_limit() {
+  awk -v name="  name: $1" '/^---/{d=0; n=0; l=0} /^kind: Deployment$/{d=1} d&&$0==name{d=2} d==2&&/^      containers:$/{n=1} n&&/limits:/{l=1}
+    l&&match($0, /memory: *"?[0-9]+[MG]i/){q=substr($0, RSTART, RLENGTH); gsub(/memory: *|"/, "", q); print q; exit}' "$OUT"
+}
+for row in catalog:catalog catalogRows:catalog-rows; do
+  default=$(chart_limit "${row%%:*}") limit=$(rendered_limit "rask-${row#*:}")
+  [ -n "$default" ] || fail "could not read resources.${row%%:*}.limits.memory from $CHART/values.yaml"
+  [ -n "$limit" ] || fail "could not extract rask-${row#*:}'s memory limit from the render"
+  [ "$(to_bytes "$limit")" -ge "$(to_bytes "$default")" ] || fail "prod must not run rask-${row#*:} below the chart's own $default, got $limit"
+done
+cat_mem=$(rendered_limit rask-catalog)
+rows_mem=$(rendered_limit rask-catalog-rows)
 
 # 7. Telemetry goes to the endpoint the deployer names, and the release holds no telemetry store, dashboard or alert
 # engine.
@@ -126,29 +134,16 @@ grep -q "name: rask-vmagent$" "$OUT" && fail "vmagent must NOT be shipped (colle
 grep -qE 'value: "?/(perses|greptime)' "$OUT" \
   && fail "prod must NOT route /perses or /greptime at the public edge: the telemetry suite is cluster-internal"
 
-# 9. The writes the catalog admits at once, each with a full body buffered, plus the process itself (the chart's default
-# limit) must fit its memory limit. The code's default cap (16 writes of 256 MiB, 4 GiB) does not.
-# `|| true`, so a missing value reaches the messages below instead of ending the script.
-cap=$(grep -o 'name: LANCE_MAX_CONCURRENT_WRITES, value: "[0-9]*"' "$OUT" | head -1 | grep -o '[0-9]\+' || true)
-body=$(grep -o 'name: LANCE_MAX_BODY_BYTES, value: "[0-9]*"' "$OUT" | head -1 | grep -o '[0-9]\+' || true)
-[ -n "$cap" ] || fail "prod catalog must set LANCE_MAX_CONCURRENT_WRITES explicitly (else the code default 16 admits 4Gi of buffers)"
-[ -n "$body" ] || fail "could not extract LANCE_MAX_BODY_BYTES from the render"
-[ "$cap" -ge 1 ] || fail "prod LANCE_MAX_CONCURRENT_WRITES must be >=1 (0 disables shedding → unbounded buffer memory)"
-headroom=$(to_bytes "$chart_tier")
-peak=$((cap * body + headroom))
-[ "$peak" -le "$(to_bytes "$cat_mem")" ] \
-  || fail "catalog sizing incoherent: $cap × $body buffered bodies + $chart_tier headroom = $peak bytes > the $cat_mem limit"
-
-# 10. The object store is the platform's, and nothing here provisions it with its root pair.
+# 9. The object store is the platform's, and nothing here provisions it with its root pair.
 grep -q "rask-rustfs" "$OUT" && fail "a production render dials the development object store"
 grep -q "app.kubernetes.io/component: object-store-provisioning" "$OUT" && fail "a production render provisions the store with its root: objectStore.enabled must be false"
 grep -q "https://s3.example.com" "$OUT" || fail "the platform's S3 at objectStore.externalEndpoint reaches nothing in the render"
 
-# 11. Credentials come from the secret store, and none is generated.
+# 10. Credentials come from the secret store, and none is generated.
 grep -q "kind: SecretStore" "$OUT" || fail "prod must render the SecretStore ESO syncs from"
 grep -q "kind: Password" "$OUT" && fail "prod must not generate credentials (the Password generator is the dev OpenBao's)"
 
-# 12. Every Job's pod template carries the component label. The NetworkPolicies admit pods by it, so an install would hang
+# 11. Every Job's pod template carries the component label. The NetworkPolicies admit pods by it, so an install would hang
 # on a hook pod without one. A post-delete hook cannot hang an install and is exempt. The label is matched at a pod
 # template's indent, 8 spaces in a Job and 12 in a CronJob, so text inside a command does not count.
 jobs_missing=$(awk '
@@ -162,7 +157,7 @@ jobs_missing=$(awk '
 [ -z "$jobs_missing" ] \
   || fail "Job/CronJob pod templates missing the component label (invisible to component-scoped NetworkPolicies): $(tr '\n' ' ' <<<"$jobs_missing")"
 
-# 13. Every workload names a ServiceAccount this render creates, so no pod runs as the namespace's `default`.
+# 12. Every workload names a ServiceAccount this render creates, so no pod runs as the namespace's `default`.
 workloads=$(grep -cE '^kind: (Deployment|StatefulSet|DaemonSet|Job|CronJob)$' "$OUT" || true)
 named=$(grep -E '^ +serviceAccountName: ' "$OUT" | awk '{print $2}' | tr -d '"' | sort)
 named_count=$(grep -c . <<<"$named" || true)
@@ -176,8 +171,8 @@ automount=$(grep -c "automountServiceAccountToken: false" "$OUT" || true)
 [ "$automount" -ge 6 ] \
   || fail "prod must stop mounting the SA token into app pods, rendered $automount refusals (>=6 expected; 1 is the baseline)"
 
-# 14. Telemetry names its environment, or production's cannot be told from development's in one backend.
+# 13. Telemetry names its environment, or production's cannot be told from development's in one backend.
 grep -q "deployment.environment.name=prod" "$OUT" \
   || fail "prod telemetry must carry deployment.environment.name=prod (observability.environment) — it renders $(grep -oE 'deployment\.environment\.name=[^,\"]*' "$OUT" | sort -u | head -1)"
 
-echo "✓ prod-render-check: NetworkPolicy=$np, OpenFGA+Postgres+secret store+bus external, PDBs=$(wc -l <<<"$pdb_names") (backends named), spread=$(wc -l <<<"$spread_names") (named), catalog-tier=$cat_mem above $chart_tier, export named, no-bespoke-scraper, write-cap=$cap fits $cat_mem, object-store-externalize atomic, ESO path renders, hook pods labeled, ServiceAccounts=$sa, token-automount-refusals=$automount"
+echo "✓ prod-render-check: NetworkPolicy=$np, OpenFGA+Postgres+secret store+bus external, PDBs=$(wc -l <<<"$pdb_names") (backends named), spread=$(wc -l <<<"$spread_names") (named), catalog=$cat_mem, catalog-rows=$rows_mem, export named, no-bespoke-scraper, object-store-externalize atomic, ESO path renders, hook pods labeled, ServiceAccounts=$sa, token-automount-refusals=$automount"

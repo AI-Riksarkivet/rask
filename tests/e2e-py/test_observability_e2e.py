@@ -169,13 +169,13 @@ def test_custom_metric_incremented(pipeline_run: dict[str, Any]) -> None:
 
 
 def test_distributed_trace_spans_catalog_to_the_maintenance_worker(pipeline_run: dict[str, Any]) -> None:
-    """The trace of the create holds the catalog's publish on the bus and the maintenance worker's handling of it.
+    """The trace of the create holds the rows pod's publish on the bus and the maintenance worker's handling of it.
 
     The wait is for those two spans by name. The worker's span is exported when it ends, after the calls it made, so the
     worker already appears in the trace before it.
     """
     query = f"SELECT DISTINCT service_name, span_name FROM opentelemetry_traces WHERE trace_id = '{pipeline_run['trace_id']}' AND {_RECENT}"
-    joined = {("catalog", f"publish {LINEAGE_TOPIC}"), (MAINTENANCE, f"process {LINEAGE_TOPIC}")}
+    joined = {("catalog-rows", f"publish {LINEAGE_TOPIC}"), (MAINTENANCE, f"process {LINEAGE_TOPIC}")}
 
     def joined_trace() -> set[tuple[str, str]]:
         named = {(service, name) for service, name in _gt_sql(query)}

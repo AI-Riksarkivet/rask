@@ -488,6 +488,7 @@ k3s-up: k3s-fixtures k3s-deps k3s-stem-check k3s-values-check ## Install fixture
 	@$(K3S_PINS_CHECK)
 	$(HELM) upgrade --install rask ./chart --wait --wait-for-jobs --timeout 20m --take-ownership $(K3S_VALUES)
 	$(KUBECTL) rollout status deploy/rask-catalog --timeout=300s
+	$(KUBECTL) rollout status deploy/rask-catalog-rows --timeout=300s
 	@$(MAKE) --no-print-directory k3s-images-check
 	@echo "API → http://<node-ip>/api/catalog/v1/… and /api/catalog/management/v1/commit-events   (host-less routes on Traefik's Gateway; over VS Code/ssh -L forward port 80 → http://localhost:<port>/)"
 

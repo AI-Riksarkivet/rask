@@ -4,6 +4,22 @@ Several values here use `hasKey` with `ternary` instead of `| default`. Sprig's 
 `0`, and a bare reference renders `""` for a key that `helm upgrade --reuse-values` left out, which the service refuses at
 boot. A value under `required` stops such an upgrade at the render.
 
+## `{{- range $component := include "lance.catalogComponents" . | fromJsonArray }}`
+
+One template renders both Deployments of the catalog's image, `<release>-catalog` and `<release>-catalog-rows`, each with a
+Service (ADR 0239). The second answers the doors that read or rewrite rows, so a request that fills its memory ends no pod
+that checks permissions or commits. They differ in their limits, replicas, pool size, service name and the two settings
+below. A value set under `resources`, `autoscaling` or the pool for one of them rolls only that one.
+
+## `- { name: LANCE_BACKGROUND_WORK, value: "false" }`
+
+The rows pods run no timer, backfill or control lane: the catalog's own pods do.
+
+## `- { name: LANCE_ROWS_ADDRESS, value: "{{ include "lance.fullname" . }}-catalog-rows.{{ .Release.Namespace }}.svc:{{ .Values.s...`
+
+Where the catalog passes on a request that reads or rewrites rows. A process without it answers those doors itself, so the
+rows pods must not get it: they would pass each request on to one another.
+
 ## `{{- $_ := include "lance.databaseConnections" $root }}`
 
 Renders nothing. It stops the render when every holder's pool together needs more connections than the Postgres server
@@ -35,7 +51,7 @@ autoscaler's first sync.
 
 ## `{{- include "lance.databaseEnv" (list $root "catalog") | nindent 12 }}`
 
-The catalog's database (ADR 0230) and its pool. The pool holds one connection for each write admitted at once and four more.
+The catalog's database (ADR 0230) and its pool. `lance.databasePool` sizes it for each of the two Deployments.
 A connection must be replaced within the life of the credential it opened with, which `recycleSeconds` bounds. The
 credential is a mounted file, read again at each new connection.
 
@@ -46,9 +62,13 @@ helper.
 
 ## `- { name: LANCE_MAX_CONCURRENT_WRITES, value: {{ $writes | quote }} }`
 
-Each admitted write holds a request thread and buffers up to `catalog.maxBodyBytes`. The render refuses a limit that,
-with the four threads that may wait for a commit turn, would reach `services.catalog.requestThreads`, because reads would
-then wait behind writes.
+Each admitted write holds a request thread. The render refuses a limit that, with the four threads that may wait for a commit
+turn, would reach `services.catalog.requestThreads`, because reads would then wait behind writes.
+
+## `- { name: LANCE_MAX_CONCURRENT_WRITE_BYTES, value: {{ include "lance.maxConcurrentWriteBytes" . | quote }} }`
+
+The memory of the writes admitted at once is bounded by what they count for, their bodies as sent and then their rows
+unpacked, so many small ones may run beside each other and few large ones.
 
 ## `- { name: LANCE_TRASH_GRACE_DAYS, value: {{ hasKey .Values.catalog "trashGraceDays" | ternary .Values.catal...`
 

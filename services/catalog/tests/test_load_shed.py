@@ -1,4 +1,4 @@
-"""The cap on bulk table writes reading their bodies at once: a write over it is answered 429.
+"""The cap on the bulk table writes holding their bodies at once, by number and by bytes: a write over it is answered 429.
 
 A bulk write is known by its route, since the handlers buffer the body whatever its Content-Type says. The tests call
 the middleware as an ASGI app, so one write can be held in flight while a second is sent.
@@ -13,16 +13,21 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader, NumberDataPoint
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from catalog.api import load_shed
 from catalog.api.load_shed import WriteConcurrencyLimitMiddleware
+from catalog.core import write_load
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 
 
 _ARROW = ARROW_STREAM_MEDIA_TYPE.encode()
 
 
-def _scope(method: str, path: str, content_type: bytes | None = None) -> Scope:
-    headers = [(b"content-type", content_type)] if content_type else []
+def _limited(app: ASGIApp, *, max_concurrent: int, max_bytes: int = 1000) -> WriteConcurrencyLimitMiddleware:
+    """`app` behind the limits, whose bytes hold far more writes than a test sends unless it says otherwise."""
+    return WriteConcurrencyLimitMiddleware(app, max_concurrent=max_concurrent, max_bytes=max_bytes)
+
+
+def _scope(method: str, path: str, content_type: bytes | None = None, *, framing: tuple[bytes, bytes] = (b"content-length", b"4")) -> Scope:
+    headers = [framing, *([(b"content-type", content_type)] if content_type else [])]
     return {
         "type": "http",
         "asgi": {"version": "3.0"},
@@ -44,7 +49,7 @@ def _write(path: str = "/v1/table/t/insert") -> Scope:
     return _scope("POST", path, _ARROW)
 
 
-async def _drive(mw: WriteConcurrencyLimitMiddleware, scope: Scope) -> tuple[int, int]:
+async def _drive(mw: WriteConcurrencyLimitMiddleware, scope: Scope, *, pieces: tuple[bytes, ...] = (b"rows",)) -> tuple[int, int]:
     """Send one request through the middleware, and answer its status and how many times its body was read."""
     status = 0
     reads = 0
@@ -52,7 +57,7 @@ async def _drive(mw: WriteConcurrencyLimitMiddleware, scope: Scope) -> tuple[int
     async def receive() -> Message:
         nonlocal reads
         reads += 1
-        return {"type": "http.request", "body": b"rows", "more_body": False}
+        return {"type": "http.request", "body": pieces[reads - 1], "more_body": reads < len(pieces)}
 
     async def send(msg: Message) -> None:
         nonlocal status
@@ -72,7 +77,8 @@ def _reading_app(release: asyncio.Event, entered: asyncio.Event) -> ASGIApp:
     """An app that reads its body first, as every write handler does, and holds an insert until `release` is set."""
 
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
-        await receive()
+        while (await receive())["more_body"]:
+            pass
         if str(scope["path"]).endswith("/insert"):
             entered.set()
             await release.wait()
@@ -98,13 +104,13 @@ def test_a_write_over_the_cap_is_shed_with_429_before_its_body_is_read(monkeypat
     """Both counters exist at 0 from the start, so an alert sees the first shed write as an increase."""
     reader = InMemoryMetricReader()
     meter = MeterProvider(metric_readers=[reader]).get_meter("lance.catalog")
-    monkeypatch.setattr(load_shed, "_writes_shed", meter.create_counter("catalog.writes.shed"))
-    monkeypatch.setattr(load_shed, "_writes_in_flight", meter.create_up_down_counter("catalog.writes.in_flight"))
+    monkeypatch.setattr(write_load, "_writes_shed", meter.create_counter("catalog.writes.shed"))
+    monkeypatch.setattr(write_load, "_writes_in_flight", meter.create_up_down_counter("catalog.writes.in_flight"))
     counted: list[dict[str, int]] = []
 
     async def scenario() -> tuple[tuple[int, int], tuple[int, int]]:
         release, entered = asyncio.Event(), asyncio.Event()
-        mw = WriteConcurrencyLimitMiddleware(_reading_app(release, entered), max_concurrent=1)
+        mw = _limited(_reading_app(release, entered), max_concurrent=1)
         counted.append(_counted(reader))
         seated = asyncio.create_task(_drive(mw, _write("/v1/table/t/insert")))
         await entered.wait()
@@ -119,6 +125,44 @@ def test_a_write_over_the_cap_is_shed_with_429_before_its_body_is_read(monkeypat
         {"catalog.writes.shed": 1, "catalog.writes.in_flight": 1},
         {"catalog.writes.shed": 1, "catalog.writes.in_flight": 0},
     ]
+
+
+def test_a_write_whose_body_would_take_those_held_past_the_bytes_is_shed() -> None:
+    """A body of undeclared length counts as it arrives. The last write shows that the others gave every byte back."""
+
+    def sized(door: str, length: bytes) -> Scope:
+        return _scope("POST", f"/v1/table/t/{door}", _ARROW, framing=(b"content-length", length))
+
+    def chunked(door: str) -> Scope:
+        return _scope("POST", f"/v1/table/t/{door}", _ARROW, framing=(b"transfer-encoding", b"chunked"))
+
+    async def scenario() -> tuple[list[tuple[int, int]], list[tuple[int, int]], tuple[int, int]]:
+        release, entered = asyncio.Event(), asyncio.Event()
+        mw = _limited(_reading_app(release, entered), max_concurrent=8, max_bytes=10)
+        holding = []
+        for scope in (sized("insert", b"4"), chunked("insert"), chunked("insert")):
+            entered.clear()
+            holding.append(asyncio.create_task(_drive(mw, scope, pieces=(b"ab",))))
+            await entered.wait()
+        beside = [
+            await _drive(mw, sized("merge_insert", b"2")),
+            await _drive(mw, sized("merge_insert", b"4")),
+            await _drive(mw, chunked("merge_insert"), pieces=(b"a", b"b", b"c", b"d")),
+        ]
+        release.set()
+        return [await held for held in holding], beside, await _drive(mw, sized("merge_insert", b"10"))
+
+    assert asyncio.run(scenario()) == ([(200, 1)] * 3, [(200, 1), (429, 0), (429, 3)], (200, 1))
+
+
+def test_a_write_alone_is_left_to_the_limit_on_one_body() -> None:
+    """Shed, a body too large for its route would be told to try again, and never that it is too large."""
+
+    async def scenario() -> tuple[int, int]:
+        mw = _limited(_reading_app(asyncio.Event(), asyncio.Event()), max_concurrent=8, max_bytes=3)
+        return await _drive(mw, _scope("POST", "/v1/table/t/create", _ARROW, framing=(b"transfer-encoding", b"chunked")), pieces=(b"ab", b"cd"))
+
+    assert asyncio.run(scenario()) == (200, 2)
 
 
 def test_a_write_not_yet_reading_its_body_holds_no_seat() -> None:
@@ -136,7 +180,7 @@ def test_a_write_not_yet_reading_its_body_holds_no_seat() -> None:
             await receive()
             await _answer(send, 200)
 
-        mw = WriteConcurrencyLimitMiddleware(app, max_concurrent=1)
+        mw = _limited(app, max_concurrent=1)
         refused = asyncio.create_task(_drive(mw, _write("/v1/table/t/insert")))
         await judging.wait()
         served = await _drive(mw, _write("/v1/table/t/merge_insert"))
@@ -160,7 +204,7 @@ def test_a_write_whose_declared_body_fastapi_reads_is_shed_429() -> None:
                 await release.wait()
             return {"rows": len(data)}
 
-        mw = WriteConcurrencyLimitMiddleware(app, max_concurrent=1)
+        mw = _limited(app, max_concurrent=1)
         seated = asyncio.create_task(_drive(mw, _write("/v1/table/held/insert")))
         await entered.wait()
         shed = await _drive(mw, _write("/v1/table/other/insert"))
@@ -174,7 +218,7 @@ def test_metadata_creates_are_not_shed_even_at_capacity() -> None:
     # Creates of a namespace, tag, version or materialized view also end in `/create`, but send a small JSON body.
     async def scenario() -> list[tuple[int, int]]:
         release, entered = asyncio.Event(), asyncio.Event()
-        mw = WriteConcurrencyLimitMiddleware(_reading_app(release, entered), max_concurrent=1)
+        mw = _limited(_reading_app(release, entered), max_concurrent=1)
         seated = asyncio.create_task(_drive(mw, _write("/v1/table/t/insert")))
         await entered.wait()
         codes = [
@@ -200,7 +244,7 @@ def test_metadata_creates_are_not_shed_even_at_capacity() -> None:
 def test_table_create_is_shed_whatever_its_content_type(content_type: bytes | None) -> None:
     async def scenario() -> tuple[int, int]:
         release, entered = asyncio.Event(), asyncio.Event()
-        mw = WriteConcurrencyLimitMiddleware(_reading_app(release, entered), max_concurrent=1)
+        mw = _limited(_reading_app(release, entered), max_concurrent=1)
         seated = asyncio.create_task(_drive(mw, _write("/v1/table/t/insert")))
         await entered.wait()
         shed = await _drive(mw, _scope("POST", "/v1/table/t2/create", content_type))
@@ -212,6 +256,6 @@ def test_table_create_is_shed_whatever_its_content_type(content_type: bytes | No
 
 
 def test_zero_disables_the_limit() -> None:
-    mw = WriteConcurrencyLimitMiddleware(_reading_app(asyncio.Event(), asyncio.Event()), max_concurrent=0)
+    mw = _limited(_reading_app(asyncio.Event(), asyncio.Event()), max_concurrent=0)
 
     assert asyncio.run(_drive(mw, _write("/v1/table/t/merge_insert"))) == (200, 1)

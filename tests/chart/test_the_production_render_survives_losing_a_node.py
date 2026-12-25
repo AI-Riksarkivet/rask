@@ -31,6 +31,7 @@ def test_every_serving_workload_runs_on_two_nodes_and_keeps_one_through_a_drain(
     spread = [("kubernetes.io/hostname", "DoNotSchedule", "Honor", True)]
     assert found == {
         "rask-catalog": (2, [1], spread),
+        "rask-catalog-rows": (2, [1], spread),
         "rask-console": (2, [1], spread),
         "rask-maintenance-worker": (3, [1], spread),
     }

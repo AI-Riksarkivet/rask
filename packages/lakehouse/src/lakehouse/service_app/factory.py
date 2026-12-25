@@ -201,6 +201,7 @@ def build_service_app(
     routers: Sequence[APIRouter] = (),
     inner_middleware: Sequence[Middleware] = (),
     outer_middleware: Sequence[Middleware] = (),
+    undeadlined_middleware: Sequence[Middleware] = (),
     entry_middleware: Sequence[Middleware] = (),
 ) -> FastAPI:
     """Build one lakehouse service's app, with the probes at its root; `ValueError` when two operations share a name.
@@ -213,10 +214,11 @@ def build_service_app(
     3. The request's trace.
     4. `PanicCatcherMiddleware`, which answers a native library's panic.
     5. `StoreOutageMiddleware`, which answers an object store that is out or full.
-    6. `RequestDeadlineMiddleware`. A door that runs on past its deadline still holds what `outer_middleware` gave it.
-    7. `outer_middleware`.
-    8. `BodySizeLimitMiddleware`.
-    9. `inner_middleware`.
+    6. `undeadlined_middleware`. It may pass a request on to a process whose own deadline and limits judge it.
+    7. `RequestDeadlineMiddleware`. A door that runs on past its deadline still holds what `outer_middleware` gave it.
+    8. `outer_middleware`.
+    9. `BodySizeLimitMiddleware`.
+    10. `inner_middleware`.
 
     Args:
         title: The service's name in its schema.
@@ -235,6 +237,7 @@ def build_service_app(
         routers: The service's routers.
         inner_middleware: Pure ASGI layers inside every other, outermost last.
         outer_middleware: Layers between the deadline and the body limit, outermost last.
+        undeadlined_middleware: Layers between the store's outage answer and the deadline, outermost last. Each bounds its own wait.
         entry_middleware: Layers around the app's entry point, outermost first.
     """
     setup_logging()
@@ -263,6 +266,8 @@ def build_service_app(
     for layer in outer_middleware:
         app.add_middleware(layer.cls, *layer.args, **layer.kwargs)
     app.add_middleware(RequestDeadlineMiddleware, seconds=request_deadline_seconds, log=log)
+    for layer in undeadlined_middleware:
+        app.add_middleware(layer.cls, *layer.args, **layer.kwargs)
     app.add_middleware(StoreOutageMiddleware, log=log)
     app.add_middleware(PanicCatcherMiddleware, log=log)
     _trace_every_request(app)

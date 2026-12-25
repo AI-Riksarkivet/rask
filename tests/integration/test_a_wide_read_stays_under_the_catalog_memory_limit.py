@@ -6,10 +6,6 @@ refused, so the largest answer the door serves is measured.
 """
 
 import os
-import socket
-import subprocess
-import sys
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -23,6 +19,7 @@ import pytest
 from lance_namespace import CreateNamespaceRequest, DeclareTableRequest, connect
 
 from catalog.services.warehouses import ensure_catalog_row
+from tests.live_process import catalog_process
 
 
 #: The catalog's memory limit in `chart/values.yaml`, 640Mi.
@@ -60,9 +57,6 @@ def wide_store(moto_url: str) -> str:
 @pytest.fixture
 def catalog(wide_store: str, tmp_path: Path) -> Iterator[tuple[str, int]]:
     """A real catalog process on one CPU: its URL and its process id."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
     env = {key: value for key, value in os.environ.items() if not key.startswith(("AWS_", "OTEL_", "LANCE_"))} | {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": f"s3://{_BUCKET}",
@@ -73,27 +67,8 @@ def catalog(wide_store: str, tmp_path: Path) -> Iterator[tuple[str, int]]:
         "RASK_FGA_ENABLED": "false",
         "RASK_INSECURE_ALLOW_UNAUTHENTICATED": "true",
     }
-    log = (tmp_path / "catalog.log").open("w")
-    command = [sys.executable, "-m", "uvicorn", "catalog.main:app", "--port", str(port), "--log-level", "warning"]
-    # The chart starts the catalog with these arguments (`rask.headerLimitArgs`).
-    process = subprocess.Popen([*command, "--http=h11", "--h11-max-incomplete-event-size=65536"], env=env, stdout=log, stderr=log)
-    # Pinned before the process imports Lance, so every thread Lance starts has one CPU.
-    os.sched_setaffinity(process.pid, {min(os.sched_getaffinity(0))})
-    try:
-        deadline = time.monotonic() + 60
-        while True:
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=1).close()
-                break
-            except OSError:
-                if process.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError(f"the catalog did not start: {(tmp_path / 'catalog.log').read_text()[-2000:]}") from None
-                time.sleep(0.2)
-        yield f"http://127.0.0.1:{port}", process.pid
-    finally:
-        process.terminate()
-        process.wait(timeout=30)
-        log.close()
+    with catalog_process(tmp_path / "catalog.log", env, cpus={min(os.sched_getaffinity(0))}) as (address, pid):
+        yield f"http://{address}", pid
 
 
 def _hwm_kb(pid: int) -> int:

@@ -68,7 +68,10 @@ EXPECTED: Final[dict[str, dict[str, frozenset[str]]]] = {
     "database-issuer": {"store": frozenset({"eso"}), "pods": frozenset({_PROVISION})},
     # Each database credential is issued under its consumer's own identity. The migration Job reads its own from the store,
     # and no Kubernetes Secret holds it.
-    "database/creds/rask-catalog": {"store": frozenset({"catalog", "ESO as rask-sa-catalog"}), "pods": frozenset({"Deployment/rask-catalog"})},
+    "database/creds/rask-catalog": {
+        "store": frozenset({"catalog", "ESO as rask-sa-catalog"}),
+        "pods": frozenset({"Deployment/rask-catalog", "Deployment/rask-catalog-rows"}),
+    },
     "database/creds/rask-migrator": {"store": frozenset({"database-migrator"})},
     "database/creds/rask-maintenance": {
         "store": frozenset({"maintenance", "ESO as rask-sa-maintenance"}),
@@ -431,7 +434,8 @@ def test_a_private_ca_named_for_the_platform_store_reaches_every_reader_of_it() 
             )
     mounted = ("/etc/rask/secret-store-ca/ca.crt", ["/etc/rask/secret-store-ca"], [{"name": "platform-ca", "items": [{"key": "bundle.pem", "path": "ca.crt"}]}])
 
-    assert readers == dict.fromkeys(("Deployment/rask-catalog", "Deployment/rask-maintenance-worker", "Job/rask-catalog-migrate-r1"), mounted)
+    reading = ("Deployment/rask-catalog", "Deployment/rask-catalog-rows", "Deployment/rask-maintenance-worker", "Job/rask-catalog-migrate-r1")
+    assert readers == dict.fromkeys(reading, mounted)
     assert secret_store["spec"]["provider"]["vault"].get("caProvider") == {"type": "ConfigMap", "name": "platform-ca", "key": "bundle.pem"}
 
 

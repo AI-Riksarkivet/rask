@@ -146,7 +146,7 @@ and its three base roles and the issuer `postgres.catalog.roles` (`rask_migrator
 `rask_issuer`) with the statements
 [OPERATORS.md](../OPERATORS.md) § 9 lists; the release's migration Job applies the schema, and a catalog pod refuses to
 start against a schema behind or ahead of its image. Under the production NetworkPolicy, `postgres.egress` admits the
-pods that dial it (the catalog, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA). It
+pods that dial it (the catalog, its rows pods, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA). It
 must serve TLS with a certificate valid for `postgres.externalHost`: the catalog, maintenance and the migration Job dial
 it `verify-full`, against the image's trust store or the CA `postgres.tls.ca` names, and the chart's own OpenFGA, while
 the chart runs it, against its image's. Its availability and backups are the platform's.
@@ -317,7 +317,9 @@ address, token, scrape job, alert or network peer (ADR 0189).
 
 `make k3s-up` runs `helm upgrade --install rask ./chart --wait --reset-values` with the values git declares. The chart deploys:
 
-- **the lakehouse** — catalog and maintenance. No client is rendered here.
+- **the lakehouse** — catalog and maintenance. No client is rendered here. The catalog runs as two Deployments of one image:
+  `<release>-catalog`, and `<release>-catalog-rows`, to which it passes each request that reads or rewrites rows
+  ([ADR 0239](../adr/0239-the-doors-that-read-or-rewrite-rows-run-in-pods-of-their-own.md)).
 - **the console** (`templates/console.yaml`, `console.enabled`), the lakehouse's own UI
   ([ADR 0193](../adr/0193-the-inbox-is-retired-and-the-console-joins-the-product.md)): the Deployment and Service
   `rask-console` serving the `web-console` image on `console.port`, its ServiceAccount `rask-sa-console` with no token

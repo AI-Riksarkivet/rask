@@ -435,13 +435,28 @@ groups:
         annotations:
           summary: "The catalog has shed writes for 15 minutes: it is over its write-concurrency capacity"
           description: >-
-            The catalog has answered bulk Arrow IPC writes 429 for 15 minutes, which is its limit on writes at once.
-            Scale the catalog's replicas or raise LANCE_MAX_CONCURRENT_WRITES, and watch the pods' memory: each write
-            buffers up to 256 MiB. Runbook: docs/runbooks/RUNBOOK-oncall.md
+            The catalog has answered bulk Arrow IPC writes 429 for 15 minutes, since they reached a limit on the writes one
+            rows pod admits at once. Add rows pods (autoscaling.catalogRows), or raise the limit:
+            catalog.maxConcurrentWrites for many small writes, catalog.maxConcurrentWriteBytes together with
+            resources.catalogRows for large ones. Runbook: docs/runbooks/RUNBOOK-oncall.md
+
+      # `max`: one catalog pod that cannot reach the rows pods is that pod's network; all of them at 0 is the rows pods.
+      - alert: CatalogRowsPodsNotAnswering
+        expr: max(dependency_answering{service_name="catalog", dependency="rows"}) == 0
+        for: 5m
+        labels:
+          severity: critical
+          service: catalog
+        annotations:
+          summary: "No catalog pod has had an answer from the rows pods for 5m"
+          description: >-
+            Every catalog pod has read the rows pods (`catalog-rows`) as not answering for 5 minutes. The doors that read
+            or rewrite rows fail; permission checks, metadata and commits of files a client wrote go on.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#the-rows-pods-do-not-answer
 
       # A database that refuses connections fails a request at once and times out no wait: readiness reports that one.
       - alert: CatalogDatabasePoolExhausted
-        expr: sum(increase(db_client_connection_timeouts_total{service_name="catalog"}[5m])) > 0
+        expr: sum(increase(db_client_connection_timeouts_total{service_name=~"catalog|catalog-rows"}[5m])) > 0
         for: 10m
         labels:
           severity: critical

@@ -106,7 +106,7 @@ window_state() {
   revision="$(kubectl get deploy "$deploy" -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')"
   current="$(kubectl get rs -o jsonpath="{range .items[?(@.metadata.ownerReferences[0].name==\"$deploy\")]}{.metadata.annotations.deployment\.kubernetes\.io/revision} {.metadata.labels.pod-template-hash}{\"\n\"}{end}" | awk -v r="$revision" '$1 == r {print $2}')"
   [ -n "$current" ] || { echo "!! $deploy names revision $revision and no ReplicaSet of it" >&2; return 1; }
-  stale="$(kubectl get pods -o jsonpath="{range .items[?(@.metadata.ownerReferences[0].kind==\"ReplicaSet\")]}{.metadata.ownerReferences[0].name} {.metadata.labels.pod-template-hash}{\"\n\"}{end}" | awk -v d="$deploy-" -v h="$current" 'index($1, d) == 1 && $2 != h')"
+  stale="$(kubectl get pods -o jsonpath="{range .items[?(@.metadata.ownerReferences[0].kind==\"ReplicaSet\")]}{.metadata.ownerReferences[0].name} {.metadata.labels.pod-template-hash}{\"\n\"}{end}" | awk -v d="$deploy-" -v h="$current" '$1 == d $2 && $2 != h')"
   [ -z "$stale" ] || { echo "!! pods of $deploy from before the window still run: $stale" >&2; return 1; }
 }
 
@@ -115,23 +115,26 @@ window_state() {
 # A session lives for `vending.ttlSeconds`, or for the store's shortest session if that is longer, since a store may
 # lengthen a shorter request (STORE_MIN_SESSION_SECONDS, 900 s on AWS STS and RustFS 1.0.3).
 #
-# The wait counts from when the last old pod stopped. The Deployment's Progressing condition turns to
+# The wait counts from when the last old pod of the catalog and of its rows Deployment stopped. A Deployment's Progressing condition turns to
 # NewReplicaSetAvailable after the old pods were scaled down, and each stops within its termination grace. If the rollout
 # has not completed, the wait counts from now, because window_state has already found no old pod.
 vended_expired() {
-  local deploy="$RELEASE-catalog" ttl floor="${STORE_MIN_SESSION_SECONDS:-900}" grace life reason updated anchor until now
+  local deploy="$RELEASE-catalog" ttl floor="${STORE_MIN_SESSION_SECONDS:-900}" grace life reason updated stopped anchor=0 until now
   ttl="$(kubectl get deploy "$deploy" -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="LANCE_VENDING_TTL_SECONDS")].value}')"
   [ -n "$ttl" ] || { echo "!! $deploy names no LANCE_VENDING_TTL_SECONDS" >&2; return 1; }
   grace="$(kubectl get deploy "$deploy" -o jsonpath='{.spec.template.spec.terminationGracePeriodSeconds}')"
   life=$((ttl > floor ? ttl : floor))
-  reason="$(kubectl get deploy "$deploy" -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}')"
-  updated="$(kubectl get deploy "$deploy" -o jsonpath='{.status.conditions[?(@.type=="Progressing")].lastUpdateTime}')"
   now="$(date +%s)"
-  if [ "$reason" = NewReplicaSetAvailable ] && [ -n "$updated" ]; then
-    anchor=$(($(date -d "$updated" +%s) + ${grace:-30}))
-  else
-    anchor="$now"
-  fi
+  for deploy in "$RELEASE-catalog" "$RELEASE-catalog-rows"; do
+    reason="$(kubectl get deploy "$deploy" -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}')"
+    updated="$(kubectl get deploy "$deploy" -o jsonpath='{.status.conditions[?(@.type=="Progressing")].lastUpdateTime}')"
+    if [ "$reason" = NewReplicaSetAvailable ] && [ -n "$updated" ]; then
+      stopped=$(($(date -d "$updated" +%s) + ${grace:-30}))
+    else
+      stopped="$now"
+    fi
+    anchor=$((stopped > anchor ? stopped : anchor))
+  done
   until=$((anchor + life))
   if [ "$now" -lt "$until" ]; then
     echo "==> waiting $((until - now)) s for every credential vended before the window to expire (vending.ttlSeconds $ttl, the store's shortest session $floor s)"
@@ -141,6 +144,7 @@ vended_expired() {
 
 window_rolled() {
   window_state catalog LANCE_MAINTENANCE_READ_ONLY
+  window_state catalog-rows LANCE_MAINTENANCE_READ_ONLY
   window_state maintenance-worker MAINTENANCE_READ_ONLY
 }
 

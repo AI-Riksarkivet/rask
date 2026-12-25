@@ -88,9 +88,10 @@ dashboards *Processes* and *Commits* draw them.
 
 ### How much memory a request takes
 
-The catalog runs reads, updates and merges in its own process, so the size of a row decides what one request can do. An
-`update`, a `merge_insert` or a condition may take a third of the catalog's memory limit
-(`resources.catalog.limits.memory`), or of 1 GiB where there is no limit, so a higher limit admits larger ones. A query's
+The doors that read or rewrite rows run in pods of their own, `<release>-catalog-rows` (ADR 0239), so the size of a row
+decides what one request can do there and nothing in the catalog's other pods. An `update`, a `merge_insert` or a condition
+may take a third of the rows pods' memory limit (`resources.catalogRows.limits.memory`), or of 1 GiB where there is no
+limit, so a higher limit admits larger ones. A query's
 answer may take `catalog.queryMaxResponseMb`. A request over either is refused 400, with the number of rows that fit where
 fewer would.
 
@@ -104,8 +105,55 @@ fewer would.
 - **A merge holds the rows it is sent about five times**, so one of more than about a fifteenth of the memory limit is refused,
   whatever the size of a row.
 - **Work that does not fit runs on the caller's own compute**, with the credential the catalog vends.
-- **The budget is one request's.** Several heavy requests at once can still exceed the pod, and Kubernetes then ends it. Set
-  the limit for as many of them as you expect together, and read `process.memory.usage` to see how near they come.
+- **The budget is one request's.** Several heavy requests at once can still exceed a rows pod, and Kubernetes then ends it
+  and every request it was answering. Permission checks, metadata and the commits of files a client wrote go on.
+- **The commit of files a client wrote runs in the catalog's own pods**, and may take a third of their limit
+  (`resources.catalog.limits.memory`): 8 bytes for each key it writes and 40 for each row it moves. At the default 640 MiB
+  that is about 27.9 million keys or 5.59 million moved rows. A larger commit is refused 400 with `rows_that_fit`: commit
+  fewer rows at a time, or raise that limit.
+
+**What a caller sees when a rows pod is ended.** 503 code 17 where nothing can have been written or sending again is safe. A
+read, a request that reached no rows pod and a write whose body had not been taken whole are told `Retry-After: 5`. A write
+with an `Idempotency-Key` that was lost is told `Retry-After: 60`: the ended attempt holds its key that long, and the request
+sent again earlier is refused 409. Any other write is answered 500 code 18: it may have landed, so read the table before
+sending it again. So is a create with `mode=Overwrite`, even with a key: read the table, then send it under a new key. An
+answer that had begun ends with its connection.
+
+**Sizing the two.** The smallest limit, in steps of 128 MiB, under which a catalog process ended the request well three times
+in a row (measured with 2 CPUs; a pod on the development estate rests about 60 MiB higher than the process measured):
+
+| What it runs | Limit | Peak |
+| --- | --- | --- |
+| nothing (1 CPU) | 384 MiB | 278 MiB |
+| 32 describes at once | 512 MiB (none smaller tried) | 291 MiB |
+| one query answering 15 MiB (1 CPU) | 384 MiB | 292 MiB |
+| eight such queries at once (1 CPU) | 512 MiB | 426 MiB |
+| one insert of 64 MiB (1 CPU) | 640 MiB | 552 MiB |
+| one insert of 128 MiB (1 CPU) | 896 MiB | 789 MiB |
+| one insert of 256 MiB | 1408 MiB | 1299 MiB |
+| two inserts of 256 MiB at once | 2304 MiB | 2262 MiB |
+| those two and eight queries | 2560 MiB | 2541 MiB |
+| an update of as many 1 MB rows as the limit admits (1 CPU) | 512 MiB | 471 MiB |
+
+- **The rows pods** (`resources.catalogRows`) are filled by inserts. A rows pod admits `catalog.maxConcurrentWrites` of them
+  at once (8), which together count for at most `catalog.maxConcurrentWriteBytes` (512 MiB). A write counts for its body as
+  it is sent, or for what has arrived where it declares no length, and from just before its rows are unpacked for what they
+  take unpacked and cast to the table's types, which is more for a compressed body or for rows a cast makes larger. Rows that
+  share one value count for it once each. Beside its values a write counts 512 bytes for each column of each record batch,
+  nested ones too, and 90 for each blob, a quarter more for the rows of a merge, and for JSON a quarter more than its text and
+  what its costliest value holds. A write that would pass either limit is answered 429 with `Retry-After` and has changed
+  nothing. In memory a write takes up to about four times what it counts for (measured with eight at once: 2.0 times for
+  uncompressed creates, 1.1 for zstd ones, 2.6 to 3.6 for compressed inserts whose cast doubles them; one at a time over some
+  fifty kinds of rows: at most 4.4). So the memory limit must hold 768 MiB, for the process with its caches full, plus 4 ×
+  `catalog.maxConcurrentWriteBytes`: 2816 MiB at the defaults, under a limit of 3 GiB. The render refuses a smaller limit, one
+  not in `Mi` or `Gi`, and a `maxConcurrentWriteBytes` below `catalog.maxBodyBytes`.
+- **One JSON value is taken by what is in it more than by its length.** To store it Lance builds every object, array and
+  element in memory, up to 560 bytes for each byte of text (`[{},{},…]`, pylance 15.0.0), so a value counts for each of them
+  beside twice its text. One that counts for more than `catalog.maxBodyBytes` is refused 400: at the defaults one of more than
+  about 500,000 objects, 1 million arrays, 3 million numbers or 128 MiB of text. Split it over rows, or keep it as text.
+- **The catalog's own pods** (`resources.catalog`) are filled by their caches, which take up to 40 % of the limit
+  (`catalog.lanceCache`) and reach their full size from 960 MiB.
+- **More replicas of either** need more database connections: § 9.
 
 ## 2 · What git declares: the estate in the chart, the tenants as resources
 
@@ -827,10 +875,9 @@ lease has passed (`catalog_events_owed_oldest_intended_age_seconds`, alert `Cata
 `DELETE /management/v1/events-owed/{event_id}` (the estate's `can_replay_parked_events`) or with Remove on the
 console's Events page, which takes it off the refused list and clears `CatalogEventsRefused`. A write's announcement is a
 row the catalog owes the bus too, written right after its Lance commit. Neither may create or alter anything. Size the server's connection
-limit for `postgres.catalog.pool.size` connections a catalog replica (by default `catalog.maxConcurrentWrites` + 4:
-each write admitted at once announces through the database after its commit, and a pool smaller than the writes
-admitted at once queues them, measured at 16 concurrent inserts as about 80 ms more on the median at 4 connections than at
-20) and `postgres.catalog.pool.maintenanceSize` (one) a
+limit for `postgres.catalog.pool.size` connections a catalog replica (6), `postgres.catalog.pool.rowsSize` a rows replica
+(5; eight clients inserting and eight creating tables at once took no longer than on 8 connections, since a write holds one
+for moments) and `postgres.catalog.pool.maintenanceSize` (one) a
 maintenance replica, a readiness login of each pod beside them, one for each catalog timer whose tick a replica runs
 (nine at most, each held while its tick runs: the timer's session lock, `<application name>-lock` in
 `pg_stat_activity`), and one for each running migration Job. A pooler in front of the server must give the catalog
@@ -962,6 +1009,8 @@ refuses every schema ahead of it), refuses to start, as below, until a release a
 **The previous release's pods serve against the new schema until they are replaced.** The Job and the Deployments are
 applied together, a new pod waits in its init step for the schema, and the replicas already running keep serving
 (`maxUnavailable: 0`) against the schema the Job applied, since a running pod checks its revision only when it started.
+The upgrade that first brings the rows pods is the exception: until one of them is Ready, the row doors answer 503 with
+`Retry-After: 5`, and on a cluster that cannot place them they stay so (`CatalogRowsPodsNotAnswering`).
 Every revision therefore follows the expand/contract rule of
 [ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) § 11: the previous image stays correct for its
 reads and writes until its pods are gone, and what it stopped needing is removed one release later. A revision that

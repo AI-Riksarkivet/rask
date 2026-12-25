@@ -84,7 +84,7 @@ spec:
   egress: {{- include "lance.egressRules" (list "networkPolicy.extraEgress" . "the external backend the rule is for") | nindent 4 }}
 {{- end }}
 ---
-# A new guarded store must be left out here too.
+# A pod with a client list of its own must be left out here too.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -93,7 +93,7 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-      - { key: app.kubernetes.io/component, operator: NotIn, values: [openbao, postgres, rustfs, nats, authorization-controller] }
+      - { key: app.kubernetes.io/component, operator: NotIn, values: [openbao, postgres, rustfs, nats, authorization-controller, catalog-rows] }
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -147,7 +147,7 @@ spec:
               - key: app.kubernetes.io/component
                 operator: In
                 values:
-                  {{- range (concat (include "lance.fgaWriters" . | splitList " ") (list "openfga-model")) }}
+                  {{- range (append (include "lance.catalogComponents" . | fromJsonArray) "openfga-model") }}
                   - {{ . }}
                   {{- end }}
       ports:
@@ -208,6 +208,23 @@ spec:
         {{- end }}
       ports:
         - { protocol: TCP, port: {{ .Values.objectStore.port }} }
+---
+# The rows pods answer what the catalog passes on and nobody else. The kubelet's probes come from the node.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "lance.fullname" . }}-catalog-rows
+  labels: {{- include "lance.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/component: catalog-rows, app.kubernetes.io/instance: {{ .Release.Name }} }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: catalog, app.kubernetes.io/instance: {{ .Release.Name }} }
+      ports:
+        - { protocol: TCP, port: {{ .Values.services.catalog.port }} }
 ---
 # A published port accepts any source, because the Gateway's pods run in a namespace the chart does not know. The catalog
 # authenticates each request itself.

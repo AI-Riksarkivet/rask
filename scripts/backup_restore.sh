@@ -20,6 +20,7 @@ SEED=(uv run --no-sync python tests/e2e-py/upgrade_from_previous.py)
 CLIENT=(uv run --no-sync python tests/e2e-py/backup_restore.py)
 DEX=http://rask-dex:5556/dex
 CATALOG_COMPONENT=app.kubernetes.io/component=catalog
+ROWS_COMPONENT=app.kubernetes.io/component=catalog-rows
 MAINTENANCE_COMPONENT=app.kubernetes.io/component=maintenance-worker
 BACKUP="$WORK/backup"
 export LANCE_E2E_CREDENTIALS="$WORK/credentials"
@@ -43,6 +44,7 @@ window() {
     return 1
   fi
   settled "$RELEASE-catalog" "$CATALOG_COMPONENT"
+  settled "$RELEASE-catalog-rows" "$ROWS_COMPONENT"
   settled "$RELEASE-maintenance-worker" "$MAINTENANCE_COMPONENT"
   echo "==> readOnlyWindow=$1 rolled out in $(since "$t0") s"
 }
@@ -174,7 +176,7 @@ verify() {
   audit_line "$MAINTENANCE_COMPONENT" "$(cat "$WORK/restored-at")" "$WORK/audit-after.log"
   "${CLIENT[@]}" audits --before "$WORK/audit-before.log" --after "$WORK/audit-after.log"
   # shellcheck disable=SC2046 # one pod name per word
-  held_errors "$(cat "$WORK/rolled-at")" $(pods "$CATALOG_COMPONENT") $(pods "$MAINTENANCE_COMPONENT")
+  held_errors "$(cat "$WORK/rolled-at")" $(pods "$CATALOG_COMPONENT") $(pods "$ROWS_COMPONENT") $(pods "$MAINTENANCE_COMPONENT")
   echo "==> no restored pod logged an error"
   echo "==> verified in $(since "$t0") s"
 }

@@ -7,7 +7,7 @@ size (pyarrow 25.0.0).
 
 import struct
 from collections import Counter
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 
 import pyarrow as pa
@@ -19,6 +19,10 @@ ARROW_STREAM_MEDIA_TYPE = "application/vnd.apache.arrow.stream"
 #: The most values one byte can carry, a boolean costing one bit. Types that store nothing per value (null, an empty
 #: struct) can declare any count: 224 bytes of nulls declare a million rows.
 _VALUES_PER_BYTE = 8
+
+#: What an array counts for beside its values: a quarter of the 2 KB that decoding and writing one takes, however few it
+#: holds (pyarrow 26.0.1, pylance 15.0.0).
+_COUNTED_PER_ARRAY = 512
 
 #: The `MessageHeader` members read below (Arrow format/Message.fbs, apache-arrow-25.0.0).
 _DICTIONARY_BATCH = 2
@@ -52,7 +56,7 @@ def encode_arrow_stream(table: pa.Table) -> bytes:
     return bytes(sink.getvalue())
 
 
-def decode_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
+def decode_arrow_body(data: bytes, *, max_bytes: int, before_decoding: Callable[[int], None] | None = None) -> pa.Table:
     """A caller's Arrow IPC stream as a table, validated in full. An IPC file is refused.
 
     The stream must be the whole body: bytes after its end are refused, because the reader would drop them silently.
@@ -60,6 +64,7 @@ def decode_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
     Args:
         data: The request body.
         max_bytes: The limit on the body, also once its buffers inflate.
+        before_decoding: Called with the bytes the rows take once inflated, before any is. What it raises passes through.
 
     Raises:
         TypeError: `data` is not bytes, or `max_bytes` is not an int.
@@ -70,7 +75,10 @@ def decode_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
     _require_bytes(data)
     _require_cap(max_bytes)
     with _refused_as_arrow_body_error():
-        _refuse_what_its_bytes_cannot_carry(data, max_bytes=max_bytes)
+        size = _size_once_inflated(data, max_bytes=max_bytes)
+    if before_decoding is not None:
+        before_decoding(size)
+    with _refused_as_arrow_body_error():
         source = pa.BufferReader(data)
         table = _validated(pa.ipc.open_stream(source, options=_aligned_as_lance_reads_it()).read_all())
         if (unread := len(data) - source.tell()) > 0:
@@ -78,8 +86,10 @@ def decode_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
         return table
 
 
-def _refuse_what_its_bytes_cannot_carry(data: bytes, *, max_bytes: int) -> None:
-    """Refuse a body over `max_bytes` once inflated, a negative count, or more values at a field than its bytes can carry.
+def _size_once_inflated(data: bytes, *, max_bytes: int) -> int:
+    """How many bytes a body takes once inflated, its arrays counted too: a batch of one row has one for every column.
+
+    It refuses one over `max_bytes`, a negative count, and more values at a field than the body's bytes can carry.
 
     It reads only metadata and length prefixes, before any batch is decoded, because decoding is what costs: a 51 KB zstd
     body can take 1.6 GB. Counts are summed per field over every batch, so many small batches do not escape the limit, and
@@ -91,7 +101,7 @@ def _refuse_what_its_bytes_cannot_carry(data: bytes, *, max_bytes: int) -> None:
     if inflated > max_bytes:
         raise ArrowBodyTooLargeError(f"the body is {inflated:,} bytes, over the {max_bytes:,}-byte limit on a body")
     declared: Counter[tuple[int | None, int]] = Counter()
-    held = 0
+    held = arrays = 0
     for metadata, body in _stream_messages(data):
         carried = _batch_in(metadata)
         if carried is None:
@@ -109,6 +119,12 @@ def _refuse_what_its_bytes_cannot_carry(data: bytes, *, max_bytes: int) -> None:
         ceiling = _VALUES_PER_BYTE * inflated
         rows = _scalar(metadata, batch, 0, fmt="<q")
         nodes = [_read(metadata, "<q", at) for at in _vector(metadata, batch, 1, width=_FIELD_NODE_WIDTH)]
+        arrays += len(nodes)
+        if (size := max(inflated, held) + arrays * _COUNTED_PER_ARRAY) > max_bytes:
+            raise ArrowBodyTooLargeError(
+                f"the body takes at least {size:,} bytes with its {arrays:,} arrays, one for each column of each record batch, over the {max_bytes:,}-byte"
+                " limit on a body; send fewer and larger batches"
+            )
         for field, count in ((-1, rows), *enumerate(nodes)):
             if count < 0:
                 raise ArrowBodyError(f"a batch declares a negative count ({count})")
@@ -118,6 +134,7 @@ def _refuse_what_its_bytes_cannot_carry(data: bytes, *, max_bytes: int) -> None:
                     f"the body declares {declared[dictionary, field]:,} values at one field, and its {inflated:,} bytes can carry at most"
                     f" {ceiling:,} values: a type that stores data per value costs at least one bit for each"
                 )
+    return max(inflated, held) + arrays * _COUNTED_PER_ARRAY
 
 
 def _stored_lengths(metadata: bytes, batch: int) -> int:

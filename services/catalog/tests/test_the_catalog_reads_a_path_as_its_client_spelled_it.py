@@ -58,3 +58,5 @@ def test_a_path_under_the_public_prefix_reaches_routing_as_it_does_without_it(se
     spelled = _spelled(segments)
 
     assert _routed_path(PREFIX + spelled, PREFIX) == _routed_path(spelled, PREFIX)
+    assert _routed_path(PREFIX + spelled + "/", PREFIX) == _routed_path(spelled, PREFIX)
+    assert _routed_path(PREFIX + "/", PREFIX) == "/"

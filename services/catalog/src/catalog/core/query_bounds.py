@@ -1,4 +1,4 @@
-"""Refuses a query whose answer could exhaust the process, before Lance sees it."""
+"""Refuses a query whose answer, or a commit whose rows, could exhaust the process."""
 
 from typing import Final
 
@@ -8,7 +8,7 @@ from lance_namespace import AnalyzeTableQueryPlanRequest, InvalidInputError, Que
 from lance_namespace_urllib3_client.models import QueryTableRequestColumns
 
 from catalog.core.lance_refusals import caller_query
-from catalog.core.scan_bounds import columns_named_in, row_width
+from catalog.core.scan_bounds import columns_named_in, request_budget_bytes, row_width
 from lakehouse.problems.ns_errors import ProblemExtensions
 
 
@@ -17,6 +17,7 @@ __all__ = [
     "TooManyRowsError",
     "find_the_skipped_rows_too",
     "refuse_an_unbounded_result",
+    "refuse_rows_past_the_budget",
 ]
 
 
@@ -26,6 +27,18 @@ class TooManyRowsError(ProblemExtensions, InvalidInputError):
     def __init__(self, message: str, *, rows_that_fit: int) -> None:
         super().__init__(message)
         self.extensions = {"rows_that_fit": rows_that_fit}
+
+
+def refuse_rows_past_the_budget(rows: int, row_bytes: int, *, asked: str) -> None:
+    """Refuse a commit of `rows` rows when judging it holds `row_bytes` for each and that is more than one request may take.
+
+    `asked` begins the refusal and says what the commit does.
+
+    Raises:
+        TooManyRowsError: Fewer rows would fit.
+    """
+    if rows > (fits := request_budget_bytes() // row_bytes):
+        raise TooManyRowsError(f"{asked}, and one commit is judged over at most {fits:,} rows here; commit at most {fits:,} rows at a time", rows_that_fit=fits)
 
 
 #: Lance takes `k` and `offset` as u32 and raises `OverflowError` past it.

@@ -39,8 +39,8 @@ def client(real_ns_client: TestClient, tmp_path: Path, monkeypatch: pytest.Monke
     return real_ns_client
 
 
-def _sent(client: TestClient, door: str, rows: pa.Table) -> httpx2.Response:
-    return client.post(f"{_TABLE}/{door}", content=encode_arrow_stream(rows), headers={"content-type": ARROW_STREAM_MEDIA_TYPE})
+def _sent(client: TestClient, door: str, rows: pa.Table, *, table: str = "films") -> httpx2.Response:
+    return client.post(f"/v1/table/lance_catalog$db${table}/{door}", content=encode_arrow_stream(rows), headers={"content-type": ARROW_STREAM_MEDIA_TYPE})
 
 
 def _update(client: TestClient, rows: int) -> httpx2.Response:
@@ -55,20 +55,33 @@ def _merge_labels(client: TestClient, rows: int) -> httpx2.Response:
     return _sent(client, _UPDATE_ALL, _films(rows).drop_columns(["film"]))
 
 
+def _merge_flags(client: TestClient, rows: int) -> httpx2.Response:
+    """Rows of a key and 72 booleans, 17 bytes each."""
+    flags = pa.table({"id": pa.array(range(rows), pa.int64())} | {f"b{column}": pa.array([True] * rows) for column in range(72)})
+    _sent(client, "create?mode=ExistOk", flags[:1], table="flags")
+    return _sent(client, _UPDATE_ALL, flags, table="flags")
+
+
+_FILM_ADVICE = "Column 'film' holds most of a row; a blob column holds such values better"
+
+
 @pytest.mark.parametrize(
-    ("change", "fits"),
+    ("change", "asked", "fits", "advice"),
     [
-        pytest.param(_update, 17, id="an-update-reads-every-column"),
-        pytest.param(_merge_whole_rows, 10, id="a-merge-holds-the-rows-it-was-sent"),
-        pytest.param(_merge_labels, 17, id="a-merge-reads-the-columns-it-was-not-sent"),
+        pytest.param(_update, _ROWS, 17, _FILM_ADVICE, id="an-update-reads-every-column"),
+        pytest.param(_merge_whole_rows, _ROWS, 10, _FILM_ADVICE, id="a-merge-holds-the-rows-it-was-sent"),
+        pytest.param(_merge_labels, _ROWS, 17, _FILM_ADVICE, id="a-merge-reads-the-columns-it-was-not-sent"),
+        pytest.param(_merge_flags, 8_000, 6_168, "about 17 bytes", id="a-merge-of-values-smaller-than-a-byte"),
     ],
 )
-def test_a_rewrite_of_too_many_large_rows_is_told_how_many_fit(client: TestClient, change: Callable[[TestClient, int], httpx2.Response], fits: int) -> None:
-    refused = change(client, _ROWS)
+def test_a_rewrite_of_too_many_large_rows_is_told_how_many_fit(
+    client: TestClient, change: Callable[[TestClient, int], httpx2.Response], asked: int, fits: int, advice: str
+) -> None:
+    refused = change(client, asked)
 
     problem = refused.json()
     assert (refused.status_code, problem.get("code"), problem.get("rows_that_fit")) == (400, 13, fits), refused.text
-    assert "Column 'film' holds most of a row; a blob column holds such values better" in problem["detail"]
+    assert advice in problem["detail"]
     assert [change(client, rows).status_code for rows in (fits + 1, fits)] == [400, 200]
 
 

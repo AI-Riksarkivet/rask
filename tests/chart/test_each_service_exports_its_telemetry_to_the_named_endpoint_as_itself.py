@@ -64,7 +64,7 @@ def test_every_instrumented_process_exports_to_the_named_endpoint_with_its_own_p
             )
 
     assert found == dict.fromkeys(
-        ("Deployment/rask-catalog/catalog", "Deployment/rask-maintenance-worker/worker"),
+        ("Deployment/rask-catalog/catalog", "Deployment/rask-catalog-rows/catalog", "Deployment/rask-maintenance-worker/worker"),
         (_ENDPOINT, "rask_service_account", [_AUDIENCE], "WARNING", _SDK),
     )
 
@@ -92,7 +92,7 @@ def test_each_image_that_exports_names_its_own_build_as_the_version_and_sends_at
     }
     exporting = _exporting(lakehouse) | _exporting(operator)
     assert {workload: {name: env.get(name) for name in named} for workload, env in exporting.items()} == dict.fromkeys(
-        ("Deployment/rask-catalog", "Deployment/rask-maintenance-worker", "Deployment/rask-operator"), named
+        ("Deployment/rask-catalog", "Deployment/rask-catalog-rows", "Deployment/rask-maintenance-worker", "Deployment/rask-operator"), named
     )
     # Without it the Go SDK counts nothing it loses. The Python SDK's own switch is in `_SDK`.
     assert exporting["Deployment/rask-operator"].get("OTEL_GO_X_OBSERVABILITY") == "true"

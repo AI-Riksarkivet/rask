@@ -12,6 +12,7 @@ import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from tests.measured_pools import measured_pool
+from tests.shared_views import shared_views
 
 
 if TYPE_CHECKING:
@@ -54,6 +55,12 @@ def _rows(client: TestClient, table: str, branch: str | None) -> int:
 #: It has the table's own column names, so only the cap can refuse it. A million nulls are 16 MB as the table's types.
 _DECLARING = _stream(pa.table({"id": pa.nulls(10**6), "s": pa.nulls(10**6)}))
 _INFLATING = _stream(pa.table({"id": pa.array([4, 5], pa.int64()), "s": ["x" * (2 * _CAP), "y" * (2 * _CAP)]}), "lz4")
+#: 1,000 rows name one text of 10 KiB, which Lance writes for each.
+_SHARING = _stream(pa.table({"id": pa.array(range(4, 1004), pa.int64()), "s": shared_views("x" * 10240, 1000)}))
+_LONG_JSON = _stream(pa.table({"doc": pa.array(["1", "[" + ",".join(["{}"] * 20_000) + "]"], pa.json_(pa.string()))}))
+#: 12,000 blobs of one byte in structs, inside an extension. Lance takes 360 bytes for each.
+_BLOB_STRUCTS = pa.StructArray.from_arrays([pa.array([b"x"] * 12_000)], fields=[pa.field("b", pa.binary(), metadata={"lance-encoding:blob": "true"})])
+_TINY_BLOBS = _stream(pa.table({"v": pa.ExtensionArray.from_storage(pa.opaque(_BLOB_STRUCTS.type, "a", "b"), _BLOB_STRUCTS)}))
 
 
 @pytest.mark.parametrize(
@@ -68,6 +75,10 @@ _INFLATING = _stream(pa.table({"id": pa.array([4, 5], pa.int64()), "s": ["x" * (
         pytest.param(
             "lance_catalog$db$t/merge_insert?on=id&when_not_matched_insert_all=true", "work", _DECLARING, id="merge-branch-bytes-declaring-a-million-rows"
         ),
+        pytest.param("lance_catalog$db$new/create", None, _SHARING, id="create-rows-sharing-one-text"),
+        pytest.param("lance_catalog$db$t/merge_insert?on=id&when_not_matched_insert_all=true", None, _SHARING, id="merge-main-rows-sharing-one-text"),
+        pytest.param("lance_catalog$db$new/create", None, _LONG_JSON, id="create-a-json-value-of-many-objects"),
+        pytest.param("lance_catalog$db$new/create", None, _TINY_BLOBS, id="create-many-tiny-blobs"),
     ],
 )
 def test_a_body_the_catalog_cannot_hold_is_refused_at_every_write_door(capped: TestClient, door: str, branch: str | None, body: bytes) -> None:

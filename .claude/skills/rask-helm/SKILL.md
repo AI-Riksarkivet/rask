@@ -399,12 +399,12 @@ maintenance, OpenBao and Dex, among others, ran as `default` with a mounted toke
 - **Every endpoint the platform serves outside the namespace is one row of `lance.platformEgress`** ([[XC-202]]): its
   egress value, what it reaches, the components that dial it, and when it is required (the API server, a public
   ServiceAccount issuer with `auth.serviceAccountIssuerPublic`, OpenFGA, the secret store, the telemetry backend, the S3 and STS with `objectStore.enabled` off, the IdP with `dex.enabled` off, the
-  Postgres with `postgres.enabled` off (`postgres.egress`: the catalog, its migration Job, and OpenFGA with its migrate
+  Postgres with `postgres.enabled` off (`postgres.egress`: the catalog, its rows pods, its migration Job, and OpenFGA with its migrate
   Job while the chart runs OpenFGA), and on a real deployment the bus). Under `networkPolicy.enabled` the render refuses every empty
   row in ONE message naming them all, and the same rows render the egress policies, so a new endpoint is a new row, never
   `networkPolicy.extraEgress` (kept for an endpoint no row names). `lance.egressRules` refuses a rule with no `to` peers
   or a `/0` peer. The development stores' ingress admits exactly their callers from the same helpers
-  (`lance.objectStoreClients`, `lance.busClients`), plus each fixture's own Job and, on the bus, the development object store's server, which publishes each change on `store.events`.
+  (`lance.objectStoreClients`, `lance.busClients`; the catalog's two Deployments share one identity, so a list by pod label takes both from `lance.catalogComponents`), plus each fixture's own Job and, on the bus, the development object store's server, which publishes each change on `store.events`.
 - **Who reads which secret is one table, `lance.storeReads`** ([[XC-165]], ADR 0169): per app, its ServiceAccount and
   the secrets its code reads. Each service logs in to the store ITSELF
   ([[XC-199]], `lakehouse.governed.secrets`): Kubernetes auth as its role `<release>-<app>`, which `lance.secretStoreEnv`

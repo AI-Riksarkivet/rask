@@ -44,8 +44,8 @@ def _carried(span: ReadableSpan) -> str:
 def test_a_request_through_the_public_prefix_is_traced_by_the_route_it_reached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spans: InMemorySpanExporter
 ) -> None:
-    """The platform's Gateway forwards the public prefix, which the catalog strips. Spans are grouped by route, so a request
-    with the prefix has to be named as one without it."""
+    """The platform's Gateway forwards the public prefix, which the catalog strips, as it does a `/` at the end. Spans are
+    grouped by route, so a request with either has to be named as one without."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(tmp_path),
@@ -57,11 +57,12 @@ def test_a_request_through_the_public_prefix_is_traced_by_the_route_it_reached(
     get_settings.cache_clear()
     from catalog.main import app
 
-    with TestClient(app) as client:
-        answers = [client.get(path).status_code for path in ("/api/catalog/v1/namespace/$/list", "/v1/namespace/$/list")]
+    with TestClient(app, follow_redirects=False) as client:
+        paths = ("/api/catalog/v1/namespace/$/list", "/api/catalog/v1/namespace/$/list/", "/v1/namespace/$/list")
+        answers = [client.get(path).status_code for path in paths]
 
     served = [(span.name, (span.attributes or {}).get("http.route")) for span in spans.get_finished_spans() if span.kind is SpanKind.SERVER]
-    assert (answers, served) == ([200, 200], [("GET /v1/namespace/{id}/list", "/v1/namespace/{id}/list")] * 2)
+    assert (answers, served) == ([200, 200, 200], [("GET /v1/namespace/{id}/list", "/v1/namespace/{id}/list")] * 3)
 
 
 def test_a_requests_statements_are_spans_of_its_trace_carrying_no_value_they_bound(

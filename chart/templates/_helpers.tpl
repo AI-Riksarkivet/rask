@@ -48,15 +48,43 @@ argocd.argoproj.io/hook: {{ . }}
 argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 {{- end -}}
 
+{{- define "lance.catalogComponents" -}}["catalog","catalog-rows"]{{- end -}}
+
 {{- define "lance.replicaBounds" -}}
-{{- $root := index . 0 -}}
-{{- $svc := index . 1 -}}
-{{- $fixed := int ((hasKey $svc "replicas") | ternary $svc.replicas 1) -}}
-{{- if $root.Values.autoscaling.enabled -}}
-{{- dict "min" (int $root.Values.autoscaling.minReplicas) "max" (int $root.Values.autoscaling.maxReplicas) | toJson -}}
+{{- $v := (index . 0).Values -}}
+{{- $key := index . 1 | camelcase | untitle -}}
+{{- if $v.autoscaling.enabled -}}
+{{- $of := get $v.autoscaling $key -}}
+{{- if gt (int $of.minReplicas) (int $of.maxReplicas) }}{{- fail (printf "autoscaling.%s.minReplicas is above its maxReplicas" $key) }}{{- end -}}
+{{- dict "min" (int $of.minReplicas) "max" (int $of.maxReplicas) | toJson -}}
 {{- else -}}
+{{- $fixed := get $v.services $key | dig "replicas" 1 | int -}}
 {{- dict "min" $fixed "max" $fixed | toJson -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "lance.databasePool" -}}
+{{- $key := ternary "size" "rowsSize" (eq (index . 1) "catalog") -}}
+{{- get (index . 0).Values.postgres.catalog.pool $key | required (printf "postgres.catalog.pool.%s is required" $key) | int -}}
+{{- end -}}
+
+{{- define "lance.maxConcurrentWriteBytes" -}}
+{{- $bytes := required "catalog.maxConcurrentWriteBytes is required" .Values.catalog.maxConcurrentWriteBytes | int64 -}}
+{{- $body := required "catalog.maxBodyBytes is required" .Values.catalog.maxBodyBytes | int64 -}}
+{{- if lt $bytes $body -}}
+{{- fail (printf "a write of the largest body would never be admitted: raise catalog.maxConcurrentWriteBytes (%d) to at least catalog.maxBodyBytes (%d), or lower that" $bytes $body) -}}
+{{- end -}}
+{{- with .Values.resources.catalogRows | dig "limits" "memory" "" | toString -}}
+{{- if not (regexMatch "^[1-9][0-9]*[MG]i$" .) -}}
+{{- fail (printf "resources.catalogRows.limits.memory (%s) must be a whole number of Mi or Gi, which the render reads to check that it holds the writes a rows pod admits" .) -}}
+{{- end -}}
+{{- $held := mul (regexFind "^[0-9]+" . | int64) (ternary 1024 1 (hasSuffix "Gi" .)) -}}
+{{- $needed := add 768 (div (add (mul 4 $bytes) 1048575) 1048576) -}}
+{{- if lt $held $needed -}}
+{{- fail (printf "the writes a rows pod admits at once would end it for memory: raise resources.catalogRows.limits.memory (%s) to at least %dMi, or lower catalog.maxConcurrentWriteBytes (%d)" . $needed $bytes) -}}
+{{- end -}}
+{{- end -}}
+{{- $bytes -}}
 {{- end -}}
 
 {{- define "lance.rollout" -}}
@@ -108,7 +136,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{- define "lance.postgresClients" -}}
-{{- $out := list "catalog" "catalog-migrate" "postgres-provision" -}}
+{{- $out := concat (include "lance.catalogComponents" . | fromJsonArray) (list "catalog-migrate" "postgres-provision") -}}
 {{- if .Values.maintenance.enabled }}{{- $out = append $out "maintenance-worker" }}{{- end -}}
 {{- if .Values.openfga.enabled }}{{- $out = append $out "openfga-migrate" }}{{- end -}}
 {{- if .Values.openbao.enabled }}{{- $out = append $out "openbao" }}{{- end -}}
@@ -246,7 +274,7 @@ spec:
 {{- end -}}
 
 {{- define "lance.otlpExporters" -}}
-{{- $c := list "catalog" -}}
+{{- $c := include "lance.catalogComponents" . | fromJsonArray -}}
 {{- if .Values.maintenance.enabled }}{{- $c = append $c "maintenance-worker" }}{{- end -}}
 {{- toJson $c -}}
 {{- end -}}
@@ -274,24 +302,29 @@ spec:
 {{- end -}}
 
 {{- define "lance.tokenVerifiers" -}}
-{{- if .Values.auth.enabled }}{{- list "catalog" | toJson }}{{- else }}[]{{- end -}}
+{{- if .Values.auth.enabled }}{{- include "lance.catalogComponents" . }}{{- else }}[]{{- end -}}
 {{- end -}}
 
 {{- define "lance.issuerMirrored" -}}
 {{- if and (not .Values.auth.serviceAccountIssuerPublic) (or .Values.openfga.enabled .Values.objectStore.enabled) }}true{{ end -}}
 {{- end -}}
 
+{{- define "lance.componentsOf" -}}
+{{- if eq . "catalog" }}{{- include "lance.catalogComponents" . }}
+{{- else if eq . "maintenance" }}{{- list "maintenance-worker" | toJson }}
+{{- else }}{{- list . | toJson }}{{- end -}}
+{{- end -}}
+
 {{- define "lance.objectStoreClients" -}}
 {{- $clients := list -}}
 {{- range (include "lance.objectStoreIdentities" . | fromJsonArray) }}
-{{- if ne . "maintenance" }}{{- $clients = append $clients . }}
-{{- else }}{{- $clients = append $clients "maintenance-worker" }}{{- end }}
+{{- $clients = concat $clients (include "lance.componentsOf" . | fromJsonArray) }}
 {{- end -}}
 {{- toJson $clients -}}
 {{- end -}}
 
 {{- define "lance.busClients" -}}
-{{- $clients := list "catalog" -}}
+{{- $clients := include "lance.catalogComponents" . | fromJsonArray -}}
 {{- if .Values.maintenance.enabled }}{{- $clients = append $clients "maintenance-worker" }}{{- end -}}
 {{- range $app, $_ := (.Values.openbao.externalReaders | default dict) }}{{- $clients = append $clients $app }}{{- end -}}
 {{- toJson (append ($clients | uniq) "nats-stream") -}}
@@ -309,10 +342,10 @@ spec:
 {{- $rows = append $rows (dict "name" "apiserver" "value" "networkPolicy.apiServerEgress" "rules" $v.networkPolicy.apiServerEgress "reaches" "the Kubernetes API server's endpoints, at the port a policy sees after the kubernetes Service's translation" "components" $api) -}}
 {{- end -}}
 {{- if not $v.openfga.enabled -}}
-{{- $rows = append $rows (dict "name" "openfga" "value" "auth.fgaEgress" "rules" $v.auth.fgaEgress "reaches" "the platform's OpenFGA at auth.fgaApiUrl" "components" (concat (include "lance.fgaWriters" . | splitList " ") (list "openfga-model"))) -}}
+{{- $rows = append $rows (dict "name" "openfga" "value" "auth.fgaEgress" "rules" $v.auth.fgaEgress "reaches" "the platform's OpenFGA at auth.fgaApiUrl" "components" (append (include "lance.catalogComponents" . | fromJsonArray) "openfga-model")) -}}
 {{- end -}}
 {{- if not $v.postgres.enabled -}}
-{{- $dialers := list "catalog" "catalog-migrate" -}}
+{{- $dialers := append (include "lance.catalogComponents" . | fromJsonArray) "catalog-migrate" -}}
 {{- if $v.maintenance.enabled }}{{- $dialers = append $dialers "maintenance-worker" }}{{- end -}}
 {{- if $v.openfga.enabled }}{{- $dialers = concat $dialers (list "authorization-controller" "openfga-migrate") }}{{- end -}}
 {{- $rows = append $rows (dict "name" "postgres" "value" "postgres.egress" "rules" $v.postgres.egress "reaches" "the platform's Postgres at postgres.externalHost" "components" $dialers) -}}
@@ -1383,8 +1416,9 @@ activeDeadlineSeconds: {{ include "lance.bootstrapJobDeadlineSeconds" . }}
 {{- define "lance.secretReaderComponents" -}}
 {{- $components := list -}}
 {{- range (splitList "," (include "lance.secretScopes" .) | compact) -}}
-{{- if not (and $.Values.maintenance.enabled (eq . $.Values.maintenance.appId)) }}{{- $components = append $components . }}
-{{- else }}{{- $components = append $components "maintenance-worker" }}{{- end -}}
+{{- if eq . $.Values.services.catalog.appId }}{{- $components = concat $components (include "lance.catalogComponents" $ | fromJsonArray) }}
+{{- else if and $.Values.maintenance.enabled (eq . $.Values.maintenance.appId) }}{{- $components = append $components "maintenance-worker" }}
+{{- else }}{{- $components = append $components . }}{{- end -}}
 {{- end -}}
 {{- range $consumer, $c := include "lance.databaseConsumers" . | fromJson }}{{- if eq $c.delivery "process" }}{{- $components = append $components $c.sa }}{{- end }}{{- end -}}
 {{- $components | uniq | sortAlpha | join "," -}}
@@ -1509,10 +1543,12 @@ keys_shaped() { case "$1" in *,) return 1 ;; *,*) pub_shaped "${1%%,*}" && pub_s
 
 {{- define "lance.databaseConnections" -}}
 {{- $v := .Values -}}
-{{- $catalogPods := ternary $v.autoscaling.maxReplicas $v.services.catalog.replicas $v.autoscaling.enabled | int -}}
-{{- $catalogPool := $v.postgres.catalog.pool.size | default (add $v.catalog.maxConcurrentWrites 4) | int -}}
 {{- $held := dict -}}
-{{- $_ := set $held "catalog" (add (mul (add $catalogPods (div (add $catalogPods 3) 4)) (add $catalogPool 1)) 9 1) -}}
+{{- range $component := include "lance.catalogComponents" . | fromJsonArray -}}
+{{- $pods := (include "lance.replicaBounds" (list $ $component) | fromJson).max | int -}}
+{{- $_ := set $held $component (mul (add $pods (div (add $pods 3) 4)) (add (include "lance.databasePool" (list $ $component) | int) 1)) -}}
+{{- end -}}
+{{- $_ := set $held "catalog" (add $held.catalog 9 1) -}}
 {{- if $v.maintenance.enabled -}}
 {{- $_ := set $held "maintenance" (mul (add ($v.maintenance.worker.replicas | int) 1) (add ($v.postgres.catalog.pool.maintenanceSize | int) 1)) -}}
 {{- end -}}
@@ -1524,7 +1560,7 @@ keys_shaped() { case "$1" in *,) return 1 ;; *,*) pub_shaped "${1%%,*}" && pub_s
 {{- range $held }}{{ $total = add $total . }}{{ end -}}
 {{- $allowed := sub ($v.postgres.maxConnections | int) ($v.postgres.reservedConnections | int) -}}
 {{- if gt $total $allowed -}}
-{{- fail (printf "the database connections these values can hold at once (%d: %s) exceed postgres.maxConnections less postgres.reservedConnections (%d): lower autoscaling.maxReplicas, catalog.maxConcurrentWrites or postgres.catalog.pool.size, or openfga.datastore.maxOpenConns, or declare the larger server postgres.maxConnections names" $total (toJson $held) $allowed) -}}
+{{- fail (printf "the database connections these values can hold at once (%d: %s) exceed postgres.maxConnections less postgres.reservedConnections (%d): lower a maxReplicas under autoscaling, postgres.catalog.pool.size, postgres.catalog.pool.rowsSize or openfga.datastore.maxOpenConns, or declare the larger server postgres.maxConnections names" $total (toJson $held) $allowed) -}}
 {{- end -}}
 {{- $total -}}
 {{- end -}}

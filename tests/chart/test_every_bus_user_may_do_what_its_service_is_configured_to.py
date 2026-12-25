@@ -150,9 +150,9 @@ def _own_connection_problems(docs: tuple[dict, ...], users: Users, streams: dict
     return problems
 
 
-def _named(docs: tuple[dict, ...], container_name: str) -> dict[str, str]:
-    """The environment of the one container called `container_name`; empty when the render holds none."""
-    found = [chart_render.env_of(container) for _, name, container in chart_render.containers(docs) if name == container_name]
+def _env_at(docs: tuple[dict, ...], place: str) -> dict[str, str]:
+    """The environment of the container at `place`, `<kind>/<workload>/<container>`; empty when the render holds none there."""
+    found = [chart_render.env_of(container) for workload, name, container in chart_render.containers(docs) if f"{workload}/{name}" == place]
     return found[0] if len(found) == 1 else {}
 
 
@@ -161,7 +161,7 @@ def _lane_problems(docs: tuple[dict, ...], users: Users) -> list[str]:
     Job's user may create one."""
     problems: list[str] = []
     declared = chart_render.bus_consumers(docs)
-    worker = _named(docs, "worker").get("RASK_BUS_USER")
+    worker = _env_at(docs, "Deployment/rask-maintenance-worker/worker").get("RASK_BUS_USER")
     for stream, name in sorted(declared):
         puller = worker if (stream, name) in _WORKERS else None
         if puller is None:
@@ -176,7 +176,7 @@ def _lane_problems(docs: tuple[dict, ...], users: Users) -> list[str]:
             for call in (_PULL, _SETTLE):
                 if grant.startswith(call) and (stream_and_name := tuple(grant.removeprefix(call).removesuffix(".>").split(".", 1))) not in declared:
                     problems.append(f"{user} holds {grant}, for a consumer {stream_and_name} the render does not declare")
-    problems += _stream_reader_problems(_named(docs, "catalog"), users)
+    problems += _stream_reader_problems(_env_at(docs, "Deployment/rask-catalog/catalog"), users)
     creating = {user: sorted(g for g in publish if g.startswith((_CREATE, _FLOW))) for user, (publish, _) in users.items() if user != _ADMIN}
     if creating := {user: grants for user, grants in creating.items() if grants}:
         problems.append(f"beside the stream Job's user, these may create a consumer or answer its flow control: {creating}")

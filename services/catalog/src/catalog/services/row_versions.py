@@ -13,27 +13,36 @@ import numpy.typing as npt
 from lance_namespace import InvalidInputError
 from pydantic import BaseModel, InstanceOf
 
+from catalog.core.query_bounds import refuse_rows_past_the_budget
+
 
 CREATED: Final = "_row_created_at_version"
 LAST_UPDATED: Final = "_row_last_updated_at_version"
 
-#: Rows a scan of ids and versions reads at a time, 24 bytes each.
+#: Rows a scan of ids and versions reads at a time, 32 bytes each.
 _ROWS_A_BATCH: Final = 8_192
 
-#: Rows of small fragments that are held and compared together, about what one ordinary fragment holds.
-_ROWS_A_GROUP: Final = 100_000
+#: What judging a commit holds for each row it moves: the row's id and the version it was created at, as read, in order and
+#: as they grow (pylance 15.0.0, 2,319 MiB for 60M rows).
+_BYTES_A_MOVED_ROW: Final = 40
 
 
 class RowVersions(BaseModel):
-    """The stable row ids of some rows and the versions they were created and last updated at."""
+    """The addresses and stable row ids of some rows, and the versions they were created and last updated at."""
 
+    addresses: InstanceOf[np.ndarray]
     row_ids: InstanceOf[np.ndarray]
     created: InstanceOf[np.ndarray]
     last_updated: InstanceOf[np.ndarray]
 
-    def where(self, chosen: npt.NDArray[np.bool_] | npt.NDArray[np.intp] | slice) -> Self:
-        """The rows that a mask, a list of positions or a slice chooses."""
-        return self.model_copy(update={"row_ids": self.row_ids[chosen], "created": self.created[chosen], "last_updated": self.last_updated[chosen]})
+    def where(self, chosen: npt.NDArray[np.bool_] | slice) -> Self:
+        """The rows that a mask or a slice chooses."""
+        return self.model_copy(update={name: getattr(self, name)[chosen] for name in type(self).model_fields})
+
+    @property
+    def fragment_ids(self) -> npt.NDArray[np.uint64]:
+        """The fragment each row is in, the upper 32 bits of its address."""
+        return self.addresses >> np.uint64(32)
 
 
 class MovedRows(BaseModel):
@@ -45,7 +54,7 @@ class MovedRows(BaseModel):
     found: InstanceOf[np.ndarray]
 
     def take(self, gone: RowVersions) -> None:
-        """Mark off the rows that are among `gone`, the rows the commit took out of one fragment.
+        """Mark off the rows that are among `gone`, rows the commit took out of a fragment.
 
         Raises:
             InvalidInputError: One of them says it was created at another version.
@@ -80,62 +89,48 @@ def among(values: npt.NDArray[np.uint64], held: npt.NDArray[np.uint64]) -> npt.N
 
 
 def read(dataset: lance.LanceDataset, fragment_ids: set[int]) -> Iterator[RowVersions]:
-    """The live rows of the fragments, a batch at a time."""
-    for _, rows in _read(dataset, fragments_of(dataset, fragment_ids)):
-        yield rows
-
-
-def fragments_of(dataset: lance.LanceDataset, fragment_ids: set[int]) -> list[lance.LanceFragment]:
-    """The fragments of `dataset` among `fragment_ids`."""
-    return [fragment for fragment in dataset.get_fragments() if fragment.fragment_id in fragment_ids]
-
-
-def _read(dataset: lance.LanceDataset, fragments: list[lance.LanceFragment]) -> Iterator[tuple[npt.NDArray[np.uint32], RowVersions]]:
-    """The live rows of the fragments, a batch at a time, with the id of the fragment each row is in."""
+    """The live rows of the fragments, a batch at a time, ordered by address."""
+    fragments = sorted((fragment for fragment in dataset.get_fragments() if fragment.fragment_id in fragment_ids), key=lambda fragment: fragment.fragment_id)
     if not fragments:
         return
     names = ("_rowaddr", "_rowid", CREATED, LAST_UPDATED)
+    # The scan answers the fragments in the order they are given (pylance 15.0.0).
     scanner = dataset.scanner(columns=[CREATED, LAST_UPDATED], with_row_id=True, with_row_address=True, fragments=fragments, batch_size=_ROWS_A_BATCH)
     for batch in scanner.to_batches():
-        addresses, row_ids, created, last_updated = (batch.column(name).to_numpy(zero_copy_only=False).astype(np.uint64) for name in names)
-        yield (addresses >> np.uint64(32)).astype(np.uint32), RowVersions(row_ids=row_ids, created=created, last_updated=last_updated)
+        if batch.num_rows:
+            addresses, row_ids, created, last_updated = (batch.column(name).to_numpy(zero_copy_only=False).astype(np.uint64) for name in names)
+            yield RowVersions(addresses=addresses, row_ids=row_ids, created=created, last_updated=last_updated)
 
 
-def grouped(fragments: list[lance.LanceFragment]) -> Iterator[list[lance.LanceFragment]]:
-    """The fragments in groups to read together: a scan each costs more than reading a small fragment does."""
-    group: list[lance.LanceFragment] = []
-    rows = 0
-    for fragment in fragments:
-        held = fragment.metadata.physical_rows
-        if group and rows + held > _ROWS_A_GROUP:
-            yield group
-            group, rows = [fragment], held
-        else:
-            group.append(fragment)
-            rows += held
-    if group:
-        yield group
+def side_by_side(before: Iterator[RowVersions], after: Iterator[RowVersions]) -> Iterator[tuple[RowVersions, RowVersions]]:
+    """Each batch of `before`, with the rows of `after` up to its last address. Both are ordered by address.
+
+    No more rows of `after` are held than one batch past those of `before`: a surplus is already rows that `before` lacks.
+    """
+    nothing = np.empty(0, np.uint64)
+    none = RowVersions(addresses=nothing, row_ids=nothing, created=nothing, last_updated=nothing)
+    held = next(after, None)
+    for rows in before:
+        parts, count, last = [none], 0, rows.addresses[-1]
+        while held is not None and count <= len(rows.addresses) and held.addresses[0] <= last:
+            until = int(np.searchsorted(held.addresses, last, "right"))
+            parts.append(held.where(slice(until)))
+            count += until
+            held = held.where(slice(until, None)) if until < len(held.addresses) else next(after, None)
+        yield rows, RowVersions(**{name: np.concatenate([getattr(part, name) for part in parts]) for name in RowVersions.model_fields})
+    if held is not None:
+        yield none, held
 
 
-def by_fragment(dataset: lance.LanceDataset, fragments: list[lance.LanceFragment]) -> dict[int, RowVersions]:
-    """The live rows of each of the fragments, ordered by stable row id."""
-    none = np.empty(0, np.uint64)
-    held, parts = [np.empty(0, np.uint32)], [RowVersions(row_ids=none, created=none, last_updated=none)]
-    for fragment_ids, part in _read(dataset, fragments):
-        held.append(fragment_ids)
-        parts.append(part)
-    of = np.concatenate(held)
-    rows = RowVersions(
-        row_ids=np.concatenate([part.row_ids for part in parts]),
-        created=np.concatenate([part.created for part in parts]),
-        last_updated=np.concatenate([part.last_updated for part in parts]),
-    )
-    order = np.lexsort((rows.row_ids, of))
-    of, rows = of[order], rows.where(order)
-    ids = [fragment.fragment_id for fragment in fragments]
-    # An id of the array's own type, or numpy converts the whole array for the search.
-    starts, ends = (np.searchsorted(of, np.array(ids, np.uint32), side).tolist() for side in ("left", "right"))
-    return {fragment_id: rows.where(slice(start, end)) for fragment_id, start, end in zip(ids, starts, ends, strict=True)}
+def came_from(moved: Iterator[RowVersions], sources: Iterator[RowVersions], *, ids: int) -> bool:
+    """Whether every row of `moved` is in `sources` too, at one bit for each of the `ids` stable row ids given out."""
+    present = np.zeros((ids + 63) // 64, np.uint64)
+    count = 0
+    for rows in moved:
+        np.bitwise_or.at(present, rows.row_ids >> np.uint64(6), np.uint64(1) << (rows.row_ids & np.uint64(63)))
+        count += len(rows.row_ids)
+    # A version holds a stable row id once, so as many hits as rows is all of them.
+    return count == sum(int((present[rows.row_ids >> np.uint64(6)] >> (rows.row_ids & np.uint64(63)) & np.uint64(1)).sum()) for rows in sources)
 
 
 def live_row_ids(dataset: lance.LanceDataset, fragment_ids: set[int]) -> npt.NDArray[np.uint64]:
@@ -160,6 +155,10 @@ def refuse_false_new_rows(proposed: lance.LanceDataset, fragments: set[int], *, 
 
     Returns:
         The rows whose ids are below `floor`, which the commit must have taken out of other fragments.
+
+    Raises:
+        TooManyRowsError: There are more of those than one request may hold.
+        InvalidInputError: A row is false.
     """
     # One bit for each id the commit may give out.
     given = np.zeros((ceiling - floor + 63) // 64, np.uint64)
@@ -177,6 +176,8 @@ def refuse_false_new_rows(proposed: lance.LanceDataset, fragments: set[int], *, 
         new += len(at)
         row_ids += rows.row_ids[moved].tobytes()
         created += rows.created[moved].tobytes()
+        count = len(row_ids) // rows.row_ids.itemsize
+        refuse_rows_past_the_budget(count, _BYTES_A_MOVED_ROW, asked="commit refused: the commit writes rows that the table held before anew")
     ids = np.frombuffer(row_ids, np.uint64)
     order = np.argsort(ids, kind="stable")
     ids = ids[order]
@@ -186,7 +187,7 @@ def refuse_false_new_rows(proposed: lance.LanceDataset, fragments: set[int], *, 
 
 
 def refuse_restated(before: RowVersions, after: RowVersions, *, version: int) -> None:
-    """Refuse a kept fragment that restates its rows' versions falsely. Both sides hold the same rows, ordered by id.
+    """Refuse a kept fragment that restates its rows' versions falsely. Both sides hold the same rows, in one order.
 
     An operation that rewrites a column in place stamps the whole fragment as last updated by it (pylance 15.0.0).
     """

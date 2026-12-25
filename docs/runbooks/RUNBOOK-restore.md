@@ -73,8 +73,8 @@ identities. `scripts/estate_backup.sh` is the development and lane form of the s
 lane); it refuses any cluster whose Postgres and store are not the development fixtures.
 
 1. **Open the window** (git): `readOnlyWindow: true`, and let the release roll (an Argo CD sync).
-2. **Wait out the credentials** (the operator): once neither the catalog's Deployment nor the maintenance worker's runs a
-   pod of an earlier template (`kubectl rollout status`, then no pod of another `pod-template-hash`), wait the longer of
+2. **Wait out the credentials** (the operator): once none of the Deployments `<release>-catalog`,
+   `<release>-catalog-rows` and `<release>-maintenance-worker` runs a pod of an earlier template (`kubectl rollout status`, then no pod of another `pod-template-hash`), wait the longer of
    `vending.ttlSeconds` and the store's shortest session (900 s on AWS STS and RustFS). A pod from before the window
    vends until it is gone, so the wait starts when the last one is, never at a new pod's start.
 3. **Both databases** (the platform's DBA): `pg_dump --host <postgres.externalHost> --username <the DBA> --dbname

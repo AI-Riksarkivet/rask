@@ -24,8 +24,6 @@ def test_a_write_cap_that_with_the_turn_waiters_reaches_the_pool_fails_the_rende
             "services.catalog.requestThreads=24",
             "--set",
             f"catalog.maxConcurrentWrites={24 - COMMIT_TURN_THREAD_WAITERS}",
-            "--set",
-            "postgres.maxConnections=200",
         )
 
     assert "must stay below services.catalog.requestThreads" in refused.value.stderr, refused.value.stderr[-600:]
@@ -34,9 +32,7 @@ def test_a_write_cap_that_with_the_turn_waiters_reaches_the_pool_fails_the_rende
 def test_the_catalog_is_told_its_thread_pool_and_the_largest_write_cap_below_it() -> None:
     largest = str(30 - COMMIT_TURN_THREAD_WAITERS - 1)
 
-    rendered = render(
-        *_BASE, "--set", "services.catalog.requestThreads=30", "--set", f"catalog.maxConcurrentWrites={largest}", "--set", "postgres.maxConnections=200"
-    )
+    rendered = render(*_BASE, "--set", "services.catalog.requestThreads=30", "--set", f"catalog.maxConcurrentWrites={largest}")
 
     (catalog,) = [container for name, process, container in containers(rendered) if f"{name}/{process}" == "Deployment/rask-catalog/catalog"]
     told = env_of(catalog)

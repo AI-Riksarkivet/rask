@@ -62,7 +62,7 @@ _DOOR_APPS = {"maintenance.worker": False, "catalog.main:app": True}
 #: The env switch that turns an app's verifying lane on, where it has one.
 _DOOR_SWITCH = {"maintenance.worker": "MAINTENANCE_ARRIVAL_ENABLED"}
 _DOOR_ENV = ("RASK_SIGNATURE_DOORS", "RASK_EVENT_SIGNERS", "RASK_EVENT_DELEGATORS", "RASK_CONTROL_SIGNER_ROLES")
-_CONTROL_HOSTS = frozenset({"Deployment/rask-catalog"})
+_CONTROL_HOSTS = frozenset({"Deployment/rask-catalog", "Deployment/rask-catalog-rows"})
 _ALL_HOSTS = _CONTROL_HOSTS | {"Deployment/rask-maintenance-worker"}
 
 

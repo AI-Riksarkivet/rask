@@ -11,8 +11,8 @@ from tests.chart.chart_render import DEFAULT_ARGS, bus_consumers, containers, en
 #: The env var that names the topic a service publishes lineage on.
 _PUBLISHER_TOPIC = "RASK_LINEAGE_TOPIC"
 
-#: The workloads that publish on it: the catalog (each committed write) and maintenance's worker (its passes).
-_PUBLISHERS = {"Deployment/rask-catalog", "Deployment/rask-maintenance-worker"}
+#: The workloads that publish on it: the catalog and its rows pods (each committed write) and maintenance's worker (its passes).
+_PUBLISHERS = {"Deployment/rask-catalog", "Deployment/rask-catalog-rows", "Deployment/rask-maintenance-worker"}
 
 #: The consumer that takes the topic: maintenance's write-event lane.
 _CONSUMERS = ((queue_wire.ARRIVALS_STREAM, queue_wire.ARRIVALS_CONSUMER),)

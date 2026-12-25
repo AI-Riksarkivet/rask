@@ -433,10 +433,11 @@ def test_every_bus_client_dials_the_bus_the_estate_names_and_the_render_runs_non
     dialled: dict[str, set[str]] = {
         f"stream Job, {phase}": set(re.findall(r'^\s*S="([^"]+)"', script, re.MULTILINE)) for phase, script in chart_render.bus_jobs(docs).items()
     }
-    for _, name, container in chart_render.containers(docs):
+    for workload, name, container in chart_render.containers(docs):
         if url := chart_render.env_of(container).get("RASK_BUS_URL"):
-            dialled.setdefault(name, set()).add(url)
-    assert dialled == {client: {chart_render.NATS_URL} for client in ("stream Job, declare", "stream Job, retire", "catalog", "worker")}, dialled
+            dialled.setdefault(f"{workload}/{name}", set()).add(url)
+    services = ("Deployment/rask-catalog/catalog", "Deployment/rask-catalog-rows/catalog", "Deployment/rask-maintenance-worker/worker")
+    assert dialled == {client: {chart_render.NATS_URL} for client in ("stream Job, declare", "stream Job, retire", *services)}, dialled
 
     bus = sorted(
         f"{workload}/{name} ({container['image']})"
@@ -682,13 +683,3 @@ def _written_secrets(docs: list[dict]) -> dict[str, set[str]]:
             keys = set((target.get("template") or {}).get("data") or {}) or {e["secretKey"] for e in d["spec"].get("data") or []}
             written[target.get("name") or d["metadata"]["name"]] = keys
     return written
-
-
-def test_the_catalogs_pool_holds_a_connection_for_each_write_it_admits_at_once() -> None:
-    """Each admitted write announces through the catalog's database after its commit, one transaction after another, so
-    a pool smaller than the writes admitted at once queues them; measured 2026-11-30, LH-624's design note § Connections.
-    The chart derives the size from `catalog.maxConcurrentWrites` unless git sets one."""
-    derived = _env_by_component(_rendered_docs("catalog.maxConcurrentWrites=10", "postgres.maxConnections=200"), "catalog")
-    pinned = _env_by_component(_rendered_docs("postgres.catalog.pool.size=7"), "catalog")
-
-    assert (derived["RASK_DATABASE_POOL_SIZE"], pinned["RASK_DATABASE_POOL_SIZE"]) == ("14", "7")

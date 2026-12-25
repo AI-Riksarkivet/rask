@@ -26,6 +26,7 @@ from catalog.api.load_shed import WriteConcurrencyLimitMiddleware, commit_feed_s
 from catalog.api.maintenance_mode import maintenance_refusal
 from catalog.api.path_reading import EscapedSlashRefusal, PathReadingMiddleware
 from catalog.api.refusal_gate import RefusalGate
+from catalog.api.row_doors import RowDoors, open_rows, rows_dependency
 from catalog.api.security import authenticate, judge
 from catalog.api.signing_gate import commit_ids_ready_check, unsigned_refusal
 from catalog.api.timers import start_timers
@@ -246,17 +247,25 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     if isinstance(commit_ids, CommitIdKeyHolder):
         await commit_ids.start(loops)
         stack.push_async_callback(commit_ids.stop)
+    rows = open_rows(app, settings, stack=stack)
+    # A backend that cannot name its namespace is still ready.
+    with suppress(LanceNamespaceError):
+        app.state.readiness_facts = {"namespace": str(namespace.namespace_id())}
+    dependencies = _dependencies(app, settings, bus, secrets=secrets, threads=loops.threads)
+    app.state.health = HealthWatch([*dependencies, *rows_dependency(rows)])
+    app.state.health.watch(loops)
+    if settings.background_work:
+        # Last, because a tick uses everything on `app.state`.
+        _start_the_background_work(app, settings, bus, loops=loops)
+
+
+def _start_the_background_work(app: FastAPI, settings: Settings, bus: Bus | None, *, loops: Supervisor) -> None:
+    """Start the backfills, the control lane and the timers."""
     # A warehouse gets its grants once, when it is created, from `LANCE_FGA_MAINTAINERS`. A maintainer added later has none
     # on the older warehouses until this runs. In the background, so a slow OpenFGA does not delay readiness.
     loops.start("warehouse-grant-backfill", partial(_backfill_warehouse_grants, app))
     loops.start("estate-warehouse", partial(_ensure_estate_warehouse, app))
     _follow_control_events(app, settings, bus, loops=loops)
-    # A backend that cannot name its namespace is still ready.
-    with suppress(LanceNamespaceError):
-        app.state.readiness_facts = {"namespace": str(namespace.namespace_id())}
-    app.state.health = HealthWatch(_dependencies(app, settings, bus, secrets=secrets, threads=loops.threads))
-    app.state.health.watch(loops)
-    # Last, because a tick uses everything on `app.state`.
     start_timers(app, settings, loops)
 
 
@@ -294,11 +303,12 @@ async def _open_the_store(app: FastAPI, settings: Settings, *, stack: AsyncExitS
     connections = NamespaceConnections()
     app.state.connections = connections
     namespace = connections.connection(settings)  # fail fast if storage misconfigured
-    # Tried here so that the first request finds it: a name in the estate's warehouse does not exist without the row.
-    try:
-        await run_in_threadpool(warehouses.ensure_catalog_row, namespace, settings.estate_warehouse)
-    except Exception as exc:  # noqa: BLE001 — `_ensure_estate_warehouse` tries again
-        log.warning("estate_warehouse_row_deferred", extra={"error": str(exc)})
+    if settings.background_work:
+        # Tried here so that the first request finds it: a name in the estate's warehouse does not exist without the row.
+        try:
+            await run_in_threadpool(warehouses.ensure_catalog_row, namespace, settings.estate_warehouse)
+        except Exception as exc:  # noqa: BLE001 — `_ensure_estate_warehouse` tries again
+            log.warning("estate_warehouse_row_deferred", extra={"error": str(exc)})
     return secrets, namespace
 
 
@@ -407,9 +417,10 @@ async def _catalog_ready(request: Request) -> Readiness:
 
 _settings = get_settings()
 # The order of the layers matters. The path is read first, so that every layer beneath sees the same one. The write limit
-# refuses before a body is buffered. The two refusal gates run inside the request's trace, so that their 503 names it. A
-# layer that answers without reading the body is an inner one: outside the body limit, its answer would leave open the
-# connection of a request that gives its body two lengths.
+# refuses before a body is buffered. A row door's request is passed on outside both that limit and the deadline, since the
+# rows pods hold it to their own. The two refusal gates run inside the request's trace, so that their 503 names it. A layer
+# that answers without reading the body is an inner one: outside the body limit, its answer would leave open the connection
+# of a request that gives its body two lengths.
 app = build_service_app(
     title="Lance Namespace REST Catalog",
     version="1.0.0",
@@ -429,7 +440,14 @@ app = build_service_app(
         Middleware(RefusalGate, refuser=unsigned_refusal),
         Middleware(EscapedSlashRefusal),
     ],
-    outer_middleware=[Middleware(WriteConcurrencyLimitMiddleware, max_concurrent=_settings.max_concurrent_writes)],
+    outer_middleware=[
+        Middleware(
+            WriteConcurrencyLimitMiddleware,
+            max_concurrent=_settings.max_concurrent_writes,
+            max_bytes=_settings.max_concurrent_write_bytes,
+        )
+    ],
+    undeadlined_middleware=[Middleware(RowDoors)],
     entry_middleware=[Middleware(PathReadingMiddleware)],
 )
 # Raised to answer a request sent again under an Idempotency-Key that already succeeded, before its endpoint runs.

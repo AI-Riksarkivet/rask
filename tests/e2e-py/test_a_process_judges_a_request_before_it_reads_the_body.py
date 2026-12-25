@@ -13,8 +13,7 @@ from urllib.parse import urlsplit
 import pyarrow as pa
 import pytest
 from byo_scenario import CATALOG, DEX, ok
-from chaos import CATALOG as CATALOG_DEPLOYMENT
-from chaos import kubectl
+from chaos import CATALOG_ROWS, kubectl
 from scratch_tenant import Tenant, provisioned
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
@@ -57,8 +56,8 @@ def _status(held: socket.socket) -> int | None:
 
 
 def _write_seats() -> int:
-    """The catalog's bulk-write seats, over all its replicas, as the release declares them."""
-    deployment = json.loads(kubectl("get", f"deployment/{CATALOG_DEPLOYMENT}", "-o", "json"))
+    """The bulk-write seats of all the rows pods, as the release declares them."""
+    deployment = json.loads(kubectl("get", f"deployment/{CATALOG_ROWS}", "-o", "json"))
     container = next(c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "catalog")
     seats = next(int(e["value"]) for e in container["env"] if e["name"] == "LANCE_MAX_CONCURRENT_WRITES")
     return seats * int(deployment["spec"]["replicas"])

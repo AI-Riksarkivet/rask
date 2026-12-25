@@ -9,7 +9,7 @@ image:
 auth:
   enabled: true
 
-# The catalog's replica count is its autoscaler's (`autoscaling`, on by default, at least two pods).
+# The replica counts of the catalog and its rows pods are their autoscalers' (`autoscaling`, on by default, at least two pods each).
 console:
   replicas: 2
 podDisruptionBudget:
@@ -52,16 +52,14 @@ networkPolicy:
   # `auth.oidc.egress`, `auth.fgaEgress`, `openbao.egress`, `postgres.egress`, `observability.export.egress`. An endpoint no
   # rule names is unreachable; `extraEgress` takes a rule for one none of them covers.
 
-# Each admitted write may buffer a 256 MiB body, so the catalog's memory limit below is 2 × 256 MiB + 640 MiB for the
-# process. Raise the two together, or a burst of writes kills the pod for memory; scripts/prod_render_check.sh checks the
-# sum. A write past the cap answers 429 with Retry-After.
-catalog:
-  maxConcurrentWrites: 2
-
+# The catalog's own limit lets its caches take effect in full.
 resources:
   catalog:
     requests: { cpu: 200m, memory: 512Mi }
-    limits: { cpu: "2", memory: 1152Mi }
+    limits: { cpu: "2", memory: 960Mi }
+  catalogRows:
+    requests: { cpu: 200m, memory: 1Gi }
+    limits: { cpu: "2", memory: 3Gi }
 
 # The platform's Vault or OpenBao, over https. Its operator provisions every field docs/architecture/deployment.md lists
 # under Prerequisites, and the External Secrets Operator, installed on its own, delivers them.

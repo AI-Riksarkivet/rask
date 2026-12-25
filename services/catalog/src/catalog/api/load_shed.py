@@ -1,6 +1,6 @@
-"""The limits on how many bulk writes, and how many pages of the commit feed, one replica serves at once.
+"""The limits on the bulk writes, by their number and the bytes their rows take, and on the pages of the commit feed one replica serves at once.
 
-Past a limit the next request is answered 429 with `Retry-After`. A bulk write holds its whole body in memory, so too many
+Past a limit the next request is answered 429 with `Retry-After`. A bulk write holds all its rows in memory, so too many
 at once would kill the pod. A page of the feed checks signatures and permissions for hundreds of events, so a few
 followers would slow every other request.
 """
@@ -9,13 +9,15 @@ import re
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from lance_namespace import ErrorCode, ThrottlingError
+from lance_namespace import ThrottlingError
 from opentelemetry import metrics
 from opentelemetry.metrics import Counter, UpDownCounter
+from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from catalog.api.route_path import route_path
-from lakehouse.problems.envelope import send_problem
+from catalog.core.write_load import AT_CAPACITY, WriteHold, WriteLoad, holding
+from lakehouse.problems.ns_errors import error_response
 from lakehouse.service_app.read_refusal import ReadRefusal
 
 
@@ -29,75 +31,52 @@ def is_bulk_write(scope: Scope) -> bool:
 
 
 _meter = metrics.get_meter("lance.catalog")
-_writes_shed = _meter.create_counter(
-    "catalog.writes.shed",
-    unit="{request}",
-    description="Bulk table write requests answered 429 because the concurrent-write cap was reached.",
-)
-
-
-_writes_in_flight = _meter.create_up_down_counter(
-    "catalog.writes.in_flight",
-    unit="{request}",
-    description="Bulk table write requests reading or holding their bodies now: at the concurrent-write cap, the next is shed.",
-)
 
 
 class WriteConcurrencyLimitMiddleware:
-    """Answers a bulk write 429 once `max_concurrent` others have begun to read their bodies; 0 sets no limit.
+    """Answers a bulk write 429 when `max_concurrent` others are in flight, or when its rows would take them all past `max_bytes`.
+
+    A `max_concurrent` of 0 sets no limit on their number. A body counts for its declared length, or as it arrives where it
+    declares none. The services count what its rows take once unpacked and cast (`catalog.core.write_load.rows_take`).
 
     A write counts from the first read of its body, before any of it is in memory. Counted on arrival, a slow upload with
     no valid token would keep out those of signed-in callers.
     """
 
-    def __init__(self, app: ASGIApp, *, max_concurrent: int) -> None:
+    def __init__(self, app: ASGIApp, *, max_concurrent: int, max_bytes: int) -> None:
         self._app = app
-        self._max = max_concurrent
-        self._inflight = 0
-        # Exported at 0 from the start, or a rate would miss the first refusal.
-        _writes_shed.add(0)
-        _writes_in_flight.add(0)
+        self._load = WriteLoad(max_writes=max_concurrent, max_bytes=max_bytes)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if self._max <= 0 or scope["type"] != "http" or not is_bulk_write(scope):
+        if scope["type"] != "http" or not is_bulk_write(scope):
             await self._app(scope, receive, send)
             return
+
+        async def shed(send: Send) -> None:
+            await error_response(ThrottlingError(AT_CAPACITY))(scope, receive, send)
+
         # `ReadRefusal` keeps the 429 whatever the reader of the body does with the refusal.
-        refusal = ReadRefusal(send, self._shed)
-        seated = False
+        refusal = ReadRefusal(send, shed)
+        length = Headers(scope=scope).get("content-length", "")
+        declared = int(length) if length.isdecimal() else None
+        hold = WriteHold(self._load)
+        arrived = 0
 
-        async def seated_receive() -> Message:
-            nonlocal seated
-            if not seated:
-                if self._inflight >= self._max:
-                    await refusal.refuse()
-                # No `await` may come between the check above and this line, or two writes could take one place.
-                self._inflight += 1
-                _writes_in_flight.add(1)
-                seated = True
-            return await receive()
+        async def counted_receive() -> Message:
+            nonlocal arrived
+            try:
+                if not hold.begun:
+                    hold.begin(declared or 0)
+                message = await receive()
+                if declared is None:
+                    arrived += len(message.get("body", b""))
+                    hold.reach(arrived)
+            except ThrottlingError:
+                await refusal.refuse()
+            return message
 
-        try:
-            await refusal.run(self._app, scope, seated_receive)
-        finally:
-            if seated:
-                self._inflight -= 1
-                _writes_in_flight.add(-1)
-
-    async def _shed(self, send: Send) -> None:
-        _writes_shed.add(1)
-        await send_problem(
-            send,
-            ErrorCode.THROTTLING,
-            status=429,
-            title="Too Many Requests",
-            slug="throttling",
-            detail=(
-                "the catalog is at its concurrent-write capacity; retry with backoff, or write large "
-                "payloads directly to object storage with vended credentials"
-            ),
-            headers=[(b"retry-after", b"1")],
-        )
+        with holding(hold):
+            await refusal.run(self._app, scope, counted_receive)
 
 
 class Seats:

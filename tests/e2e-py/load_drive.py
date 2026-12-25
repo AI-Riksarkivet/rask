@@ -12,7 +12,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -22,7 +22,7 @@ import lance_namespace
 import pyarrow as pa
 import requests
 from byo_scenario import CLOSE_EACH_REQUEST, NamedRun
-from chaos import CATALOG, RELEASE, kubectl
+from chaos import CATALOG, CATALOG_ROWS, RELEASE, kubectl
 from pydantic import BaseModel, Field
 
 from lakehouse.arrow_ipc import encode_arrow_stream
@@ -354,8 +354,8 @@ class PodCpu(BaseModel):
 
 
 def catalog_pods() -> list[str]:
-    """The names of the release's catalog pods."""
-    selector = f"app.kubernetes.io/instance={RELEASE},app.kubernetes.io/component=catalog"
+    """The names of the release's catalog pods and rows pods."""
+    selector = f"app.kubernetes.io/instance={RELEASE},app.kubernetes.io/component in (catalog,catalog-rows)"
     return kubectl("get", "pods", "-l", selector, "-o", "jsonpath={.items[*].metadata.name}").split()
 
 
@@ -381,12 +381,31 @@ def helm_revision() -> str:
 
 @contextmanager
 def catalog_scaled_to(replicas: int) -> Generator[list[str]]:
-    """Run the catalog at `replicas` ready pods for the block, and put the count back afterwards.
+    """Run the catalog and its rows Deployment at `replicas` ready pods each for the block, and put the counts back after.
 
-    An autoscaler would undo a scale of the Deployment, so where there is one its bounds are changed and put back.
+    An autoscaler would undo a scale of its Deployment, so where there is one its bounds are changed and put back.
     """
-    deployment = f"deployment/{CATALOG}"
-    autoscaler = f"horizontalpodautoscaler/{CATALOG}"
+    with ExitStack() as stack:
+        for name in (CATALOG, CATALOG_ROWS):
+            stack.enter_context(_scaled_to(name, replicas))
+        # `rollout status` would not do: the autoscaler acts on its new bounds only at its next pass, and a pod that is
+        # still ending is listed until it has gone.
+        deadline = time.monotonic() + 300
+        while True:
+            pods = catalog_pods()
+            ready = [kubectl("get", f"deployment/{name}", "-o", "jsonpath={.status.readyReplicas}") for name in (CATALOG, CATALOG_ROWS)]
+            if len(pods) == 2 * replicas and ready == [str(replicas)] * 2:
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"the catalog and its rows pods are {pods}, {ready} Ready, not the {replicas} each was scaled to")
+            time.sleep(2)
+        yield pods
+
+
+@contextmanager
+def _scaled_to(name: str, replicas: int) -> Generator[None]:
+    """Ask for `replicas` pods of the Deployment `name`, and put its count back once the block ends."""
+    deployment, autoscaler = f"deployment/{name}", f"horizontalpodautoscaler/{name}"
     scaled_by = kubectl("get", autoscaler, "--ignore-not-found", "-o", "jsonpath={.spec.minReplicas} {.spec.maxReplicas}").split()
     before = kubectl("get", deployment, "-o", "jsonpath={.spec.replicas}")
 
@@ -398,18 +417,7 @@ def catalog_scaled_to(replicas: int) -> Generator[list[str]]:
             bounded(replicas, replicas)
         else:
             kubectl("scale", deployment, f"--replicas={replicas}")
-        # `rollout status` would not do: the autoscaler acts on its new bounds only at its next pass, and a pod that is
-        # still ending is listed until it has gone.
-        deadline = time.monotonic() + 300
-        while True:
-            pods = catalog_pods()
-            ready = kubectl("get", deployment, "-o", "jsonpath={.status.readyReplicas}")
-            if len(pods) == replicas and ready == str(replicas):
-                break
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"{deployment} runs {len(pods)} pods, {ready or 0} Ready, not the {replicas} it was scaled to: {pods}")
-            time.sleep(2)
-        yield pods
+        yield
     finally:
         if scaled_by:
             bounded(*scaled_by)
@@ -470,9 +478,9 @@ class Telemetry(BaseModel):
 
 #: The PromQL query for each field of `Telemetry`, where `{w}` is the window, such as `600s`.
 QUERIES: dict[str, str] = {
-    "pool_wait_p99_seconds": 'histogram_quantile(0.99, sum by (le) (increase(db_client_connection_wait_time_seconds_bucket{{service_name="catalog"}}[{w}])))',
-    "pool_timeouts": 'sum(increase(db_client_connection_timeouts_total{{service_name="catalog"}}[{w}]))',
-    "pool_used_max": 'max(max_over_time(db_client_connection_count{{service_name="catalog", db_client_connection_state="used"}}[{w}]))',
+    "pool_wait_p99_seconds": 'histogram_quantile(0.99, sum by (le) (increase(db_client_connection_wait_time_seconds_bucket{{service_name=~"catalog|catalog-rows"}}[{w}])))',
+    "pool_timeouts": 'sum(increase(db_client_connection_timeouts_total{{service_name=~"catalog|catalog-rows"}}[{w}]))',
+    "pool_used_max": 'max(max_over_time(db_client_connection_count{{service_name=~"catalog|catalog-rows",db_client_connection_state="used"}}[{w}]))',
     "relay_owed_max": "max(max_over_time(catalog_events_owed_owed[{w}]))",
     "relay_oldest_age_max_seconds": "max(max_over_time(catalog_events_owed_oldest_age_seconds[{w}]))",
     "writes_shed": "sum(increase(catalog_writes_shed_total[{w}]))",

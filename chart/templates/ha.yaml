@@ -1,9 +1,8 @@
 
 {{- if .Values.podDisruptionBudget.enabled }}
 {{/**/}}
-{{- range $name := list "catalog" }}
-{{- $svc := index $.Values.services $name }}
-{{- $bounds := include "lance.replicaBounds" (list $ $svc) | fromJson }}
+{{- range $name := include "lance.catalogComponents" . | fromJsonArray }}
+{{- $bounds := include "lance.replicaBounds" (list $ $name) | fromJson }}
 {{- if gt (int $bounds.min) 1 }}
 {{- include "lance.pdb" (list $ $name) }}
 {{- end }}
@@ -31,7 +30,8 @@ spec:
 {{- end }}
 {{- end }}
 {{- if .Values.autoscaling.enabled }}
-{{- range $c := list "catalog" }}
+{{- range $c := include "lance.catalogComponents" . | fromJsonArray }}
+{{- $bounds := include "lance.replicaBounds" (list $ $c) | fromJson }}
 ---
 # Needs metrics-server. The Deployment renders no `replicas` beside it, or each upgrade would reset the count.
 apiVersion: autoscaling/v2
@@ -44,8 +44,8 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: {{ include "lance.fullname" $ }}-{{ $c }}
-  minReplicas: {{ $.Values.autoscaling.minReplicas }}
-  maxReplicas: {{ $.Values.autoscaling.maxReplicas }}
+  minReplicas: {{ $bounds.min }}
+  maxReplicas: {{ $bounds.max }}
   metrics:
     - type: Resource
       resource:

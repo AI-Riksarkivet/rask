@@ -44,12 +44,14 @@ SETTLE_SECONDS = float(os.environ.get("LANCE_E2E_CHAOS_SETTLE_SECONDS", "300"))
 
 #: The release's own workloads.
 CATALOG = f"{RELEASE}-catalog"
+#: Answers the doors that read or rewrite rows, which the catalog passes on to it.
+CATALOG_ROWS = f"{RELEASE}-catalog-rows"
 OPENFGA = f"{RELEASE}-openfga"
 #: The release's workloads whose own connection to the bus the drills' readings depend on, and which ride out a bus
-#: outage in-process (`lakehouse.events.bus`): the catalog announces and follows its control lane.
+#: outage in-process (`lakehouse.events.bus`): the catalog announces and follows its control lane, its rows pods announce.
 #: The maintenance worker holds a connection of its own too, but a replica in the middle of a pass when the outage
 #: outlasts its ack wait ends itself (ADR 0198), so a drill holds it to its consumer delivering again instead.
-BUS_CLIENTS = (CATALOG,)
+BUS_CLIENTS = (CATALOG, CATALOG_ROWS)
 #: The dev fixtures standing in for the platform's dependencies.
 #: The object store's StatefulSet (`deploy/fixtures/rustfs`), which the store drill scales to zero.
 STORE = os.environ.get("LANCE_E2E_STORE_WORKLOAD", "rask-rustfs")
@@ -77,10 +79,14 @@ def kubectl(*args: str, timeout: float = SETTLE_SECONDS, answers: frozenset[int]
     """Run ``kubectl args`` in the release's namespace, writing ``stdin`` to it; its stdout. An exit code outside
     ``answers`` raises, naming the command and what kubectl said, never what it was given on stdin: a command run with
     `exec` may answer with a code of its own, as `bao status` answers 2 for sealed."""
-    command = ["kubectl", *(("--namespace", KUBE_NAMESPACE) if KUBE_NAMESPACE else ()), *args]
+    command = _command(*args)
     done = subprocess.run(command, input=stdin, capture_output=True, text=True, check=False, timeout=timeout)  # noqa: S603 — a fixed tool, argv built here
     assert done.returncode in answers, f"{' '.join(command)} exited {done.returncode}: {done.stderr.strip()[:500]}"
     return done.stdout.strip()
+
+
+def _command(*args: str) -> list[str]:
+    return ["kubectl", *(("--namespace", KUBE_NAMESPACE) if KUBE_NAMESPACE else ()), *args]
 
 
 class Workload(BaseModel):
@@ -280,8 +286,8 @@ def signer_drop_seconds() -> float:
 
 
 def catalog_signing() -> set[bool]:
-    """What each catalog pod's own readiness says of its signing key, read from inside the pod: off the Service, which
-    drops a pod that holds none. ``{True}`` is every replica signing, ``{False}`` none."""
+    """What the readiness of each pod of the catalog and of its rows Deployment says of its signing key, read from inside
+    the pod: off the Service, which drops a pod that holds none. ``{True}`` is every pod signing, ``{False}`` none."""
     probe = (
         "import json, urllib.error, urllib.request\n"
         "try:\n"
@@ -290,8 +296,24 @@ def catalog_signing() -> set[bool]:
         "    body = error.read()\n"
         "print(json.dumps(json.loads(body).get('components') or {}))\n"
     )
-    pods = Workload(kind="deployment", name=CATALOG).pods()
+    pods = [pod for name in (CATALOG, CATALOG_ROWS) for pod in Workload(kind="deployment", name=name).pods()]
     return {"signing" not in json.loads(kubectl("exec", pod, "-c", "catalog", "--", "python", "-c", probe)) for pod in pods}
+
+
+@contextmanager
+def one_pod(deployment: str) -> Generator[str]:
+    """The base URL of the doors of one of ``deployment``'s pods, off its Service, which drops a pod that is not ready."""
+    pods = Workload(kind="deployment", name=deployment).pods()
+    assert pods, f"deployment/{deployment} runs no pod"
+    command = _command("port-forward", "--address=127.0.0.1", pods[0], f":{CATALOG_PORT}")
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as forward:  # noqa: S603 — a fixed tool, argv built here
+        try:
+            # `Forwarding from 127.0.0.1:<port> -> 2333`, or nothing when kubectl gave up.
+            address = (forward.stdout.readline() if forward.stdout else "").removeprefix("Forwarding from ").partition(" ")[0]
+            assert address, f"kubectl forwarded no port to {pods[0]}"
+            yield f"http://{address}"
+        finally:
+            forward.terminate()
 
 
 def held(holds: Callable[[], bool], failure: str, *, steady: float, within: float = SETTLE_SECONDS, every: float = 2.0) -> None:
@@ -312,14 +334,14 @@ def readiness_period(deployment: str) -> float:
 
 
 def catalog_in_rotation() -> bool:
-    """Whether the catalog reports itself ready at the address the suites reach it at, and its Service sends to a ready
-    pod. A replica can answer a request while the probes it failed during an outage still take it out of rotation, which
-    ends every connection through it, a forward's included, mid-request."""
+    """Whether the catalog reports itself ready at the address the suites reach it at, and its Service and its rows pods'
+    each send to a ready pod. A replica can answer a request while the probes it failed during an outage still take it out
+    of rotation, which ends every connection through it, a forward's included, mid-request."""
     try:
         ready = requests.get(f"{CATALOG_URL}/readyz", timeout=5).status_code == 200
     except requests.RequestException:
         return False
-    return ready and bool(endpoints(CATALOG))
+    return ready and all(endpoints(service) for service in (CATALOG, CATALOG_ROWS))
 
 
 def catalog_answers() -> bool:

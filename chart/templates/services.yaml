@@ -1,27 +1,31 @@
 {{- $root := . }}
 {{- $_ := include "lance.databaseConnections" $root }}
+{{- range $component := include "lance.catalogComponents" . | fromJsonArray }}
+{{- $rows := eq $component "catalog-rows" }}
+{{- with $root }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "lance.fullname" . }}-catalog
+  name: {{ include "lance.fullname" . }}-{{ $component }}
   labels: {{- include "lance.labels" . | nindent 4 }}
 spec:
   {{- if not .Values.autoscaling.enabled }}
-  replicas: {{ (include "lance.replicaBounds" (list . .Values.services.catalog) | fromJson).min | int }}
+  replicas: {{ (include "lance.replicaBounds" (list . $component) | fromJson).min | int }}
   {{- end }}
   {{- include "lance.rollout" . | nindent 2 }}
   selector:
-    matchLabels: { app.kubernetes.io/component: catalog, app.kubernetes.io/instance: {{ .Release.Name }} }
+    matchLabels: { app.kubernetes.io/component: {{ $component }}, app.kubernetes.io/instance: {{ .Release.Name }} }
   template:
     metadata:
       labels:
         {{- include "lance.labels" . | nindent 8 }}
-        app.kubernetes.io/component: catalog
+        app.kubernetes.io/component: {{ $component }}
         lance.dev/logs: otlp # the logs already leave over OTLP, so a collector that tails files can skip this pod
     spec:
       terminationGracePeriodSeconds: {{ include "lance.deadlineGrace" (list . .Values.catalog.requestDeadlineSeconds) }}
       {{- if .Values.podDisruptionBudget.enabled }}
-      {{- include "lance.spreadConstraints" "catalog" | nindent 6 }}
+      {{- include "lance.spreadConstraints" $component | nindent 6 }}
       {{- end }}
       {{- include "lance.databasePodSecurityContext" . | nindent 6 }}
       serviceAccountName: {{ include "lance.fullname" . }}-sa-catalog
@@ -70,7 +74,12 @@ spec:
             {{- include "lance.logLevelEnv" (list $root) | nindent 12 }}
             {{- include "lance.fileAuditEnv" (list $root) | nindent 12 }}
             {{- if include "lance.otelEnabled" $root }}
-            {{- include "lance.otelEnv" (list $root "catalog") | nindent 12 }}
+            {{- include "lance.otelEnv" (list $root $component) | nindent 12 }}
+            {{- end }}
+            {{- if $rows }}
+            - { name: LANCE_BACKGROUND_WORK, value: "false" }
+            {{- else }}
+            - { name: LANCE_ROWS_ADDRESS, value: "{{ include "lance.fullname" . }}-catalog-rows.{{ .Release.Namespace }}.svc:{{ .Values.services.catalog.port }}" }
             {{- end }}
             - { name: LANCE_REST_DOCS, value: {{ $root.Values.docs.enabled | quote }} }
             - { name: LANCE_MAINTENANCE_READ_ONLY, value: {{ required "readOnlyWindow is unset: upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.readOnlyWindow | quote }} }
@@ -88,13 +97,14 @@ spec:
             - { name: LANCE_METADATA_CACHE_MB, value: {{ required "catalog.lanceCache.metadataMb is required" .Values.catalog.lanceCache.metadataMb | int | quote }} }
             - { name: LANCE_INDEX_CACHE_MB, value: {{ required "catalog.lanceCache.indexMb is required" .Values.catalog.lanceCache.indexMb | int | quote }} }
             - { name: LANCE_PROBES_PORT, value: {{ .Values.services.catalog.probesPort | quote }} }
-            {{- $writes := hasKey .Values.catalog "maxConcurrentWrites" | ternary .Values.catalog.maxConcurrentWrites 8 | int }}
+            {{- $writes := required "catalog.maxConcurrentWrites is required" .Values.catalog.maxConcurrentWrites | int }}
             {{- /* 4 = catalog.core.config.COMMIT_TURN_THREAD_WAITERS */}}
             {{- if or (lt $writes 1) (ge (add $writes 4) (.Values.services.catalog.requestThreads | int)) }}
             {{- fail "catalog.maxConcurrentWrites must be at least 1, and it plus the 4 threads that may wait for a commit turn must stay below services.catalog.requestThreads: each admitted write holds a request thread while it commits, so writers would hold every thread and reads wait" }}
             {{- end }}
             - { name: LANCE_REQUEST_THREADS, value: {{ .Values.services.catalog.requestThreads | quote }} }
             - { name: LANCE_MAX_CONCURRENT_WRITES, value: {{ $writes | quote }} }
+            - { name: LANCE_MAX_CONCURRENT_WRITE_BYTES, value: {{ include "lance.maxConcurrentWriteBytes" . | quote }} }
             - { name: LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES, value: {{ required "catalog.commitFeed.maxConcurrentPages is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitFeed.maxConcurrentPages | int | quote }} }
             - { name: LANCE_COMMIT_FEED_VERDICTS_KEPT, value: {{ required "catalog.commitFeed.verdictsKept is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitFeed.verdictsKept | int | quote }} }
             - { name: LANCE_TRASH_GRACE_DAYS, value: {{ hasKey .Values.catalog "trashGraceDays" | ternary .Values.catalog.trashGraceDays 7 | quote }} }
@@ -105,8 +115,7 @@ spec:
 
             {{- include "lance.databaseEnv" (list $root "catalog") | nindent 12 }}
             {{- with .Values.postgres.catalog.pool }}
-            {{- /* One connection for each admitted write, which holds one at a time, and four for reads and timers. */}}
-            - { name: RASK_DATABASE_POOL_SIZE, value: {{ .size | default (add $root.Values.catalog.maxConcurrentWrites 4) | quote }} }
+            - { name: RASK_DATABASE_POOL_SIZE, value: {{ include "lance.databasePool" (list $root $component) | quote }} }
             - { name: RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.acquireTimeoutSeconds is required" .acquireTimeoutSeconds | quote }} }
             - { name: RASK_DATABASE_RECYCLE_SECONDS, value: {{ required "postgres.catalog.pool.recycleSeconds is required" .recycleSeconds | quote }} }
             - { name: RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.idleInTransactionTimeoutSeconds is required" .idleInTransactionTimeoutSeconds | quote }} }
@@ -181,7 +190,7 @@ spec:
             - { name: RASK_AUDIT_ENABLED, value: {{ hasKey .Values.auth "audit" | ternary .Values.auth.audit true | quote }} }
             {{- end }}
           {{- include "lance.appProbes" . | nindent 10 }}
-          resources: {{- include "lance.resources" (dict "root" . "comp" "catalog") | nindent 12 }}
+          resources: {{- include "lance.resources" (dict "root" . "comp" ($component | camelcase | untitle)) | nindent 12 }}
           volumeMounts:
             {{- include "lance.tmpMount" . | nindent 12 }}
             - { name: declaration, mountPath: /etc/rask/declaration, readOnly: true }
@@ -212,8 +221,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "lance.fullname" . }}-catalog
+  name: {{ include "lance.fullname" . }}-{{ $component }}
   labels: {{- include "lance.labels" . | nindent 4 }}
 spec:
   ports: [{ name: http, port: {{ .Values.services.catalog.port }}, targetPort: http }]
-  selector: { app.kubernetes.io/component: catalog, app.kubernetes.io/instance: {{ .Release.Name }} }
+  selector: { app.kubernetes.io/component: {{ $component }}, app.kubernetes.io/instance: {{ .Release.Name }} }
+{{- end }}
+{{- end }}

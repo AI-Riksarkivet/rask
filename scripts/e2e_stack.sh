@@ -228,10 +228,12 @@ JOB_LOGS="$(mktemp)"
   kubectl wait secretstore --all --for=condition=Ready --timeout=120s >/dev/null 2>&1
   kubectl annotate externalsecret --all "external-secrets.io/force-sync=$(date +%s)" --overwrite >/dev/null 2>&1
   echo "   dev store seeded at $(date -u +%T): its SecretStore revalidated and every ExternalSecret re-synced" ) & PF_PIDS+=($!)
+# On a second run against the same cluster the finished pods of the first run's Jobs hold the image of that run.
+kubectl delete pods -l "app.kubernetes.io/instance=$RELEASE" --field-selector=status.phase=Succeeded --ignore-not-found >/dev/null 2>&1 || true
 "$(dirname "$0")/helm.sh" upgrade --install "$RELEASE" "$CHART" "${CHART_VERSION[@]}" --timeout 600s "${HELM_SET[@]}"
 
-# On a second run against the same cluster only a new pod picks up the image just loaded under the same tag.
-for d in catalog maintenance-worker console; do
+# On such a run only a new pod picks up the image just loaded under the same tag.
+for d in issuer-mirror catalog catalog-rows maintenance-worker console; do
   kubectl delete pods -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$d" \
     --ignore-not-found >/dev/null 2>&1 || true
 done
@@ -239,6 +241,7 @@ done
 # OpenFGA first: the other services refuse every request without it, so its failure would show up as theirs.
 kubectl rollout status deploy/"$RELEASE"-openfga --timeout=300s
 kubectl rollout status deploy/"$RELEASE"-catalog --timeout=300s
+kubectl rollout status deploy/"$RELEASE"-catalog-rows --timeout=300s
 kubectl rollout status deploy/"$RELEASE"-maintenance-worker --timeout=300s
 
 "$(dirname "$0")/helm.sh" upgrade --install rask-operator-crds "$OPERATOR_CRDS_CHART" "${CHART_VERSION[@]}" --reset-values --wait

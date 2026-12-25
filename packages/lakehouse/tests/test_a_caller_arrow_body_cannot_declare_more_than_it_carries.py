@@ -61,11 +61,20 @@ def test_a_batch_declaring_a_negative_length_is_refused() -> None:
 
 _TEXT = pa.table({"s": ["x" * 100_000] * 10})
 _LIMIT_BELOW_INFLATED = _TEXT.nbytes // 2
+#: Sent as about 550 kB, its 10,000 arrays take ten megabytes.
+_ONE_ROW_BATCHES = pa.Table.from_batches([pa.record_batch({f"c{column}": pa.array([1], pa.int8()) for column in range(100)})] * 100)
 
 
-def test_an_uncompressed_body_over_the_limit_is_refused() -> None:
+@pytest.mark.parametrize(
+    ("body", "limit"),
+    [
+        pytest.param(_stream(_TEXT), _LIMIT_BELOW_INFLATED, id="by-its-bytes"),
+        pytest.param(_stream(_ONE_ROW_BATCHES), 1 << 20, id="by-its-arrays"),
+    ],
+)
+def test_an_uncompressed_body_over_the_limit_is_refused(body: bytes, limit: int) -> None:
     with pytest.raises(ArrowBodyTooLargeError, match=r"over the .*-byte limit"):
-        decode_arrow_body(_stream(_TEXT), max_bytes=_LIMIT_BELOW_INFLATED)
+        decode_arrow_body(body, max_bytes=limit)
 
 
 def test_columns_sharing_one_buffer_are_held_to_what_they_declare_together() -> None:
@@ -79,7 +88,8 @@ def test_columns_sharing_one_buffer_are_held_to_what_they_declare_together() -> 
         # A column's validity buffer, which holds nothing, then its values.
         body = body.replace(struct.pack("<4q", column * size, 0, column * size, size), struct.pack("<4q", 0, 0, 0, size))
 
-    assert decode_arrow_body(body, max_bytes=columns * size).nbytes == columns * size
+    # Its 50 arrays count for a little themselves.
+    assert decode_arrow_body(body, max_bytes=columns * size + 64 * 1024).nbytes == columns * size
 
     with pytest.raises(ArrowBodyTooLargeError, match=f"buffers hold at least {columns * size:,} bytes"):
         decode_arrow_body(body, max_bytes=columns * size - 1)

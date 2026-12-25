@@ -29,7 +29,9 @@ class NoStoreMiddleware:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers.setdefault("Cache-Control", _NO_STORE)
-                headers.add_vary_header(_VARIES_ON)
+                # An answer passed on from another process varies on it already.
+                if _VARIES_ON.lower() not in {name.strip().lower() for value in headers.getlist("Vary") for name in value.split(",")}:
+                    headers.add_vary_header(_VARIES_ON)
             await send(message)
 
         await self._app(scope, receive, uncached)

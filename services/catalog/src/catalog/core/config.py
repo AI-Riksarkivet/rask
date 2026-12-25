@@ -393,19 +393,29 @@ class Settings(
     #: Whether sign-ins, allowed and denied requests and vended credentials are written to the audit log.
     audit_enabled: bool = Field(default=True, alias="RASK_AUDIT_ENABLED")
 
-    #: Bytes of the largest Arrow write; more is answered 413. The whole body is held in memory, so this times
-    #: `max_concurrent_writes` is what writes may take.
+    #: Bytes of the largest Arrow write; more is answered 413. The whole body is held in memory.
     max_body_bytes: int = Field(default=256 * 1024 * 1024, ge=1, alias="LANCE_MAX_BODY_BYTES")
     #: Bytes of the largest body on every other route, at most `max_body_bytes`. A JSON body is parsed on the event loop, so
     #: every request waits while a large one is read.
     max_json_body_bytes: int = Field(default=8 * 1024 * 1024, ge=1, alias="LANCE_MAX_JSON_BODY_BYTES")
 
-    #: Arrow writes accepted at once; more are answered 429 before their body is read. 0 sets no limit.
+    #: Arrow writes accepted at once; more are answered 429 before their body is read. 0 sets no limit on their number.
     max_concurrent_writes: int = Field(default=16, ge=0, alias="LANCE_MAX_CONCURRENT_WRITES")
+    #: Bytes the rows of the Arrow writes accepted at once may take together. A write counts for its body as it is sent, then
+    #: for its rows unpacked, each with a value of its own, and cast to the table's types; the rows of a merge and JSON count
+    #: for more. The one that passes the limit is answered 429 before that step. In memory a write takes up to about four
+    #: times what it counts for, so the writes together take up to about four times this.
+    max_concurrent_write_bytes: int = Field(default=512 * 1024 * 1024, ge=1, alias="LANCE_MAX_CONCURRENT_WRITE_BYTES")
 
     #: Seconds until a request without an answer gets 503. Its work continues, so a value below the slowest normal request,
     #: a cascade delete, reports changes as failed that then succeed.
     request_deadline_seconds: float = Field(default=300.0, gt=0, alias="LANCE_REQUEST_DEADLINE_SECONDS")
+    #: The `host:port` of the rows pods, which every request of a door that reads or rewrites rows is passed on to
+    #: (`catalog.api.row_doors`). Empty, this process serves those doors itself. The rows pods must not be given it.
+    rows_address: str = Field(default="", pattern=r"^([^\s/:@]+:[0-9]+)?$", alias="LANCE_ROWS_ADDRESS")
+    #: Whether this process runs the catalog's timers, backfills and control lane. No door needs its own process to run them:
+    #: what they leave behind is in the database and the stores, which every process of the catalog shares.
+    background_work: bool = Field(default=True, alias="LANCE_BACKGROUND_WORK")
     #: A port that answers `/livez` and `/readyz` from a thread of its own, so that a burst of requests does not delay a
     #: probe. Unset, only the serving port answers them.
     probes_port: int | None = Field(default=None, ge=1, le=65535, alias="LANCE_PROBES_PORT")
@@ -429,6 +439,16 @@ class Settings(
             raise ValueError(
                 f"LANCE_MAX_CONCURRENT_WRITES ({self.max_concurrent_writes}) and the {COMMIT_TURN_THREAD_WAITERS} threads that may wait for a commit "
                 f"turn must stay below LANCE_REQUEST_THREADS ({self.request_threads}), or writers hold every thread and reads wait"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _the_largest_write_is_admitted(self) -> Self:
+        """Refuse a limit on the writes' bytes that the largest write could never come under, however often it is sent."""
+        if self.max_concurrent_write_bytes < self.max_body_bytes:
+            raise ValueError(
+                f"LANCE_MAX_CONCURRENT_WRITE_BYTES ({self.max_concurrent_write_bytes}) must be at least LANCE_MAX_BODY_BYTES "
+                f"({self.max_body_bytes}), or a write of that size is answered 429 every time"
             )
         return self
 

@@ -21,6 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 #: Every lakehouse workload that reaches the object store: its container, and the prefix of that container's settings.
 STORE_CLIENTS = {
     "Deployment/rask-catalog": ("catalog", "LANCE"),
+    "Deployment/rask-catalog-rows": ("catalog", "LANCE"),
     "Deployment/rask-maintenance-worker": ("worker", "MAINTENANCE"),
 }
 

@@ -75,6 +75,12 @@ def _version(client: TestClient) -> int:
             "column 'doc' holds a value that is not JSON at position 0: an object names 'a' twice",
             id="one-name-twice-in-an-object",
         ),
+        pytest.param(
+            "lance_catalog$db$t/insert",
+            _rows(2, _json("{" + ",".join([f'"{"a" * 100_000}": 1'] * 2) + "}")),
+            "column 'doc' holds a value that is not JSON at position 0: an object names 'aaa",
+            id="one-long-name-twice",
+        ),
     ],
 )
 def test_a_value_that_is_not_json_is_refused_and_nothing_is_written(real_ns_client: TestClient, door: str, body: bytes, refusal: str) -> None:
@@ -87,5 +93,6 @@ def test_a_value_that_is_not_json_is_refused_and_nothing_is_written(real_ns_clie
 
     assert (refused.status_code, refused.headers["content-type"], refused.json()["code"]) == (400, "application/problem+json", 13), refused.text
     assert refused.json()["detail"].startswith(refusal), refused.text
+    assert len(refused.content) < 2_000, "the refusal quotes a caller's value whole"
     assert _version(real_ns_client) == before
     assert real_ns_client.post("/v1/table/lance_catalog$db$fresh/exists", json={}).status_code == 404

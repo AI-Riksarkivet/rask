@@ -18,6 +18,7 @@ CLIENT=(uv run --no-sync python tests/e2e-py/upgrade_from_previous.py)
 PYTHON=(uv run --no-sync python)
 DEX=http://rask-dex:5556/dex
 CATALOG_COMPONENT=app.kubernetes.io/component=catalog
+ROWS_COMPONENT=app.kubernetes.io/component=catalog-rows
 MAINTENANCE_COMPONENT=app.kubernetes.io/component=maintenance-worker
 # .dagger/upgrade_from_previous.go pushes both.
 PREVIOUS_IMAGE="lance-rest-catalog:previous"
@@ -147,6 +148,8 @@ upgrade() {
   job_done="$(kubectl get job "$job" -o jsonpath='{.status.completionTime}')"
   echo "==> the migration Job completed $(since "$t0") s into the upgrade: $(kubectl logs "job/$job" --tail=1)"
   kubectl wait --for=condition=Ready pod -l "$(rs_selector "$CATALOG_COMPONENT" "$new_rs")" --timeout=600s
+  # The new catalog pod passes the inserts below on to the rows pods.
+  kubectl rollout status "deploy/$RELEASE-catalog-rows" --timeout=600s
 
   now="$(held "$CATALOG_COMPONENT" "$old_rs")"
   same_hold "the previous release's catalog pods" "$held_before" "$now" || return 1
@@ -194,12 +197,13 @@ upgrade() {
   [ "$rc" -eq 0 ] || { echo "!! helm upgrade exited $rc" >&2; return "$rc"; }
   HELM_LOG=""
   kubectl rollout status "deploy/$RELEASE-catalog" --timeout=600s
+  kubectl rollout status "deploy/$RELEASE-catalog-rows" --timeout=600s
   kubectl rollout status "deploy/$RELEASE-maintenance-worker" --timeout=600s
   # Old pods still run through their grace period after the rollout completes, and could take the next audit.
   kubectl wait --for=delete pod -l "$(rs_selector "$CATALOG_COMPONENT" "$old_rs")" --timeout=300s
   kubectl wait --for=delete pod -l "$(rs_selector "$MAINTENANCE_COMPONENT" "$old_mrs")" --timeout=300s
   local component
-  for component in "$CATALOG_COMPONENT" "$MAINTENANCE_COMPONENT"; do
+  for component in "$CATALOG_COMPONENT" "$ROWS_COMPONENT" "$MAINTENANCE_COMPONENT"; do
     if kubectl get pods -l "$component" -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{end}' | grep -vqx "$NEW_IMAGE"; then
       echo "!! a pod of $component still runs another image after the rollout" >&2
       kubectl get pods -l "$component" -o wide >&2

@@ -4955,7 +4955,9 @@ export interface paths {
          *     its version and the staged manifest where it is.
          *
          *     Refused with 409 when another writer has taken the version. A branch the table does not have is answered 404 (code
-         *     22); create one with `POST /v1/table/{id}/branches/create`.
+         *     22); create one with `POST /v1/table/{id}/branches/create`. A commit that writes more primary keys, or moves more
+         *     rows, than the catalog can judge in a third of its pod's memory is refused with 400, whose problem body gives the most
+         *     that fit as `rows_that_fit`.
          */
         post: operations["CreateTableVersion"];
         delete?: never;

@@ -67,11 +67,12 @@ _SERVICE_ACCOUNT_USER = re.compile(r"^system:serviceaccount:(?P<namespace>[^:]+)
 
 #: SAs that more than one long-running workload may share, and why.
 _SHARED_IDENTITIES: dict[str, str] = {
+    "rask-sa-catalog": "the catalog and its rows pods run the same doors, commit to the same tables and sign as one catalog",
     "rask-sa-maintenance": "the sweep and its work-queue executor are one maintenance identity",
 }
 
 #: The workloads that verify SA tokens, for which each reads the cluster issuer's discovery document and keys.
-_ISSUER_VERIFIERS = ("Deployment/rask-catalog",)
+_ISSUER_VERIFIERS = ("Deployment/rask-catalog", "Deployment/rask-catalog-rows")
 
 #: The hook phases Helm runs before it applies the release manifest, which is what creates an ordinary SA.
 _BEFORE_THE_MANIFEST = frozenset({"pre-install", "pre-upgrade"})

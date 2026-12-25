@@ -294,6 +294,7 @@ name = "catalog"
 version = "0.1.0"
 source = { editable = "services/catalog" }
 dependencies = [
+    { name = "aiohttp" },
     { name = "boto3" },
     { name = "cachetools" },
     { name = "cryptography" },
@@ -301,6 +302,7 @@ dependencies = [
     { name = "httpx" },
     { name = "lakehouse" },
     { name = "lance-namespace" },
+    { name = "multidict" },
     { name = "numpy" },
     { name = "openfga-sdk" },
     { name = "pyarrow" },
@@ -309,10 +311,12 @@ dependencies = [
     { name = "pylance", extra = ["otel"] },
     { name = "tenacity" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "yarl" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">=3.14.4" },
     { name = "boto3", specifier = ">=1.35" },
     { name = "cachetools", specifier = ">=6" },
     { name = "cryptography", specifier = ">=49" },
@@ -320,6 +324,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "lakehouse", editable = "packages/lakehouse" },
     { name = "lance-namespace", specifier = ">=0.13.0,<0.14" },
+    { name = "multidict", specifier = ">=6" },
     { name = "numpy", specifier = ">=2.5" },
     { name = "openfga-sdk", specifier = ">=0.10.4" },
     { name = "pyarrow" },
@@ -328,6 +333,7 @@ requires-dist = [
     { name = "pylance", extras = ["otel"], specifier = ">=15.0.0" },
     { name = "tenacity", specifier = ">=9.1.4" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
+    { name = "yarl", specifier = ">=1" },
 ]
 
 [[package]]

@@ -239,3 +239,4 @@ history at `64ef118a9`, the last commit that holds every client.
 | [0236](0236-the-console-lives-inside-a-project.md) | owner | The console lives inside a project (2026-12-10) | accepted |
 | [0237](0237-the-root-listing-narrows-its-warehouses-by-openfgas-whole-list.md) | owner | A listing narrows its candidates by OpenFGA's whole list, and judges a bounded number (2026-12-20, widened 2026-12-22) | accepted |
 | [0238](0238-each-tables-orphan-check-deletes-the-residue-above-its-listing-floor.md) | LH-642 | Each table's orphan check deletes the residue above its listing floor (2026-12-20) | accepted |
+| [0239](0239-the-doors-that-read-or-rewrite-rows-run-in-pods-of-their-own.md) | LH-648 | The doors that read or rewrite rows run in pods of their own (2026-12-25) | accepted |

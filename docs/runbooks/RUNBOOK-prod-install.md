@@ -151,8 +151,8 @@ two replicas and PDBs, the catalog's memory tier and write cap, and `observabili
    ```
 
    It exits 0 only with every guard in the table at the end satisfied.
-2. Read the render: no `rask-openbao`, `rask-postgres`, `rask-openfga` or `rask-rustfs` object, and no `rask-infra-credentials` ExternalSecret; three Deployments
-   (`rask-catalog`, `rask-maintenance-worker`, `rask-console`); the ExternalSecrets `rask-database-catalog` and
+2. Read the render: no `rask-openbao`, `rask-postgres`, `rask-openfga` or `rask-rustfs` object, and no `rask-infra-credentials` ExternalSecret; four Deployments
+   (`rask-catalog`, `rask-catalog-rows`, `rask-maintenance-worker`, `rask-console`); the ExternalSecrets `rask-database-catalog` and
    `rask-database-maintenance`, and the Job `rask-catalog-migrate-r1`; the SecretStore `rask-vault` at your
    `openbao.externalAddr`; `deployment.environment.name=prod` on every service; a `rask-allow-*-egress` policy per
    platform endpoint carrying your addresses.
@@ -238,7 +238,7 @@ The install is done when each row is observed, not when Argo CD reports Synced.
 
 | # | Read | Expect |
 |---|---|---|
-| 7.1 | The Application | `Synced` and `Healthy`; `kubectl -n <ns> get deploy` shows `rask-catalog` 2/2, `rask-console` 2/2, `rask-maintenance-worker` Ready; `kubectl -n <ns> get externalsecret` Ready |
+| 7.1 | The Application | `Synced` and `Healthy`; `kubectl -n <ns> get deploy` shows `rask-catalog` 2/2, `rask-catalog-rows` 2/2, `rask-console` 2/2, `rask-maintenance-worker` Ready; `kubectl -n <ns> get externalsecret` Ready |
 | 7.2 | Secret store logins | Each service's log has `secret_store_logged_in`; repeat 3.1's per-role read-back now that the ServiceAccounts exist. A signer (catalog, maintenance) is Ready only while its own key is in its public list |
 | 7.3 | The bus | On the bus's monitoring port, `/connz?auth=true` lists each rask connection named by its bus user and none anonymous; the stream Job succeeded; the signer's own log names each decision |
 | 7.4 | OpenFGA | `rask-openfga-model`'s log says `wrote authorization model …` or `… already holds this image's model …` (or, on an empty store, that the catalog writes it at boot) |

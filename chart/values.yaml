@@ -45,6 +45,11 @@ services:
     appId: catalog
     # -- Replicas of the catalog while `autoscaling.enabled` is off. Not rendered while it is on.
     replicas: 1
+  # The second Deployment of the catalog's image, `<release>-catalog-rows`. The catalog passes it each request that reads or
+  # rewrites rows, so a heavy one cannot take permission checks and commits down with it. All else it takes from `catalog`.
+  catalogRows:
+    # -- Replicas of the rows pods while `autoscaling.enabled` is off. Not rendered while it is on.
+    replicas: 1
 image:
   # An empty registry would render a bare name, which resolves to Docker Hub.
   # -- Registry prefix of every first-party image (e.g. ghcr.io/<org>/<repo>). Required unless `localImages`.
@@ -80,11 +85,16 @@ resources:
     requests: { cpu: 50m, memory: 256Mi }
     limits: { cpu: "1", memory: 512Mi }
   # The autoscaler's target is a share of the CPU request, so a request far below the limit scales on any load at all.
-  # Memory: an idle catalog holds about 316 MB, and the largest answer its read bounds allow peaks at 555 MB.
+  # Memory: an idle catalog holds about 316 MB, and its caches take up to 40% of the limit.
   # -- CPU/memory of the catalog.
   catalog:
     requests: { cpu: 250m, memory: 384Mi }
     limits: { cpu: "1", memory: 640Mi }
+  # The render refuses a memory limit that does not hold `catalog.maxConcurrentWriteBytes`, and one not in Mi or Gi.
+  # -- CPU/memory of the rows pods.
+  catalogRows:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "1", memory: 3Gi }
 
 # === Graceful rollouts =============================================================================
 # The catalog's grace is preStopSeconds + catalog.requestDeadlineSeconds + teardownSeconds, so every request in flight at
@@ -213,14 +223,16 @@ vending:
 
 # === The catalog's limits and timers ===============================================================
 catalog:
-  # -- Most request-body bytes on create, insert and merge_insert, which buffer the body in memory (LANCE_MAX_BODY_BYTES); a larger one is answered 413. Send larger data straight to the store on a vended credential.
+  # -- Most request-body bytes on create, insert and merge_insert (LANCE_MAX_BODY_BYTES); a larger one is answered 413. Send larger data straight to the store on a vended credential.
   maxBodyBytes: 268435456 # 256 MiB
   # -- Most request-body bytes on every other route, whose JSON is parsed on the serving loop (LANCE_MAX_JSON_BODY_BYTES); a larger one is answered 413. Default 8 MiB; a lower `maxBodyBytes` caps these routes too.
   maxJsonBodyBytes: 8388608 # @schema type: integer; minimum: 1
-  # Eight is what a pod with one CPU serves. The number also sizes the pod's database pool
-  # (`postgres.catalog.pool.size`), and plus four it must stay below `services.catalog.requestThreads`.
-  # -- Most Arrow writes one catalog replica admits at once; one more is answered 429 with Retry-After. They buffer up to this times `maxBodyBytes`.
+  # -- Most Arrow writes one rows pod admits at once (LANCE_MAX_CONCURRENT_WRITES); one more is answered 429 with Retry-After. Plus four it must stay below `services.catalog.requestThreads`.
   maxConcurrentWrites: 8 # @schema type: integer; minimum: 1
+  # In memory a write takes up to about four times what it counts for here, so `resources.catalogRows.limits.memory` must
+  # hold 4 × this, and 768 MiB for the process with its caches full.
+  # -- Most bytes those writes may count for together in one rows pod (LANCE_MAX_CONCURRENT_WRITE_BYTES). A write counts for its body as it is sent, or for what has arrived where it declares no length, and from just before its rows are unpacked for what they take unpacked and cast to the table's types. One that would pass the limit is answered 429 with Retry-After and has changed nothing.
+  maxConcurrentWriteBytes: 536870912 # @schema type: integer; minimum: 1
   commitFeed:
     # Each page can cost OpenFGA a batch of 50 checks, which slows every other door's checks while it runs.
     # -- Commit-feed pages one catalog replica serves at once (LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES); one more is answered 429 with Retry-After.
@@ -240,10 +252,10 @@ catalog:
     # A 5 MiB part must cross the link inside this, whatever else the pod is moving.
     # -- Seconds one request that moves rows may take, body included (LANCE_DATA_STORE_REQUEST_TIMEOUT_S).
     dataRequestTimeoutSeconds: 120 # @schema type: number; minimum: 0.1
-  # An answer is built whole in memory before its first byte is sent, so this follows resources.catalog's memory limit.
+  # An answer is built whole in memory before its first byte is sent, so this follows resources.catalogRows's memory limit.
   # -- The most MiB one `/query` answer may carry (LANCE_QUERY_MAX_RESPONSE_MB); a query that could carry more is refused 400.
   queryMaxResponseMb: 16 # @schema type: integer; minimum: 1
-  # The process scales both down together to fit 40% of resources.catalog's memory limit: 128 and 256 take effect in full
+  # Each process scales both down together to fit 40% of its container's memory limit: 128 and 256 take effect in full
   # from a limit of 960Mi, and a larger pod caches more only when they are raised.
   lanceCache:
     # -- MiB of table metadata one catalog process keeps in memory across requests (LANCE_METADATA_CACHE_MB).
@@ -437,15 +449,21 @@ podDisruptionBudget:
   # -- minAvailable of every rendered PodDisruptionBudget.
   minAvailable: 1
 # CPU is the right signal here: a catalog pod reaches its CPU limit before requests queue.
-# Turning this on over a running release drops the Deployment's `replicas`, which the API server defaults to 1, so the
-# catalog runs one pod until the autoscaler's next sync.
+# Turning this on over a running release drops each Deployment's `replicas`, which the API server defaults to 1, so each
+# runs one pod until its autoscaler's next sync.
 autoscaling:
-  # -- Render a CPU-based HorizontalPodAutoscaler for the catalog. Scaling past `minReplicas` needs metrics-server.
+  # -- Render a CPU-based HorizontalPodAutoscaler for the catalog and one for its rows pods. Scaling past `minReplicas` needs metrics-server.
   enabled: true
-  # -- Fewest catalog replicas. On one pod at its CPU limit, stock clients' appends can run out of Lance's 30 s commit retries.
-  minReplicas: 2
-  # -- Most catalog replicas. Each keeps its database pool full while idle, so the render refuses a number whose connections do not fit `postgres.maxConnections`.
-  maxReplicas: 3
+  catalog:
+    # -- Fewest catalog replicas. On one pod at its CPU limit, stock clients' appends can run out of Lance's 30 s commit retries.
+    minReplicas: 2 # @schema type: integer; minimum: 1
+    # -- Most catalog replicas. Each keeps its database pool full while idle, so the render refuses a number whose connections do not fit `postgres.maxConnections`.
+    maxReplicas: 3 # @schema type: integer; minimum: 1
+  catalogRows:
+    # -- Fewest rows pods. A request that ends one for memory leaves the others to answer.
+    minReplicas: 2 # @schema type: integer; minimum: 1
+    # -- Most rows pods. Their database pools count against `postgres.maxConnections` as the catalog's do.
+    maxReplicas: 3 # @schema type: integer; minimum: 1
   # -- Target CPU as a percentage of the pod's CPU request, not its limit.
   targetCPUUtilizationPercentage: 70
   # -- Seconds the load must stay low before a replica is removed.
@@ -800,8 +818,10 @@ postgres:
       # -- Seconds between two credentials issued to the catalog or maintenance. The render refuses values under which a connection could outlive its credential: `pool.recycleSeconds` + this + 120 + `catalog.requestDeadlineSeconds` must stay under `ttlSeconds`.
       refreshSeconds: 900
     pool:
-      # -- Most connections one catalog replica holds. 0 derives `catalog.maxConcurrentWrites` + 4: one for each admitted write, four for reads and timers.
-      size: 0 # @schema type: integer; minimum: 0
+      # -- Most connections one catalog pod holds, for its reads, the commits of clients and its timers.
+      size: 6 # @schema type: integer; minimum: 1
+      # -- Most connections one rows pod holds. A write holds one for moments, not for as long as it runs.
+      rowsSize: 5 # @schema type: integer; minimum: 1
       # -- Most connections one maintenance worker holds; it runs one task at a time.
       maintenanceSize: 1
       # -- Seconds to wait for a pooled connection before the request is answered unavailable.

@@ -1,6 +1,6 @@
 """Past its capacity the catalog refuses load with `Retry-After`, loses nothing, and serves again once the load ends.
 
-More and more workers drive one catalog pod, held at one so the autoscaler adds no other. Run only with `--load`.
+More and more workers drive one catalog pod and one rows pod, held at one each so no autoscaler adds another. Run only with `--load`.
 """
 
 import os

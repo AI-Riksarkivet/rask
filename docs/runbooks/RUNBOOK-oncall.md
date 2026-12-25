@@ -36,6 +36,7 @@ fixture's) or a user report — not a page.
 |---|---|
 | Everything returns 503 / auth failures across the board | [OpenFGA down](#openfga-down--503-everywhere) |
 | App pods stay `0/1` and restart about every two minutes after a restart/drain | [The secret store sealed](#the-secret-store-sealed--no-app-starts) |
+| Creates, inserts, queries and counts answer 503 code 17 or 500 code 18 while describes and lists serve; `CatalogRowsPodsNotAnswering` firing | [The rows pods do not answer](#the-rows-pods-do-not-answer) |
 | A pod `CrashLoopBackOff` shortly after boot | [Slow boot / startupProbe](#crashloop-on-boot) |
 | `CatalogEstateWarehouseFaulting` or `CatalogEstateWarehouseWaitingOnADependency` firing | [The estate warehouse's row is not made](#the-estate-warehouses-row-is-not-made) |
 | A lakehouse pod restarts with exit code 70, a `background_work_ended` CRITICAL line before it | [A process ended itself](#a-process-ended-itself-exit-70) |
@@ -514,8 +515,9 @@ waits for a connection time out (`db_client_connection_timeouts_total`).
 authentication failure. In development, `kubectl exec rask-postgres-0 -- pg_isready`. For a login,
 `kubectl describe externalsecret rask-database-catalog` (its last refresh) and the issued role's `VALID UNTIL` in
 `pg_roles`. `db_client_connection_wait_time_seconds` by `error_type` shows how long the catalog's waits for a connection
-ended without one, and as what. For the pool, the catalog's sessions: `SELECT pid, usename, state, wait_event_type, now() - xact_start FROM
-pg_stat_activity WHERE application_name = 'rask-catalog'` (the readiness read logs in as `rask-catalog-health`).
+ended without one, and as what. For the pool, the catalog's sessions: `SELECT pid, client_addr, usename, state, wait_event_type,
+now() - xact_start FROM pg_stat_activity WHERE application_name = 'rask-catalog'` (the readiness read logs in as
+`rask-catalog-health`). The rows pods log in under the same names, so `client_addr`, the pod's address, says whose a session is.
 
 **`DatabaseCredentialNotRenewed`** comes before any 503: the credential a pool logs in with was issued more than two
 refreshes ago (`database_credential_issued_seconds` against `database_credential_refresh_seconds`, by pool, the oldest
@@ -532,7 +534,24 @@ volume lacks `issued_at`; a release of the chart writes and projects it.
 **Act.** Recover the database (the platform's in production; the `postgres` fixture in development): the catalog
 reconnects on its own and is never restarted for it, since liveness does not read the database. A refused login heals
 with the next credential ESO writes. An exhausted pool: end the session holding connections (`pg_terminate_backend`),
-then raise `postgres.catalog.pool.size` or the catalog's replicas when the load is the cause.
+then raise `postgres.catalog.pool.size` (the catalog's pods) or `postgres.catalog.pool.rowsSize` (the rows pods), whichever
+service's pool timed out, when the load is the cause.
+
+## The rows pods do not answer
+
+**Symptom.** `CatalogRowsPodsNotAnswering`. The doors that read or rewrite rows (create, insert, merge, update, delete, query,
+count) answer 503 code 17 with `Retry-After: 5` (60 for a write lost under its `Idempotency-Key`), or 500 code 18 for a write
+that may have landed, a create with `mode=Overwrite` among them. Every other door serves.
+
+**Cause.** The catalog passes those doors on to `rask-catalog-rows` (ADR 0239), and no pod of it answers: each was ended for
+memory, none becomes Ready, or the network policy `rask-catalog-rows` or the Service does not let the catalog's pods through.
+
+**Diagnose.** `kubectl get pods -l app.kubernetes.io/component=catalog-rows`: `OOMKilled` as a container's last state is
+memory. Otherwise `kubectl logs deploy/rask-catalog-rows -c catalog` and the pod's readiness name what it waits for, the
+same dependencies as the catalog's. Pods that are Ready point at the network between the two.
+
+**Act.** For memory, read `process_memory_usage_bytes` for `catalog-rows` and size it (OPERATORS.md § 1). For the rest, bring
+back the dependency its readiness names.
 
 ## A subscriber retries without end
 
@@ -717,8 +736,11 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 - `CatalogDatabasePoolExhausted` (critical): the catalog's database pool has given requests no connection within its
   acquire timeout for 10 minutes, each answered 503. First check:
   [The catalog's database unavailable or its pool exhausted](#the-catalogs-database-unavailable-or-its-pool-exhausted).
+- `CatalogRowsPodsNotAnswering` (critical): no catalog pod has had an answer from the rows pods for 5 minutes. See
+  [The rows pods do not answer](#the-rows-pods-do-not-answer).
 - `CatalogWritesShedSustained` (warning): bulk Arrow-IPC writes answered 429 for 15 minutes. First check: the catalog's
-  write load; then scale its replicas or raise `LANCE_MAX_CONCURRENT_WRITES`, watching pod memory.
+  write load; then add rows pods, or raise the limit it reached: `catalog.maxConcurrentWrites` for many small writes,
+  `catalog.maxConcurrentWriteBytes` with `resources.catalogRows` for large ones (OPERATORS.md § 1).
 - `CatalogListingLoadReachedInteractiveFrequency` (warning): namespace, table or warehouse listing above 1 request/s for
   30 minutes. Nothing is broken: re-read the per-route rates against ADR 0217's parked query store (decision 3).
 - `CatalogEstateWarehouseFaulting` (warning): the catalog's estate-warehouse task has failed every try for 10 minutes

@@ -123,6 +123,8 @@ maintenance import it:
 ```
 HTTP request
   │
+  ├─ A row door's request is passed on whole to the rows pods, which do everything below  (catalog/api/row_doors.py, ADR 0239)
+  │
   ├─ 1. Authn  (catalog/api/security.py)
   │      verify the OIDC JWT (signature via JWKS, iss/aud/exp, alg allowlist).
   │      → CurrentToken (the caller's sub) or 401. Fail closed if verifier missing → 503.

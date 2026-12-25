@@ -16,6 +16,7 @@ from catalog.core.expression_bounds import Built
 from catalog.core.expression_reads import built_row_bytes, copies_at, refuse_a_scan_past_the_budget
 from catalog.core.query_bounds import TooManyRowsError
 from catalog.core.scan_bounds import PROCESS_BATCH_ROWS, ROWS_READ_AHEAD, path_widths, request_budget_bytes, row_width
+from catalog.services.cast_size import bytes_in_rows
 
 
 __all__ = ["refuse_a_merge_past_the_budget", "refuse_an_update_past_the_budget"]
@@ -70,13 +71,15 @@ def refuse_a_merge_past_the_budget(
     refuse_a_scan_past_the_budget(dataset, "when_not_matched_by_source_delete_filt", delete_filter, kept_rows=2 * stored)
     if not rows.num_rows:
         return
-    sent = int(-(-rows.nbytes // rows.num_rows))
+    sent_bytes = {name: bytes_in_rows(rows.column(name)) for name in rows.column_names}
+    sent = -(-sum(sent_bytes.values()) // rows.num_rows)
+    sent_widths = {name: -(-taken // rows.num_rows) for name, taken in sent_bytes.items()}
     left_out = [name for name in dataset.schema.names if name not in rows.column_names]
     updates = req.when_matched_update_all or req.when_matched_update_all_filt is not None
     deletes = req.when_not_matched_by_source_delete or req.when_not_matched_by_source_delete_filt is not None
     reads = bool(left_out) and updates and (deletes or not _finds_rows_through_an_index(dataset, req))
     read = row_width(dataset, left_out if reads else [])
-    filtered = _filter_row_bytes(dataset, rows, update_filter)
+    filtered = _filter_row_bytes(dataset, rows.schema, sent_widths, built=update_filter)
 
     def held(merged: int) -> int:
         own = (_COPIES_OF_A_SENT_ROW * sent + filtered) * merged
@@ -91,20 +94,19 @@ def refuse_a_merge_past_the_budget(
     if read.columns:
         asked += f" and reads about {read.plain + read.blobs} bytes a row of the columns it leaves out, {left_out[:5]}"
     advice = " Send every column of the table, and the merge reads none of its rows." if reads else ""
-    widths = read.columns | {name: rows.column(name).nbytes // rows.num_rows for name in rows.column_names}
-    advice += _blob_advice(dataset.schema, widths, read.plain + read.blobs + sent)
+    advice += _blob_advice(dataset.schema, read.columns | sent_widths, read.plain + read.blobs + sent)
     _refuse_past_the_budget(rows.num_rows, held, asked=asked, advice=advice)
 
 
-def _filter_row_bytes(dataset: lance.LanceDataset, rows: pa.Table, built: Built) -> int:
+def _filter_row_bytes(dataset: lance.LanceDataset, rows: pa.Schema, sent_widths: Mapping[str, int], *, built: Built) -> int:
     """The bytes a filter on matched rows takes for one of them. It names a sent column `source.a` and a stored one `target.a`."""
-    sent = {name.casefold(): int(-(-rows.column(name).nbytes // rows.num_rows)) for name in rows.column_names}
+    sent = {name.casefold(): width for name, width in sent_widths.items()}
     stored: Counter[str] = Counter()
     taken = built.own_bytes
     for path in built.copies:
         side, _, column = path.partition(".")
         if side.casefold() == "source":
-            taken += copies_at(built, path, schema=rows.schema, column=column) * sent.get(column.partition(".")[0].casefold(), 0)
+            taken += copies_at(built, path, schema=rows, column=column) * sent.get(column.partition(".")[0].casefold(), 0)
         elif side.casefold() == "target":
             stored[column] += copies_at(built, path, schema=dataset.schema, column=column)
     return taken + sum(stored[column] * width for column, width in path_widths(dataset, stored).items())

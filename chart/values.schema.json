@@ -123,17 +123,41 @@
         "autoscaling": {
             "type": "object",
             "properties": {
+                "catalog": {
+                    "type": "object",
+                    "properties": {
+                        "maxReplicas": {
+                            "description": "Most catalog replicas. Each keeps its database pool full while idle, so the render refuses a number whose connections do not fit `postgres.maxConnections`.",
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "minReplicas": {
+                            "description": "Fewest catalog replicas. On one pod at its CPU limit, stock clients' appends can run out of Lance's 30 s commit retries.",
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "catalogRows": {
+                    "type": "object",
+                    "properties": {
+                        "maxReplicas": {
+                            "description": "Most rows pods. Their database pools count against `postgres.maxConnections` as the catalog's do.",
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "minReplicas": {
+                            "description": "Fewest rows pods. A request that ends one for memory leaves the others to answer.",
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "enabled": {
-                    "description": "Render a CPU-based HorizontalPodAutoscaler for the catalog. Scaling past `minReplicas` needs metrics-server.",
+                    "description": "Render a CPU-based HorizontalPodAutoscaler for the catalog and one for its rows pods. Scaling past `minReplicas` needs metrics-server.",
                     "type": "boolean"
-                },
-                "maxReplicas": {
-                    "description": "Most catalog replicas. Each keeps its database pool full while idle, so the render refuses a number whose connections do not fit `postgres.maxConnections`.",
-                    "type": "integer"
-                },
-                "minReplicas": {
-                    "description": "Fewest catalog replicas. On one pod at its CPU limit, stock clients' appends can run out of Lance's 30 s commit retries.",
-                    "type": "integer"
                 },
                 "scaleDownStabilizationSeconds": {
                     "description": "Seconds the load must stay low before a replica is removed.",
@@ -292,11 +316,16 @@
                     "additionalProperties": false
                 },
                 "maxBodyBytes": {
-                    "description": "Most request-body bytes on create, insert and merge_insert, which buffer the body in memory (LANCE_MAX_BODY_BYTES); a larger one is answered 413. Send larger data straight to the store on a vended credential.",
+                    "description": "Most request-body bytes on create, insert and merge_insert (LANCE_MAX_BODY_BYTES); a larger one is answered 413. Send larger data straight to the store on a vended credential.",
                     "type": "integer"
                 },
+                "maxConcurrentWriteBytes": {
+                    "description": "Most bytes those writes may count for together in one rows pod (LANCE_MAX_CONCURRENT_WRITE_BYTES). A write counts for its body as it is sent, or for what has arrived where it declares no length, and from just before its rows are unpacked for what they take unpacked and cast to the table's types. One that would pass the limit is answered 429 with Retry-After and has changed nothing.",
+                    "type": "integer",
+                    "minimum": 1
+                },
                 "maxConcurrentWrites": {
-                    "description": "Most Arrow writes one catalog replica admits at once; one more is answered 429 with Retry-After. They buffer up to this times `maxBodyBytes`.",
+                    "description": "Most Arrow writes one rows pod admits at once (LANCE_MAX_CONCURRENT_WRITES); one more is answered 429 with Retry-After. Plus four it must stay below `services.catalog.requestThreads`.",
                     "type": "integer",
                     "minimum": 1
                 },
@@ -1363,10 +1392,15 @@
                                     "description": "Seconds after which a connection is replaced at its next use.",
                                     "type": "integer"
                                 },
-                                "size": {
-                                    "description": "Most connections one catalog replica holds. 0 derives `catalog.maxConcurrentWrites` + 4: one for each admitted write, four for reads and timers.",
+                                "rowsSize": {
+                                    "description": "Most connections one rows pod holds. A write holds one for moments, not for as long as it runs.",
                                     "type": "integer",
-                                    "minimum": 0
+                                    "minimum": 1
+                                },
+                                "size": {
+                                    "description": "Most connections one catalog pod holds, for its reads, the commits of clients and its timers.",
+                                    "type": "integer",
+                                    "minimum": 1
                                 },
                                 "statementTimeoutSeconds": {
                                     "description": "Seconds one statement may run before the database cancels it and the request is answered 503. Keep it above the ten seconds a write waits for a row lock, or the wait would end as an outage instead of a conflict.",
@@ -1484,6 +1518,37 @@
             "properties": {
                 "catalog": {
                     "description": "CPU/memory of the catalog.",
+                    "type": "object",
+                    "properties": {
+                        "limits": {
+                            "type": "object",
+                            "properties": {
+                                "cpu": {
+                                    "type": "string"
+                                },
+                                "memory": {
+                                    "type": "string"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "requests": {
+                            "type": "object",
+                            "properties": {
+                                "cpu": {
+                                    "type": "string"
+                                },
+                                "memory": {
+                                    "type": "string"
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "catalogRows": {
+                    "description": "CPU/memory of the rows pods.",
                     "type": "object",
                     "properties": {
                         "limits": {
@@ -1643,6 +1708,16 @@
                             "type": "integer",
                             "maximum": 256,
                             "minimum": 6
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "catalogRows": {
+                    "type": "object",
+                    "properties": {
+                        "replicas": {
+                            "description": "Replicas of the rows pods while `autoscaling.enabled` is off. Not rendered while it is on.",
+                            "type": "integer"
                         }
                     },
                     "additionalProperties": false

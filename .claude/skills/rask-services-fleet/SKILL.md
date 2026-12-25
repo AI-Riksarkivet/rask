@@ -59,10 +59,11 @@ chart names no client.
 | Service | Port | Public prefix | What it is |
 |---|---|---|---|
 | **catalog** | 2333 | `/api/catalog` (its `/v1` and `/management/v1` doors) | the Lance Namespace REST catalog and the management doors, among them the commit feed (`GET /management/v1/commit-events`) and a table's lineage (`upstream`, `downstream`, `provenance`, ADR 0231) (`rask-lance-catalog`) |
+| **catalog-rows** | 2333 | none | the catalog's image again, `<release>-catalog-rows` (ADR 0239): the doors that read or rewrite rows (create, insert, merge, update, delete, query, count and the like), with a memory limit of its own and no background work. The catalog passes each such request on whole to `LANCE_ROWS_ADDRESS`, and the network admits nobody else; the answer to one is in this pod's log and under `service_name="catalog-rows"` |
 | **maintenance** | 8001 (probes only) | none | the work-queue worker (each table's pass, the hourly audit, the daily scan, ADR 0198) and the write-event lane, one process (`python -m maintenance.worker`); it pulls its tasks, its fired schedules, the store's events and the commit announcements from NATS, and is reached by nothing but its probes |
 | **console** | 3000 | `/` | the console's static-file server (`serve.ts`), the lakehouse's own UI; calls no door itself (`rask-frontend`) |
 
-**The kubelet probes a port of the probes' own**, named `probes` on each container: 2334 on the catalog
+**The kubelet probes a port of the probes' own**, named `probes` on each container: 2334 on the catalog and its rows pods
 (`services.catalog.probesPort`, `LANCE_PROBES_PORT`) and the worker's 8001. `/livez` and `/readyz` are answered there from a thread of their own
 (`lakehouse.process.probe_server`), so a probe does not wait behind a burst of requests on the serving loop (measured
 2026-11-23, XC-204: 2.2 to 2.5 s on the serving port against under 0.3 s there), and `/livez` there fails once the

@@ -46,6 +46,22 @@ a store is filled that this same sync starts.
 One Secret for each generated password. The External Secrets Operator (ESO) generates all keys of a Secret at once, so a
 password added to a shared Secret would replace the ones the running stores already use.
 
+## `{{- define "lance.catalogComponents" -}}["catalog","catalog-rows"]{{- end -}}`
+
+The pod labels of the catalog's two Deployments. They share one ServiceAccount, so every list by identity names the catalog
+once and every list by pod label names both.
+
+## `{{- define "lance.databasePool" -}}`
+
+The connections one pod holds, by its component. The sum over every pod and the pod's own environment both read it here.
+
+## `{{- define "lance.maxConcurrentWriteBytes" -}}`
+
+The one place that holds the rows pods' memory limit and the bytes of the writes they admit to each other. A burst of writes
+would end pods sized too small for it, and that shows only under load, so the render refuses them. It reads the limit in `Mi`
+and `Gi` alone and says so for another unit, since a limit it could not read would pass unchecked. With no limit set there is
+nothing to exceed.
+
 ## `{{- define "lance.rollout" -}}`
 
 No pod is removed before its replacement is Ready. Kubernetes' default takes away up to a quarter of the replicas first.
@@ -376,8 +392,8 @@ stops the render.
 
 ## `{{- define "lance.secretReaderComponents" -}}`
 
-The pod labels of everything that logs in to the store. The maintenance worker and the migration Job are added by name,
-because their labels differ from their app ids.
+The pod labels of everything that logs in to the store. The rows pods, the maintenance worker and the migration Job are
+added by name, because their labels differ from their app ids.
 
 ## `{{- define "lance.allocatorEnv" -}}`
 
@@ -426,6 +442,7 @@ Each holder is counted at the most pods a rollout runs at once:
 
 - the catalog: its most replicas plus a quarter, each with its pool and one login for readiness; one login for each of its
   nine timers; and one for the migration Job;
+- the rows pods: their most replicas plus a quarter, each with its pool and one login for readiness;
 - the maintenance worker: its replicas plus one, each with its pool and one login for readiness;
 - the chart's own OpenFGA: its replicas plus a quarter, each with `openfga.datastore.maxOpenConns`, and one for its migrate
   Job.

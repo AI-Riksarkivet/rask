@@ -51,7 +51,7 @@ tests:
               service: catalog
             exp_annotations:
               summary: "The catalog has shed writes for 15 minutes: it is over its write-concurrency capacity"
-              description: "The catalog has answered bulk Arrow IPC writes 429 for 15 minutes, which is its limit on writes at once. Scale the catalog's replicas or raise LANCE_MAX_CONCURRENT_WRITES, and watch the pods' memory: each write buffers up to 256 MiB. Runbook: docs/runbooks/RUNBOOK-oncall.md"
+              description: "The catalog has answered bulk Arrow IPC writes 429 for 15 minutes, since they reached a limit on the writes one rows pod admits at once. Add rows pods (autoscaling.catalogRows), or raise the limit: catalog.maxConcurrentWrites for many small writes, catalog.maxConcurrentWriteBytes together with resources.catalogRows for large ones. Runbook: docs/runbooks/RUNBOOK-oncall.md"
 
   # A burst that stops after three minutes: quiet.
   - interval: 1m
@@ -62,6 +62,53 @@ tests:
       - eval_time: 18m
         alertname: CatalogWritesShedSustained
         exp_alerts: []
+
+  # The rows pods answer neither of two catalog pods from 5m on: fires at 10m, and no sooner.
+  - interval: 1m
+    input_series:
+      - series: 'dependency_answering{service_name="catalog", dependency="rows", k8s_pod_name="rask-catalog-a"}'
+        values: "1x4 0x15"
+      - series: 'dependency_answering{service_name="catalog", dependency="rows", k8s_pod_name="rask-catalog-b"}'
+        values: "1x4 0x15"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CatalogRowsPodsNotAnswering
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CatalogRowsPodsNotAnswering
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: catalog
+            exp_annotations:
+              summary: "No catalog pod has had an answer from the rows pods for 5m"
+              description: "Every catalog pod has read the rows pods (`catalog-rows`) as not answering for 5 minutes. The doors that read or rewrite rows fail; permission checks, metadata and commits of files a client wrote go on. Runbook: docs/runbooks/RUNBOOK-oncall.md#the-rows-pods-do-not-answer"
+
+  # One of two catalog pods has no answer from them, and the other does; another dependency is down everywhere: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'dependency_answering{service_name="catalog", dependency="rows", k8s_pod_name="rask-catalog-a"}'
+        values: "0x20"
+      - series: 'dependency_answering{service_name="catalog", dependency="rows", k8s_pod_name="rask-catalog-b"}'
+        values: "1x20"
+      - series: 'dependency_answering{service_name="catalog", dependency="other", k8s_pod_name="rask-catalog-b"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: CatalogRowsPodsNotAnswering
+        exp_alerts: []
+
+  # A rows pod's pool times out a wait every minute: the same alert.
+  - interval: 1m
+    input_series:
+      - series: 'db_client_connection_timeouts_total{service_name="catalog-rows", db_client_connection_pool_name="rask-catalog@rask-postgres:5432/catalog"}'
+        values: "0+1x30"
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CatalogDatabasePoolExhausted", alertstate="firing"})
+        eval_time: 12m
+        exp_samples:
+          - labels: "{}"
+            value: 1
 
   # The pool times out a wait every minute: fires 10m after the first, and no sooner.
   - interval: 1m

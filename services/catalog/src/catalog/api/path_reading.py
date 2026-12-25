@@ -21,7 +21,7 @@ _ESCAPED_SLASH: Final = re.compile(rb"%2f", re.IGNORECASE)
 
 
 class PathReadingMiddleware:
-    """Strip the catalog's public prefix from the path and read a bare `+` as a space.
+    """Strip the catalog's public prefix and one `/` at the end from the path, and read a bare `+` as a space.
 
     It wraps the whole app, so that every layer beneath decides on the same path. A path holding an escaped `/` is left as
     sent, for `EscapedSlashRefusal`.
@@ -35,9 +35,11 @@ class PathReadingMiddleware:
         if raw is None or _ESCAPED_SLASH.search(raw):
             await self._app(scope, receive, send)
             return
-        unprefixed = _without_prefix(raw, _public_prefix(scope))
-        if unprefixed != raw or b"+" in raw:
-            scope = {**scope, "raw_path": unprefixed, "path": unquote(unprefixed.decode("ascii").replace("+", " "))}
+        bare = _without_prefix(raw, _public_prefix(scope))
+        if bare != b"/":
+            bare = bare.removesuffix(b"/")
+        if bare != raw or b"+" in raw:
+            scope = {**scope, "raw_path": bare, "path": unquote(bare.decode("ascii").replace("+", " "))}
         await self._app(scope, receive, send)
 
 
