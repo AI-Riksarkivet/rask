@@ -93,7 +93,7 @@ async def connected_queue(settings: MaintenanceQueue, loops: Supervisor) -> Asyn
     `loops` runs the renewal of the connection's session.
 
     Raises:
-        OSError: The pod's token is not there to read.
+        OSError: The bus's CA bundle could not be read.
     """
     if not settings.nats_url:
         yield None
@@ -123,7 +123,7 @@ async def running_worker(
     connection drains; a task cut short is delivered to another replica.
 
     Raises:
-        OSError: The pod's token is not there to read.
+        OSError: The bus's CA bundle could not be read.
         ClaimsBucketMissingError: The bus holds no claims bucket.
     """
     # The session's renewal has its own supervisor, because it must run on through the drain until the connection closes.

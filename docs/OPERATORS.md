@@ -573,15 +573,18 @@ store login (`openbao.externalReaders`). No lakehouse pod is one.
 **TLS is required on a real deployment.** Each pod's token crosses in `CONNECT`, so a render on a real deployment
 refuses a `nats.url` whose scheme is not `tls://` (`templates/prod-credentials.yaml`). `nats.ca.configMap` (key
 `nats.ca.key`, default `ca.crt`) names a ConfigMap of the release's namespace holding the CA the bus's certificate
-chains to; it is mounted read-only into every session user's pod. Empty means the system trust store.
+chains to; it is mounted read-only into every session user's pod. Empty means the system trust store. A running pod
+takes a new CA from the ConfigMap by itself, once its connection has failed against it: the maintenance worker at its next
+attempt, the catalog when its client has used up its attempts and it opens another. The CA before stays trusted in the
+worker until its process ends and in the catalog for as long as its client lives, session renewals included, so restart
+both after withdrawing a CA.
 
 **A `tls://` server takes the TLS handshake before its greeting** (nats-server `tls { handshake_first: true }`, or
 `auto` to serve clients of both kinds; the NATS fixture sets `auto`). Every client of the release opens with the
-handshake (`lakehouse.events.bus`, the maintenance worker's queue, the stream Job's `--tlsfirst`), because a NATS client that
-waits for the greeting encrypts only when that unencrypted line asks it to: a server that leaves the request out, or
-anyone on the path who removes it, is then sent the pod's token in the clear (measured on nats-py 2.16.0, 2026-11-15,
-`packages/lakehouse/tests/test_a_process_publishes_to_the_bus_as_itself.py`). Against a server that greets first the
-handshake fails and nothing is sent: the pods stay unconnected and say `bus_not_connected`.
+handshake (`lakehouse.events.bus`, the maintenance worker's queue, the stream Job's `--tlsfirst`), because the greeting
+crosses unencrypted, where anyone on the path can write it. Against a server that greets first the handshake fails and no
+token is sent (`packages/lakehouse/tests/test_a_process_publishes_to_the_bus_as_itself.py`, on nats-py 2.17.0): the pods
+stay unconnected, and the catalog says `bus_not_connected`.
 
 **Production (owner ruling R1): the platform runs NATS, its TLS, its signer and its store; rask owns no trust root.**
 Name the bus in `nats.url` (`tls://`), its CA in `nats.ca`, and have the signer read ConfigMap

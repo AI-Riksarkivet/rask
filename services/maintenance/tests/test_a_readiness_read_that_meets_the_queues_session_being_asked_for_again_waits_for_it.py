@@ -1,14 +1,16 @@
-"""A worker renews its session with the bus before it ends, and its connection is away for a round trip while it does.
+"""A worker renews its session with the bus before it ends, and its connection is away until the bus has answered the new sign-in.
 
 A readiness probe that falls in that moment waits for the connection, or each renewal could report the bus as down.
 """
 
 import asyncio
+from pathlib import Path
 from typing import NoReturn
 from unittest.mock import AsyncMock, create_autospec
 
 import pytest
 from nats.aio.client import Client
+from tests.loopback_bus import loopback_bus, tls_of
 
 from lakehouse.database import Database
 from lakehouse.events.bus import BusSettings
@@ -28,23 +30,39 @@ from maintenance.services.queue import QueueUnavailableError, TaskQueue
     ],
 )
 @pytest.mark.asyncio
-async def test_a_readiness_read_waits_for_a_connection_that_is_reconnecting(monkeypatch: pytest.MonkeyPatch, back_after: float | None, answers: bool) -> None:
+async def test_a_readiness_read_waits_for_a_connection_that_is_reconnecting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, back_after: float | None, answers: bool
+) -> None:
+    """The read meets the client after it has sent its token and before the bus has answered it."""
     monkeypatch.setattr("maintenance.services.queue._RECONNECTED_WITHIN_SECONDS", 0.5)
-    client = create_autospec(Client, instance=True)
-    client.is_connected, client.is_reconnecting = False, True
+    tls, ca = tls_of(tmp_path, "bus-ca")
+    token, ca_file = tmp_path / "token", tmp_path / "ca.crt"
+    token.write_text("the-pods-token")
+    ca_file.write_bytes(ca)
+    async with loopback_bus(tls) as bus, Supervisor() as loops:
+        presenting = BusSettings.model_validate(
+            {"RASK_BUS_URL": bus.url, "RASK_BUS_USER": "maintenance-worker", "RASK_BUS_TOKEN_FILE": str(token), "RASK_BUS_CA_FILE": str(ca_file)}
+        )
+        queue = await TaskQueue.connect(bus.url, presenting, name="maintenance-worker", loops=loops)
+        try:
+            bus.answering.clear()
+            bus.cut()
+            async with asyncio.timeout(10):
+                while bus.signed_in < 2:
+                    await asyncio.sleep(0.01)
+            if back_after is not None:
+                asyncio.get_running_loop().call_later(back_after, bus.answering.set)
 
-    def back() -> None:
-        client.is_connected, client.is_reconnecting = True, False
+            told = None
+            try:
+                await queue.answering()
+            except QueueUnavailableError as exc:
+                told = str(exc)
+        finally:
+            bus.answering.set()
+            await queue.close()
 
-    if back_after is not None:
-        asyncio.get_running_loop().call_later(back_after, back)
-    queue = TaskQueue(client, asyncio.Event(), asyncio.create_task(asyncio.sleep(0)))
-
-    if answers:
-        await queue.answering()
-    else:
-        with pytest.raises(QueueUnavailableError, match="not up"):
-            await queue.answering()
+    assert told == (None if answers else "the connection to the bus is not up")
 
 
 class _Ended(Exception):  # noqa: N818 — what stands in for the process's end, not an error
@@ -53,7 +71,7 @@ class _Ended(Exception):  # noqa: N818 — what stands in for the process's end,
 
 @pytest.mark.asyncio
 async def test_a_renewal_that_fails_ends_the_process_as_a_kept_loop_does(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The bus closes a connection that nobody renews, so a worker whose renewal failed must be restarted."""
+    """The bus ends a session that nobody renews, whatever is running, so a worker whose renewal failed must be restarted."""
     monkeypatch.setattr("lakehouse.events.bus._RENEW_MARGIN_SECONDS", (300.0, 300.0))
     client = create_autospec(Client, instance=True)
     client.force_reconnect = AsyncMock(side_effect=RuntimeError("the socket is gone"))

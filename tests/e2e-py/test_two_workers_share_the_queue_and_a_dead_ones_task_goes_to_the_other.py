@@ -1143,15 +1143,22 @@ async def _all_held(reader: Client) -> bool:
 # --- a worker's session ----------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("told", "the_bus_ends_them"),
+    [
+        pytest.param(_SHORT_SESSION, False, id="renewed-in-time"),
+        # As in a pod that was not restarted after sessions were made shorter, which renews too late.
+        pytest.param(_LONG_SESSION, True, id="each-ended-by-the-bus"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_worker_renews_its_session_on_its_client_while_a_pass_runs(fleet: _Fleet) -> None:
-    """A pass can last longer than a session on the bus. The worker must renew in time, twice here, so that the bus never
-    ends its session, and the task runs once and is acknowledged."""
+async def test_a_pass_that_outlasts_its_workers_sessions_runs_once_and_is_acknowledged(fleet: _Fleet, told: int, the_bus_ends_them: bool) -> None:
+    """The worker holds the pass's task across two changes of session, on one client and in one process."""
     bus, runs = fleet.bus, _Runs()
     release = runs.held["renewing"] = asyncio.Event()
     lane = await fleet.lane()
     with bus.rig.sessions_of(_SHORT_SESSION):
-        replica = await fleet.start("renewing", runs, session_seconds=_SHORT_SESSION)
+        replica = await fleet.start("renewing", runs, session_seconds=told)
         granted = bus.granted()
         assert await lane.enqueue(_task("renewing")) is True, fleet.bus.refusals()
         assert await _until(lambda: runs.times("renewing") == 1, 15), f"the task never ran; refused: {fleet.bus.refusals()}"
@@ -1165,24 +1172,9 @@ async def test_a_worker_renews_its_session_on_its_client_while_a_pass_runs(fleet
 
         settled = await _until(acknowledged, 15)
     expired = [line for line in bus.logged_since().splitlines() if f'/APP/user:{_WORKER}" - ->> [-ERR' in line and "User Authentication Expired" in line]
-    assert (renewed, replica.ended, expired, runs.times("renewing"), settled) == (True, [], [], 1, True), (
-        f"renewed twice: {renewed}, ended: {replica.ended}, the bus ended {len(expired)} sessions, ran {runs.times('renewing')} times, acknowledged: {settled}"
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_worker_whose_session_the_bus_ends_ends_its_process(fleet: _Fleet, tmp_path: Path) -> None:
-    """A pod that was not restarted after sessions were made shorter renews too late. nats-py closes the connection for good
-    when the bus ends its session, so the worker must end too and let a new container sign in."""
-    bus = fleet.bus
-    log = tmp_path / "holding.log"
-    with bus.rig.sessions_of(_SHORT_SESSION):
-        holding = await _holding(bus.rig.url, bus.rig.pod(_WORKER), log, _LONG_SESSION)
-        fleet.processes.append(holding)
-        assert await _said(holding) == ["connected"], f"a worker could not connect presenting its pod's token: {log.read_text()[-600:]}"
-        ended = await _until(lambda: holding.returncode is not None, _SHORT_SESSION + 20)
-    assert (ended, holding.returncode, "maintenance_bus_closed" in log.read_text()) == (True, _HUNG_EXIT, True), (
-        f"a worker whose session the bus ended kept its process or ended otherwise (exit {holding.returncode}): {log.read_text()[-600:]}"
+    assert (renewed, replica.ended, len(expired) >= 2, runs.times("renewing"), settled) == (True, [], the_bus_ends_them, 1, True), (
+        f"two more sessions: {renewed}, ended: {replica.ended}, the bus ended {len(expired)} sessions, ran {runs.times('renewing')} times,"
+        f" acknowledged: {settled}"
     )
 
 

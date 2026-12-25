@@ -93,7 +93,7 @@ _MARK = "rask.dev/release"
 _HELD_BEFORE = 5
 #: How many control events a burst carries, and the bytes of padding in each.
 _BURST, _BURST_BYTES = 2000, 2048
-#: Bodies and headers that any publisher may send, and that nats-py 2.16.0 takes for the server's own status messages: an
+#: Bodies and headers that any publisher may send, and that nats-py 2.17.0 takes for the server's own status messages: an
 #: idle heartbeat, an empty pull and a failure.
 _STATUS_HEADED: tuple[tuple[bytes, dict[str, str]], ...] = (
     (b"", {"Status": "100", "Description": "Idle Heartbeat"}),
@@ -237,7 +237,7 @@ async def _connected_as(rig: Rig, user: str, url: str | None = None, *, session_
     """The connection a service of `user` opens from its pod, once it is up."""
     settings = (pod or rig.pod(user)).settings(url or rig.url, session_seconds)
     async with _session_of(settings) as session:
-        assert await _settles(session, up=True, within=20), f"the seam never connected to the bus as {user}"
+        assert await _settles(session, up=True, within=20), f"the seam never connected to the bus as {user}, having met {sorted(session._said)}"
         yield session
 
 
@@ -315,6 +315,16 @@ def _ended(caplog: pytest.LogCaptureFixture, user: str) -> int:
     return sum(1 for r in caplog.records if r.name == seam.__name__ and r.getMessage() == "bus_connection_ended" and r.__dict__.get("user") == user)
 
 
+def _faults(caplog: pytest.LogCaptureFixture, user: str, since: int) -> str:
+    """What `user`'s connections logged as going wrong, from the record numbered `since` on."""
+    told = [
+        f"{r.getMessage()} {r.__dict__['error']}"
+        for r in caplog.records[since:]
+        if r.name == seam.__name__ and r.getMessage() in {"bus_error", "bus_not_connected"} and r.__dict__.get("user") == user
+    ]
+    return f"it logged {told}"
+
+
 async def _a_service_outlasts_a_bus_it_cannot_reach(bus: Rig, user: str, rig: Client, caplog: pytest.LogCaptureFixture) -> list[str]:
     """A service cut off from the bus fails its publishes at once, and publishes again without a restart.
 
@@ -326,7 +336,7 @@ async def _a_service_outlasts_a_bus_it_cannot_reach(bus: Rig, user: str, rig: Cl
     await link.start()
     try:
         async with _connected_as(bus, user, link.url) as session:
-            ended_once, first = _ended(caplog, user), session._client
+            ended_once, first, cut_at = _ended(caplog, user), session._client, len(caplog.records)
             await link.stop()
             if not await _settles(session, up=False, within=10):
                 findings.append(f"{user}'s connection still answers as up 10 s after its bus was cut off")
@@ -342,15 +352,19 @@ async def _a_service_outlasts_a_bus_it_cannot_reach(bus: Rig, user: str, rig: Cl
                 findings.append("a publish with no connection to the bus was taken as delivered")
             await link.start()
             if not await _settles(session, up=True, within=15) or session._client is not first or _ended(caplog, user) != ended_once:
-                findings.append(f"nats-py did not reconnect {user} by itself after a short cut ({_ended(caplog, user) - ended_once} connections ended)")
+                findings.append(
+                    f"nats-py did not reconnect {user} by itself after a short cut ({_ended(caplog, user) - ended_once} connections ended):"
+                    f" {_faults(caplog, user, cut_at)}"
+                )
             findings += await _published_once_under_its_id(session, user, topic, rig)
 
+            cut_at = len(caplog.records)
             await link.stop()
             if not await _until(lambda: _ended(caplog, user) > ended_once, 30):
-                findings.append(f"the seam never opened another client for {user} once nats-py had given its connection up")
+                findings.append(f"the seam never opened another client for {user} once nats-py had given its connection up: {_faults(caplog, user, cut_at)}")
             await link.start()
             if not await _settles(session, up=True, within=20):
-                findings.append(f"the seam did not connect {user} again once its bus was back")
+                findings.append(f"the seam did not connect {user} again once its bus was back: {_faults(caplog, user, cut_at)}")
             else:
                 findings += await _published_once_under_its_id(session, user, topic, rig)
     finally:
@@ -358,7 +372,7 @@ async def _a_service_outlasts_a_bus_it_cannot_reach(bus: Rig, user: str, rig: Cl
     return findings
 
 
-async def _a_session_with_no_inbox_of_its_own_is_not_held(bus: Rig, rig: Client) -> tuple[list[str], set[tuple[str, str]]]:
+async def _a_session_with_no_inbox_of_its_own_is_not_held(bus: Rig, rig: Client, caplog: pytest.LogCaptureFixture) -> tuple[list[str], set[tuple[str, str]]]:
     """A service that may not listen on its own inbox must not count as connected, since no acknowledgement can reach it.
 
     Its publishes fail at once, and work after the user is granted the inbox.
@@ -385,9 +399,10 @@ async def _a_session_with_no_inbox_of_its_own_is_not_held(bus: Rig, rig: Client)
         else:
             findings.append("a publish on a session with no inbox of its own was taken as delivered")
         own = bus.permissions(UNHEARD).model_copy(update={"subscribe": (f"_INBOX_{UNHEARD}.>",)})
+        scoped_at = len(caplog.records)
         findings += [f"the servers did not take {UNHEARD}'s key scoped to its own inbox: {unheard}" for unheard in await bus.scope(UNHEARD, own)]
         if not await _settles(session, up=True, within=30):
-            findings.append("the seam did not connect once the key's scope granted its inbox")
+            findings.append(f"the seam did not connect once the key's scope granted its inbox: {_faults(caplog, UNHEARD, scoped_at)}")
         else:
             findings += await _published_once_under_its_id(session, UNHEARD, topic, rig)
     return findings, {(UNHEARD, f"_INBOX_{UNHEARD}.>")}
@@ -985,14 +1000,14 @@ async def _a_following_lane_delivers_again_after_an_outage(bus: Rig, publisher: 
                     break
             else:
                 findings.append("outage: the following lane handled nothing before the outage")
-            began, ended = len(followed.ids("follower")), _ended(caplog, "catalog")
+            began, ended, cut_at = len(followed.ids("follower")), _ended(caplog, "catalog"), len(caplog.records)
             await link.stop()
             if not await _until(lambda: _ended(caplog, "catalog") > ended, _OUTAGE_WITHIN):
-                findings.append("outage: the seam never gave up the follower's client")
+                findings.append(f"outage: the seam never gave up the follower's client: {_faults(caplog, 'catalog', cut_at)}")
             controlled = await _publish_control(publisher, 3, "in-the-outage")
             await link.start()
             if not await _settles(follower, up=True, within=30):
-                findings.append("outage: the seam did not connect again once its bus was back")
+                findings.append(f"outage: the seam did not connect again once its bus was back: {_faults(caplog, 'catalog', cut_at)}")
             if not await _until(lambda: len(followed.ids("follower")) >= began + len(controlled), 45):
                 findings.append(f"outage: after it the following lane was handed {followed.ids('follower')[began:]}")
             if followed.ids("follower")[began:] != controlled:
@@ -1113,7 +1128,7 @@ async def _a_session_it_cannot_renew_is_opened_again(bus: Rig, rig: Client, capl
         with bus.sessions_of(_SHORT_SESSION):
             pod = bus.pod(user)
             async with _connected_as(bus, user, session_seconds=told, pod=pod) as session:
-                began, ended, expired = clock(), _ended(caplog, user), _expired(bus.broker.log_text(), user)
+                began, expired, up_at = clock(), _expired(bus.broker.log_text(), user), len(caplog.records)
                 await asyncio.sleep(max(0.0, began + lost_at - 3 - clock()))
                 await asyncio.to_thread(bus.signers.stop)
                 rotated = bus.reviewer.issue(account)
@@ -1131,13 +1146,13 @@ async def _a_session_it_cannot_renew_is_opened_again(bus: Rig, rig: Client, capl
                 await asyncio.to_thread(bus.signers.start)
                 returned = clock()
                 if not await _settles(session, up=True, within=30):
-                    findings.append(f"the {stretch}: the process never connected again once the signers were back")
+                    findings.append(f"the {stretch}: the process never connected again once the signers were back: {_faults(caplog, user, up_at)}")
                     continue
                 measured[f"{stretch}_without_a_connection_after_the_signers_returned_seconds"] = clock() - returned
                 if bus.reviewer.reviews_of(rotated) == 0:
                     findings.append(f"the {stretch}: the new connection did not present the token the kubelet rotated in")
-                if stretch == "end" and (_expired(bus.broker.log_text(), user) == expired or _ended(caplog, user) == ended):
-                    findings.append("the end: the bus did not end the session at its length, or the seam did not open another client")
+                if stretch == "end" and _expired(bus.broker.log_text(), user) == expired:
+                    findings.append("the end: the bus did not end the session at its length")
                 if not staged:
                     findings.append(f"the {stretch}: no publish failed while the process had no connection")
                 late = [await _published_until_taken(session, event, 30) for event in staged]
@@ -1295,7 +1310,7 @@ async def test_nats_admits_each_client_only_to_its_own_subjects(tmp_path: Path, 
         findings += await asyncio.to_thread(_monitor_reads, bus, tmp_path)
         findings += await _services_publish_as_themselves(bus, services, rig, probes)
         findings += await _a_service_outlasts_a_bus_it_cannot_reach(bus, services[0], rig, caplog)
-        unheard_findings, refused_inbox = await _a_session_with_no_inbox_of_its_own_is_not_held(bus, rig)
+        unheard_findings, refused_inbox = await _a_session_with_no_inbox_of_its_own_is_not_held(bus, rig, caplog)
         findings += unheard_findings
         overheard |= refused_inbox
         renewed, renewal = await _a_session_is_renewed_on_the_same_client(bus, rig, caplog)

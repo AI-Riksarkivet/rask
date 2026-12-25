@@ -32,6 +32,6 @@ A sidecar gave the lakehouse three things: a bus client, secret reads and fixed 
 ## Consequences
 
 - A reload of the bus's configuration ends every session. Each service opens another, and a maintenance worker starts again.
-- A `tls://` bus must serve the TLS handshake first. nats-py encrypts only when the server's unencrypted greeting asks for it, so
-  a server that leaves the request out would be sent the pod's token in the clear.
+- A `tls://` bus must serve the TLS handshake first. Every client opens with the handshake, so that it reads nothing the bus
+  sends in the clear, where anyone on the path could have written it.
 - Whether a platform's signer can answer the server's re-check of an open connection after a reload is not tried.

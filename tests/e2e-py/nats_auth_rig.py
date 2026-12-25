@@ -1135,7 +1135,7 @@ class Client:
     async def settle(self) -> None:
         """Return once the server has processed everything this client sent.
 
-        One flush is not enough: nats-py 2.15 sends its PING ahead of publishes that are still in its buffer.
+        One flush is not enough: nats-py 2.17.0 sends its PING ahead of publishes that are still in its buffer.
         """
         await self.nc.flush()
         await self.nc.flush()

@@ -38,6 +38,7 @@ from lakehouse.process.correlation import continuing
 from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.supervision import EndProcess, Supervisor
 from tests.bus_double import DEEPEST_BODY
+from tests.loopback_bus import loopback_bus, tls_of
 from tests.traces import trace_id_of
 
 
@@ -52,7 +53,7 @@ def _client(*, stored_as: int = 7) -> MagicMock:
     """A connected client as nats-py's own class specifies it, whose stream stores each publish at `stored_as`."""
     client = create_autospec(Client, instance=True)
     client.is_connected = True
-    client.is_reconnecting = False
+    client.is_reconnecting = client.is_connecting = False
     stream = create_autospec(JetStreamContext, instance=True)
     stream.publish.return_value = PubAck(stream="LINEAGE", seq=stored_as)
     client.jetstream.return_value = stream
@@ -475,26 +476,9 @@ async def test_a_bus_dialled_over_tls_is_sent_nothing_until_it_has_proved_itself
     monkeypatch: pytest.MonkeyPatch, as_catalog: Path, own_threads: ThreadSet
 ) -> None:
     """The server greets in plaintext at a `tls://` address and keeps the socket open, as one standing in the path would: the
-    pod's token never leaves the process, and the attempt is given up."""
-    monkeypatch.setattr(bus, "_OPEN_WITHIN_SECONDS", 1.0)
-    monkeypatch.setattr(bus, "_CLOSE_SECONDS", 0.5)
-    received = bytearray()
-    peers: list[asyncio.StreamWriter] = []
-
-    async def greet(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        peers.append(writer)
-        writer.write(b'INFO {"server_id":"x","version":"2.15.2","proto":1,"max_payload":1048576}\r\n')
-        with contextlib.suppress(ConnectionError):
-            await writer.drain()
-            while chunk := await reader.read(4096):
-                received.extend(chunk)
-                if b"PING" in chunk:
-                    writer.write(b"PONG\r\n")
-                    await writer.drain()
-
-    server = await asyncio.start_server(greet, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    settings = bus.BusSettings.model_validate({"RASK_BUS_URL": f"tls://127.0.0.1:{port}", "RASK_BUS_USER": "catalog", "RASK_BUS_TOKEN_FILE": str(as_catalog)})
+    pod's token never leaves the process, and the client gives up by itself."""
+    monkeypatch.setattr(bus, "_RECONNECT_ATTEMPTS", 1)
+    monkeypatch.setattr(bus, "_RECONNECT_WAIT_SECONDS", 0.05)
     trusted_on: list[int] = []
     trust = bus.BusSettings.trust
 
@@ -503,52 +487,117 @@ async def test_a_bus_dialled_over_tls_is_sent_nothing_until_it_has_proved_itself
         return trust(self)
 
     monkeypatch.setattr(bus.BusSettings, "trust", trusted)
-    opened: Client | None = None
-    try:
-        async with asyncio.timeout(20):
-            with contextlib.suppress(OSError, bus.NatsError, TimeoutError):
-                opened = await bus._open(settings, bus._Session(), said=set(), threads=own_threads)
-    finally:
-        if opened is not None:
-            await opened.close()
-        for peer in peers:
-            peer.close()
-        server.close()
+    async with loopback_bus(None) as server:
+        settings = bus.BusSettings.model_validate({"RASK_BUS_URL": server.url, "RASK_BUS_USER": "catalog", "RASK_BUS_TOKEN_FILE": str(as_catalog)})
+        with pytest.raises(NoServersError):
+            async with asyncio.timeout(20):
+                await bus._open(settings, bus._Session(), said=set(), threads=own_threads)
 
-    assert (opened, b"the-pods-token" in received, b"auth_token" in received) == (None, False, False)
+    assert (server.taken, server.signed_in, b"the-pods-token" in server.received) == (2, 0, False)
+    assert server.received[:1] == b"\x16", "the client did not open with a TLS handshake"  # RFC 8446's record type 22
     assert trusted_on and threading.get_ident() not in trusted_on, "the bus's trust store was read on the event loop"
 
 
 @pytest.mark.asyncio
-async def test_a_publish_and_a_readiness_read_wait_for_a_session_being_asked_for_again(
-    monkeypatch: pytest.MonkeyPatch, broker: _Broker, as_catalog: Path
+async def test_a_process_whose_client_gave_up_on_a_failed_handshake_connects_again(monkeypatch: pytest.MonkeyPatch, as_catalog: Path, tmp_path: Path) -> None:
+    """Every reconnect of the client ends in a failed handshake, the last one included, as after the bus's CA was replaced.
+    The process must open another client without a restart."""
+    del as_catalog
+    monkeypatch.setattr(bus, "_RECONNECT_ATTEMPTS", 1)
+    monkeypatch.setattr(bus, "_RECONNECT_WAIT_SECONDS", 0.05)
+    tls, ca = tls_of(tmp_path, "bus-ca")
+    ca_file = tmp_path / "ca.crt"
+    ca_file.write_bytes(ca)
+    monkeypatch.setenv("RASK_BUS_CA_FILE", str(ca_file))
+    async with loopback_bus(tls) as server:
+        monkeypatch.setenv("RASK_BUS_URL", server.url)
+        async with Supervisor() as loops, bus.bus_session(loops) as session:
+            assert session is not None
+            await _until(lambda: session.connected)
+            server.tls = None
+            server.cut()
+            # The client reconnects twice: once, and once more for its one attempt.
+            await _until(lambda: server.taken >= 3)
+            server.tls = tls
+
+            with contextlib.suppress(AssertionError):
+                await _until(lambda: session.connected, within=10)
+
+            assert session.connected, "the process never opened another client after the one it held gave up"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        pytest.param(PermissionError(13, "Permission denied"), id="a-file-it-may-not-read"),
+        pytest.param(UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"), id="bytes-that-are-no-text"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_process_that_cannot_read_its_token_as_it_reconnects_connects_once_it_can(
+    monkeypatch: pytest.MonkeyPatch, as_catalog: Path, tmp_path: Path, fault: Exception
 ) -> None:
-    """The client reconnects to renew its session, which takes one round trip; neither call that meets it may fail."""
+    monkeypatch.setattr(bus, "_RECONNECT_WAIT_SECONDS", 0.05)
+    tls, ca = tls_of(tmp_path, "bus-ca")
+    ca_file = tmp_path / "ca.crt"
+    ca_file.write_bytes(ca)
+    monkeypatch.setenv("RASK_BUS_CA_FILE", str(ca_file))
+    refused: list[str] = []
+
+    def unreadable(path: str) -> NoReturn:
+        refused.append(path)
+        raise fault
+
+    async with loopback_bus(tls) as server:
+        monkeypatch.setenv("RASK_BUS_URL", server.url)
+        async with Supervisor() as loops, bus.bus_session(loops) as session:
+            assert session is not None
+            await _until(lambda: session.connected)
+            with monkeypatch.context() as locked:
+                # Patched and not a mode of 0, which does not keep root from reading the file.
+                locked.setattr(bus, "read_token_file", unreadable)
+                server.cut()
+                await _until(lambda: str(as_catalog) in refused)
+
+            with contextlib.suppress(AssertionError):
+                await _until(lambda: session.connected)
+
+            assert session.connected, "the process never connected again after one reconnect that could not read its token"
+
+
+@pytest.mark.asyncio
+async def test_a_publish_and_a_readiness_read_wait_for_a_session_being_asked_for_again(
+    monkeypatch: pytest.MonkeyPatch, as_catalog: Path, tmp_path: Path
+) -> None:
+    """The bus asks its signer before it answers a sign-in. Neither call that meets a renewal in that time may fail."""
     del as_catalog
     monkeypatch.setenv("RASK_BUS_SESSION_SECONDS", "20")
     monkeypatch.setattr(bus, "_RENEW_MARGIN_SECONDS", (19.9, 19.9))
-    client = _client()
-    broker.will(client)
-    asking = asyncio.Event()
+    monkeypatch.setattr(bus, "_RECONNECT_WAIT_SECONDS", 0.05)
+    tls, ca = tls_of(tmp_path, "bus-ca")
+    ca_file = tmp_path / "ca.crt"
+    ca_file.write_bytes(ca)
+    monkeypatch.setenv("RASK_BUS_CA_FILE", str(ca_file))
+    async with loopback_bus(tls) as server:
+        monkeypatch.setenv("RASK_BUS_URL", server.url)
+        async with Supervisor() as loops, bus.bus_session(loops) as session:
+            assert session is not None
+            await _until(lambda: session.connected)
+            signed_in = server.signed_in
+            server.answering.clear()
+            await _until(lambda: server.signed_in > signed_in)
+            monkeypatch.setattr(bus, "_RENEW_MARGIN_SECONDS", (5.0, 5.0))  # no second renewal
 
-    def back() -> None:
-        client.is_connected, client.is_reconnecting = True, False
+            asked = asyncio.create_task(session.answering())
+            published = asyncio.create_task(bus.publish_event(session, _envelope(run="r1"), topic=TOPIC, timeout_seconds=5))
+            failed, _ = await asyncio.wait({asked, published}, timeout=0.1)
+            assert failed == set(), "a call did not wait for the bus to answer the sign-in"
 
-    async def connect_again() -> None:
-        if asking.is_set():
-            return
-        client.is_connected, client.is_reconnecting = False, True
-        asyncio.get_running_loop().call_later(0.1, back)
-        asking.set()
-
-    client.force_reconnect.side_effect = connect_again
-
-    async with Supervisor() as loops, bus.bus_session(loops) as session:
-        assert session is not None
-        await asking.wait()
-        await asyncio.gather(session.answering(), bus.publish_event(session, _envelope(run="r1"), topic=TOPIC, timeout_seconds=5))
-
-    assert ([sent["subject"] for sent in _sent(client)], len(broker.opened)) == ([TOPIC], 1)
+            server.answering.set()
+            await asked
+            # The server acknowledges no publish, so its arrival is what shows that it was sent.
+            await _until(lambda: f"HPUB {TOPIC} ".encode() in server.received)
+            published.cancel()
 
 
 @pytest.mark.asyncio

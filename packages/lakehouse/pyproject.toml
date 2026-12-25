@@ -9,7 +9,7 @@ dependencies = [
     "pydantic>=2.13",
     "pydantic-settings>=2.14",
     # The bus client (`lakehouse.events.bus`); `nkeys` signs the server's nonce with the user's seed.
-    "nats-py[nkeys]>=2.16",
+    "nats-py[nkeys]>=2.17",
     # The auth plane (`lakehouse.governed`): the OpenFGA client and its async transport, token verification, the
     # bounded retries and the HTTP client the doors' callers send with.
     "openfga-sdk>=0.10.4",

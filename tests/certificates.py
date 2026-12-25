@@ -53,6 +53,7 @@ def mint_ca(directory: pathlib.Path, name: str) -> CertificateAuthority:
             ),
             critical=True,
         )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
         .sign(key, hashes.SHA256())
     )
     certificate_file = directory / f"{name}.crt"
@@ -77,6 +78,8 @@ def mint_server_certificate(ca: CertificateAuthority, directory: pathlib.Path, *
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + _LIFETIME)
         .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(host))]), critical=False)
+        # `ssl.create_default_context` refuses a certificate without it.
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca.key.public_key()), critical=False)
         .sign(ca.key, hashes.SHA256())
     )
     certificate_file, key_file = directory / "server.crt", directory / "server.key"

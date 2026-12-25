@@ -65,10 +65,8 @@ _RENEWED_WITHIN_SECONDS: Final = 2.0
 _RECONNECT_ATTEMPTS: Final = 10
 _RECONNECT_WAIT_SECONDS: Final = 2
 _CONNECT_TIMEOUT_SECONDS: Final = 2
-#: How long opening a connection may take in all. nats-py 2.16.0 waits for good on a peer that answers a TLS handshake
-#: with something else and keeps the socket open.
-_OPEN_WITHIN_SECONDS: Final = 45.0
-#: A node that dies without closing its connection is left within 30 s; nats-py's defaults take four minutes.
+#: A node that dies without closing its connection is noticed within 30 s; nats-py's defaults take six minutes. Another is
+#: dialled up to 30 s later, since nats-py 2.17.0 first waits for the dead one to end TLS, for as long as asyncio allows.
 _PING_INTERVAL_SECONDS: Final = 10
 _MAX_OUTSTANDING_PINGS: Final = 2
 #: The bus's refusal of a subscription, in the lower case nats-py gives the server's text.
@@ -228,7 +226,12 @@ class BusSettings(BaseSettings):
         Raises:
             OSError: The file is not there to read, or holds no token.
         """
-        return read_token_file(self.token_file)
+        try:
+            return read_token_file(self.token_file)
+        except (PermissionError, UnicodeError) as exc:
+            # nats-py 2.17.0 tries again on an OSError that is no PermissionError, and on its own errors. On any other its
+            # reconnecting ends without a callback, and the process stays off the bus.
+            raise OSError(f"the token file could not be read: {exc}") from exc
 
     @property
     def encrypted(self) -> bool:
@@ -270,7 +273,6 @@ async def _open(settings: BusSettings, session: _Session, *, said: set[str], thr
     Raises:
         nats.errors.Error: No server took the connection, or the bus refused the token.
         OSError: The same, from the socket; or the token or the CA bundle is not there to read.
-        TimeoutError: The opening took longer than `_OPEN_WITHIN_SECONDS`.
         BusUnavailableError: The bus grants the user no inbox of its own.
     """
     unheard: list[str] = []
@@ -303,7 +305,6 @@ async def _open(settings: BusSettings, session: _Session, *, said: set[str], thr
         # Releases the socket and tasks of a connect that failed or was cancelled. It must not raise: an error here would
         # replace a cancellation, and the loop would never end.
         failed.push_async_callback(_released, client)
-        opening = await failed.enter_async_context(asyncio.timeout(_OPEN_WITHIN_SECONDS))
         trust = await threads.run(settings.trust)
         await client.connect(
             servers=[server.strip() for server in settings.url.split(",") if server.strip()],
@@ -311,8 +312,8 @@ async def _open(settings: BusSettings, session: _Session, *, said: set[str], thr
             # token.
             token=settings.token,
             tls=trust,
-            # Without this nats-py encrypts only when the server's greeting, sent in the clear, asks for it. Anyone on the
-            # path could remove that request and read the token. The server needs `handshake_first` too.
+            # Without this nats-py reads the server's greeting in the clear, where anyone on the path can write it. The server
+            # needs `handshake_first` too.
             tls_handshake_first=settings.encrypted,
             name=settings.user,
             inbox_prefix=settings.inbox_prefix,
@@ -328,7 +329,6 @@ async def _open(settings: BusSettings, session: _Session, *, said: set[str], thr
             closed_cb=ended,
         )
         await _require_own_inbox(client, settings, unheard)
-        opening.reschedule(None)
         failed.pop_all()
     session.began = asyncio.get_running_loop().time()
     return client
@@ -337,7 +337,7 @@ async def _open(settings: BusSettings, session: _Session, *, said: set[str], thr
 async def _require_own_inbox(client: Client, settings: BusSettings, unheard: list[str]) -> None:
     """Raise `BusUnavailableError` when the bus refuses the user its inbox, a refusal the client reports in `unheard`."""
     # Without an inbox the connection looks healthy and every publish waits out its timeout. Two flushes, because nats-py
-    # sends a flush's ping ahead of what is still buffered: only the second one follows the subscription.
+    # 2.17.0 sends a flush's ping ahead of what is still buffered: only the second one follows the subscription.
     inbox = await client.subscribe(f"{settings.inbox_prefix}.>")
     await client.flush(timeout=_CONNECT_TIMEOUT_SECONDS)
     await client.flush(timeout=_CONNECT_TIMEOUT_SECONDS)
@@ -353,8 +353,14 @@ async def _ended_within(session: _Session, due: float) -> None:
             await session.ended.wait()
 
 
+def is_dialling(client: Client) -> bool:
+    """Whether `client` is making a connection."""
+    # nats-py 2.17.0 is reconnecting until the socket is open, and connecting from then until the bus answers the sign-in.
+    return client.is_reconnecting or client.is_connecting
+
+
 async def _released(client: Client) -> None:
-    """Close a client whose opening failed. Bounded, since nats-py waits on a socket its peer may keep open."""
+    """Close a client whose opening failed. Bounded, since a process that stops must not wait 30 s for a silent peer to end TLS."""
     with suppress(TimeoutError):
         async with asyncio.timeout(_CLOSE_SECONDS):
             await closed_quietly(client.close)
@@ -379,8 +385,9 @@ class Bus:
     async def keep_connected(self) -> None:
         """Hold a connection until cancelled, opening another whenever the one held has closed for good.
 
-        nats-py closes for good when the bus ends a session, so the session is asked for again shortly before that. A bus
-        that is away is tried again after a random pause and logged once per outage.
+        A session is asked for again shortly before it ends, since a publish waits for a renewal and fails while nats-py
+        2.17.0 reconnects from an expired one. nats-py closes for good once its attempts are used up, and when the bus ends
+        a session early. A bus that is away is tried again after a random pause and logged once per outage.
         """
         while True:
             session = _Session()
@@ -458,8 +465,8 @@ class Bus:
     async def _renewed(self) -> None:
         """Wait for a connection that is renewing its session. Any other reconnect is not waited for."""
         clock = asyncio.get_running_loop()
-        # nats-py has no event for a reconnect in progress, so its flag is polled.
-        while (client := self._client) is not None and client.is_reconnecting and clock.time() < self._renewed_by:  # noqa: ASYNC110
+        # nats-py has no event for a reconnect in progress, so its flags are polled.
+        while (client := self._client) is not None and is_dialling(client) and clock.time() < self._renewed_by:  # noqa: ASYNC110
             await asyncio.sleep(0.02)
 
     async def _up(self) -> Client | None:
@@ -922,6 +929,7 @@ __all__ = [
     "StreamPage",
     "bus_dependency",
     "bus_session",
+    "is_dialling",
     "processing",
     "publish_event",
     "pull",

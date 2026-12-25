@@ -9,7 +9,9 @@ and the schedule a pass wrote stands.
 import asyncio
 import json
 import logging
+import ssl
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -29,7 +31,7 @@ from nats.js.errors import (
 from opentelemetry import propagate
 from pydantic import BaseModel, Field, ValidationError
 
-from lakehouse.events.bus import BusSettings, pull
+from lakehouse.events.bus import BusSettings, is_dialling, pull
 from lakehouse.process.supervision import EndProcess, Supervisor, end_process
 from maintenance.services.queue_wire import CLAIMS_BUCKET, INBOX_PREFIX, SCHEDULES_STREAM, TASKS_STREAM, HeldKind, Task
 
@@ -48,8 +50,9 @@ _EXPECT_NOTHING: Final = frozendict({"Nats-Expected-Last-Subject-Sequence": "0"}
 #: Seconds a JetStream API request is waited for.
 API_TIMEOUT: Final = 10.0
 _RECONNECTED_WITHIN_SECONDS: Final = 2.0
-#: Together these drop a dead node within 30 s, inside the 60 s ack wait, so a running pass keeps its task. nats-py's
-#: defaults (120 s, twice) would outlast it.
+#: Together these notice a node that died without closing its connection within 30 s; nats-py's defaults take six minutes.
+#: nats-py 2.17.0 then waits up to 30 s for that node to end TLS before it dials another. That can outlast the 60 s ack wait,
+#: and a worker whose pass is running then ends, so that its task moves to another.
 _PING_INTERVAL: Final = 10.0
 _MAX_OUTSTANDING_PINGS: Final = 2
 
@@ -154,8 +157,9 @@ class TaskQueue:
         """Connect as the bus user `name` with this pod's token, and keep reconnecting through any outage.
 
         The bus ends each session after `presenting.session_seconds`. A loop reconnects the same client shortly before, so
-        the tasks it holds and its subscriptions carry over. When the bus ends a session anyway, nats-py 2.16 closes the
-        client for good, and the process is ended so that it starts again.
+        the tasks it holds and its subscriptions carry over. nats-py 2.17.0 also reconnects the client by itself from a
+        session that ran out. When the bus ends one early, as when it withdraws the user's key, nats-py closes the client
+        for good, and the process is ended so that it starts again.
 
         Args:
             url: The bus.
@@ -165,8 +169,9 @@ class TaskQueue:
             end: Ends the process.
 
         Raises:
-            OSError: The token or the CA bundle could not be read.
+            OSError: The CA bundle could not be read. A token that cannot be read is logged and tried again.
         """
+        tls = presenting.trust()
         closing = asyncio.Event()
         clock = asyncio.get_running_loop()
         began = clock.time()
@@ -176,6 +181,11 @@ class TaskQueue:
 
         async def errored(exc: Exception) -> None:
             nonlocal away
+            if tls is not None and presenting.ca_file and isinstance(exc, ssl.SSLCertVerificationError):
+                # The bus's CA may have been replaced. nats-py dials with this same context for as long as the process runs,
+                # and a context takes no CA away: the one before stays trusted until the process ends.
+                with suppress(OSError):
+                    tls.load_verify_locations(cafile=presenting.ca_file)
             if held is None or not held.is_connected:
                 if away:
                     return
@@ -194,7 +204,7 @@ class TaskQueue:
         client = await nats.connect(
             servers=[url],
             token=presenting.token,
-            tls=presenting.trust(),
+            tls=tls,
             tls_handshake_first=url.startswith("tls://"),
             name=name,
             max_reconnect_attempts=-1,
@@ -506,8 +516,8 @@ class TaskQueue:
         """
         clock = asyncio.get_running_loop()
         until = clock.time() + _RECONNECTED_WITHIN_SECONDS
-        # nats-py raises no event for a reconnect in progress, so its flag is polled.
-        while self._client.is_reconnecting and clock.time() < until:  # noqa: ASYNC110
+        # nats-py raises no event for a reconnect in progress, so its flags are polled.
+        while is_dialling(self._client) and clock.time() < until:  # noqa: ASYNC110
             await asyncio.sleep(0.02)
         if not self._client.is_connected:
             raise QueueUnavailableError("the connection to the bus is not up")

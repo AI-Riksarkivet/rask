@@ -1243,7 +1243,7 @@ governing their data. The project-scoped surface is the console's project page, 
   passes of one table never overlap; a claim that finds the bucket gone ends the replica's task loop
   (`TaskQueue.claim`); a replica whose session the bus ends for good (the signing key scoped to its bus user
   withdrawn) ends itself and starts again, asking the bus's signer for a session with its pod's token; a signer that
-  refuses or does not answer a connect is logged once and retried, and a session near its end is asked for again on the same
+  refuses or does not answer a connect is logged once and retried, and a session near its end, or one that ran out, is asked for again on the same
   connection (`TaskQueue.connect`); a pass
   past twice `maxPassSeconds` ends its replica, and a task that outlived its worker on all `maxDeliver` deliveries is
   ended unrun on the one more the consumer allows. The worker counts each task retried, delivered past its first delivery

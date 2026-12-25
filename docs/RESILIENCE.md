@@ -47,14 +47,18 @@ again on the estate rebuilt on RustFS from empty the same day (helm rev 1, "XC-1
 service publishes and takes its deliveries on a connection of its own (`lakehouse.events.bus`). While that connection is away
 a publish fails at once, and the event stays a row the catalog owes the bus, which its relay sends once the bus is back.
 Maintenance publishes nothing itself: its run reports are such rows too, so a bus outage loses none. nats-py reconnects by itself through a
-short cut; past its attempts, or when the bus ends the session, the service's own loop (`Bus.keep_connected`) opens a
-new client with the credential the secret store holds then. The catalog's control topic (`Bus.follow`) is followed again
+short cut and when a session runs out; past its attempts, or when the bus ends a session early, the service's own loop
+(`Bus.keep_connected`) opens a new client with the token the pod's file holds then. The catalog's control topic (`Bus.follow`) is followed again
 from the message after the last one it handed on. The connection loop is measured
 against a three-node bus on the nats-auth lane (`tests/e2e-py/test_nats_admits_each_client_only_to_its_own_subjects.py`).
 
 The maintenance worker holds its work queue on a connection of its own (`maintenance.services.queue.TaskQueue`), which
-reconnects for ever. A bus that refuses its credential or ends its session ends the replica, and Kubernetes starts it
-again with the credential the store holds then.
+reconnects for ever, a session that ran out included, and keeps the task it runs across it. A bus that ends its session
+early, as when it withdraws the user's key, ends the replica, and Kubernetes starts it again.
+
+A node of the bus that dies without closing its connections is left within 60 s: 30 s until its pings are missed, and up to
+30 s more that asyncio waits for the dead node to end TLS (measured on nats-py 2.16.0 and 2.17.0). That can outlast the
+60 s ack wait of a task, so a worker whose pass is running then ends, and another replica takes the task.
 
 ## A delivery a reader cannot settle
 

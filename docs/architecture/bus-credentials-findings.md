@@ -8,7 +8,8 @@
 > `main` (`fac1b7e7f`), nats.docs `main` (`f115becf6`), NACK `main` (`4f08e6d39`), the NATS Helm chart `nats-2.15.2.tgz`
 > vendored in `deploy/fixtures/nats/chart/charts`, OpenBao `v2.2.0` (`helper/builtinplugins/registry.go`), the Kubernetes
 > documentation pages named below, and NIST SP 800-207. Paths under nats-server are relative to its `server/`; under nats.py
-> to `nats/src/nats/`. Measurements are in § 6, each with its script.
+> to `nats/src/nats/`. Measurements are in § 6, each with its script. rask has since moved to nats-py 2.17.0: what it changes
+> is § 6.5, and where it differs from 2.16.0 the text says so.
 
 **The answer.** Yes: the pod proving itself with its own projected ServiceAccount token over TLS, and receiving a bus user
 scoped to its service's subjects that expires in minutes, is the best-practice shape, and it works with nats-py 2.16.0 on
@@ -17,7 +18,7 @@ with the server's `default_sentinel` set and one scoped account signing key per 
 (`token=` a callable that re-reads the projected file), the platform's callout service verifies it with a TokenReview against
 the bus audience, and answers with a user that the service's scoped signing key signs and that expires in minutes; the
 scope on that key, not the callout's code, is the permission the server enforces. Measured: when a user expires, nats-py
-closes for good (it never reconnects), so the client must refresh (`force_reconnect()` before expiry) and rebuild on
+2.16.0 closes for good (2.17.0 reconnects, § 6.5), so the client must refresh (`force_reconnect()` before expiry) and rebuild on
 close; with both, a JetStream pull worker ran across 3 to 6 expiries per run with no restart, no lost acknowledged message
 and no duplicate. **What is built** is mechanism (f): a lakehouse pod holds no bus credential and presents its projected
 ServiceAccount token over TLS; the platform's signer, or the stand-in in `deploy/fixtures/nats`, answers with a session of
@@ -45,7 +46,7 @@ remains for `monitor`, `object-store` and a client's row without a `serviceAccou
 (`auth_callout.go:341`). At expiry it sends `-ERR 'User Authentication Expired'` and closes with `AuthenticationExpired`
 (`client.go:2565-2568`). The expiry is measured on the server's clock (`client.go:1384`, `time.Now().Unix()`).
 
-**What nats-py does with it.** The parser lowercases every `-ERR` (`protocol/parser.py:137`). `_process_err`
+**What nats-py 2.16.0 does with it.** The parser lowercases every `-ERR` (`protocol/parser.py:137`). `_process_err`
 (`aio/client.py:1587-1615`) reconnects only for `stale connection`, reports `permissions violation` and keeps the
 connection, and for anything else, `user authentication expired` included, schedules `_close(Client.CLOSED)`: closed for
 good, with `closed_cb` called. `user_jwt_cb`, `signature_cb` and a callable `token` are called only while building
@@ -232,7 +233,7 @@ are in `/tmp/claude-1001/-home-gabriel-Desktop-repos-rask/dc2f4b76-368c-47d6-925
 (`scripts/measure_expiry.py` → `run1.out`, `run1/results.json`; `scripts/measure_inflight.py` → `run2`;
 `scripts/measure_default_sentinel.py` → `run3.out`).
 
-### 6.1 A user JWT expiring under a live nats-py client (mechanism b)
+### 6.1 A user JWT expiring under a live nats-py 2.16.0 client (mechanism b)
 
 - The server logs `User Authentication Expired - Account:…/APP - jwt:U…` then `Client connection closed: Authentication
   Expired` at the second the JWT's `exp` names (`run1/server/nats-server.log:47-48`).
@@ -279,6 +280,26 @@ session at once and nats-py stayed disconnected until 1.3 s after the callout re
 were retried; 344 PubAcks, 344 acked, 0 lost, 0 duplicates. Under (f) an early refresh trades the rest of the user's
 lifetime for a fresh decision; the seam therefore refreshes late (at most the lifetime minus the callout's timeout and a
 margin), and the callout runs replicated.
+
+### 6.5 What nats-py 2.17.0 changes
+
+Read in its source and measured through rask's two clients against a loopback server over TLS (2026-12-25).
+
+- **A session that ran out.** `_process_err` (`aio/client.py:1619-1651`) reconnects the same client on `authentication
+  expired`. Every other ending of a session, `User Authentication Revoked` among them, still closes it for good, so the
+  rebuild on close stays. The refresh before expiry stays too: a publish waits for a refresh, and fails while the client
+  reconnects by itself.
+- **A failed TLS handshake.** On 2.16.0 `_close` could wait for good on the socket, during the opening and after the last
+  reconnect, and the client then never told anyone that it had closed. On 2.17.0 each such wait ends: an opening against
+  a server that finishes the handshake and then says nothing gave up by itself after 372 s and 11 attempts.
+- **A greeting in the clear at a `tls://` address.** 2.17.0 sends no token. It refuses the greeting with
+  `SecureConnWantedError` (`aio/client.py:2334-2336`), and with `tls_handshake_first` its handshake fails before it reads one.
+- **A token file that cannot be read.** 2.17.0 tries again after an `OSError` that is no `PermissionError`. On a
+  `PermissionError`, or the `UnicodeError` of a file that holds no text, it ends its reconnecting and calls no callback, so
+  `BusSettings.token` raises a plain `OSError` for both.
+- **Unchanged.** A node that dies without closing its connection is left after 60 s, of which asyncio's wait for the end
+  of TLS is 30 s. A message is judged a server status by its `Status` header alone. A flush's `PING` goes ahead of what is
+  still buffered.
 
 ## 7. Failure modes
 

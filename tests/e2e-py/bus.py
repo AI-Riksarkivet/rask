@@ -119,7 +119,7 @@ def last_seq(stream: str) -> int:
 async def publish_stored(js: JetStreamContext, subject: str, payload: bytes, *, timeout: float, headers: dict[str, str] | None = None) -> PubAck:
     """Publish to a stream, and return its acknowledgement once the message is stored.
 
-    A replicated stream answers nothing while it has no leader. nats-py 2.16.0 raises that at once, where the Go client
+    A replicated stream answers nothing while it has no leader. nats-py 2.17.0 raises that at once, where the Go client
     asks again. Every other failure is raised at once, a refused publish's `TimeoutError` included.
     """
     return await js.publish(subject, payload, timeout=timeout, headers=headers)
