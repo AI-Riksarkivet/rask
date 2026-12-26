@@ -314,34 +314,22 @@ if confirm "Install and configure them now?"; then
   make dagger-engine
   export KUBECONFIG="$HOME/.kube/k3s.yaml"
 else
-  SKIPPED+=("make k3s-install && make dev-registry && make dagger-engine")
+  SKIPPED+=("make k3s-install && make bootstrap && make dev-registry && make dagger-engine")
 fi
 
 stage "Build the images and install rask from empty"
-say "Every image the pins file names is built by Dagger from this checkout and pushed under that tag,"
-say "so the pins stay valid; then make k3s-up installs the fixtures and rask from the values git declares."
+say "Dagger builds every image git pins, each from the commit its tag names, and pushes it to the dev registry."
+say "Then the fixtures and rask are installed from the values git declares, and the rask operator with the projects git declares."
 if confirm "Build every pinned image and install? (a long run, once)"; then
   export KUBECONFIG="$HOME/.kube/k3s.yaml"
-  push() { bash scripts/dagger-image.sh "$@" || { warn "build failed: $*"; SKIPPED+=("build $*"); }; }
-  pins() { sed -n 's/^ *\([a-z0-9-]*\): *"\([^"]*\)".*/\1 \2/p' "$1"; }
-  # make k3s-up takes its image tags from the pins file alone, so a stem the file does not name is pinned to this commit.
-  head=$(git rev-parse --short=9 HEAD)
-  for stem in lance-rest-catalog web-console; do
-    grep -q "^ *$stem:" deploy/values-live-pins.yaml 2>/dev/null || make k3s-pins TAGS="$stem=$head"
-  done
-  while read -r name tag; do
-    case "$name" in
-      lance-rest-catalog) push --name rest-catalog --push "172.17.0.1:5000/$name:$tag" ;;
-      web-console)        push --name frontend --push "172.17.0.1:5000/$name:$tag" ;;
-      *) if [[ -f ".docker/$name.dockerfile" ]]; then push --name "$name" --push "172.17.0.1:5000/$name:$tag"; else note "$name: public image, pulled as-is"; fi ;;
-    esac
-  done < <(pins deploy/values-live-pins.yaml)
+  make k3s-build
   make k3s-up
+  make k3s-operator k3s-tenants
   step "rask is installed; checking it"
   make test
   bash scripts/e2e_live.sh -m cas
 else
-  SKIPPED+=("build the pinned images (this stage), then make k3s-up")
+  SKIPPED+=("make k3s-build && make k3s-up && make k3s-operator k3s-tenants")
 fi
 
 finish

@@ -157,7 +157,7 @@ added after that release arrives nil, and `{{ .Values.x | quote }}` renders nil 
 measured 2026-09-25 on a maintenance setting, contained only because the rolling update kept the old pods serving).
 
 - **`make k3s-up` and `make k3s-converge` use `--reset-values`** ([[XC-194]]): the release's values are composed from
-  git each time (`deploy/values-local.yaml`, `image.repository` from `K3S_REGISTRY` or `image.localImages`, the tags in
+  git each time (`deploy/values-local.yaml`, `image.repository` from `K3S_REGISTRY`, the tags in
   `deploy/values-live-pins.yaml`, and the derived `auth.oidc.issuer`, `vending.endpoint` and `auth.bootstrapAdmin`),
   so a value that exists only in the live release does not outlive the next run. Values written outside this
   repository are named in `K3S_EXTRA_VALUES` (the rask release), `K3S_DEX_EXTRA_VALUES` (the Dex fixture) and
@@ -167,7 +167,7 @@ measured 2026-09-25 on a maintenance setting, contained only because the rolling
   composition `helm get values rask -o json` equals afterwards. A new build reaches it by tag:
   `make k3s-pins TAGS="<stem>=<tag> ..."` writes the tags into the pins file without reading the cluster.
 - A hand-run upgrade that must keep the release's values uses `--reset-then-reuse-values` (helm ≥ 3.14;
-  `.dagger/charts.go` pins 3.16.4): chart defaults, then the release's values, then any `--set`.
+  `.dagger/charts.go` pins the version): chart defaults, then the release's values, then any `--set`.
 - A fixture's install takes `--reset-values` (`scripts/fixtures.sh`): its values are its chart's defaults, its files in
   git and the caller's arguments, which every caller passes on each run, so a value set once by hand, or a client's
   `dex-values.yaml` deleted from the tree, does not outlive the next run.
@@ -227,7 +227,7 @@ provisioned by its operator and attested by `signing.provisioned`).
   passes a float as a string, which the schema refuses, so set one with `--set-json`. It costs about 49 KB of the release.
 - **Lint and the empty-cluster install run in Dagger**: `dagger call charts` lints through the helm Dagger module
   (disaster37/dagger-library-go/helm, pinned) on the pinned helm, and `dagger call install-from-empty` installs the
-  fixtures then the chart onto an empty k3s until every workload is Ready ([[XC-133]]).
+  fixtures, the bus in operator mode, then the chart onto an empty k3s until every workload is Ready ([[XC-133]]).
 - **Standard labels** (`app.kubernetes.io/name|instance|version|managed-by`, `helm.sh/chart`) through
   a helper, never hand-built per template.
 - **Chart `version` follows semver** and moves when the chart changes. rask's reads `0.3.0` on every

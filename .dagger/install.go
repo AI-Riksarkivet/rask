@@ -49,8 +49,8 @@ const k3sRegistries = `mirrors:
 `
 
 // InstallFromEmpty installs rask on an empty k3s: the prerequisites from deploy/fixtures, then the product chart, until
-// every workload is Ready (scripts/install_from_empty.sh). The images are built from this source. A failed install
-// returns its diagnostics in the error.
+// every workload is Ready (scripts/install_from_empty.sh). The bus runs in operator mode with its signer, as `make k3s-up`
+// installs it. The images are built from this source. A failed install returns its diagnostics in the error.
 func (m *Rask) InstallFromEmpty(
 	ctx context.Context,
 	// +ignore=["**/.venv", ".git", "**/node_modules", "**/.svelte-kit", "**/.turbo",
@@ -70,9 +70,15 @@ func (m *Rask) InstallFromEmpty(
 	if err := m.pushSourceImages(ctx, src, tool, registry); err != nil {
 		return "", err
 	}
+	signer := sessionImage{ref: "bus-signer:dev", image: m.Image(src, "bus-signer", "", "", "", nil, "").AsTarball()}
+	if err := pushImages(ctx, registry, []sessionImage{signer}); err != nil {
+		return "", err
+	}
 
 	kubeconfig := dag.CacheVolume("rask-install-from-empty-kubeconfig-" + run)
-	return runInstall(ctx, installer(tool, emptyCluster(registry, kubeconfig, run, withoutMetrics), kubeconfig, run), "rask from empty")
+	cluster := installer(tool, emptyCluster(registry, kubeconfig, run, withoutMetrics), kubeconfig, run).
+		WithEnvVariable("BUS_SIGNER", signer.ref)
+	return runInstall(ctx, cluster, "rask from empty")
 }
 
 // pushSourceImages builds every image the governed stack's render names (scripts/stack_values.sh) from `src` and pushes

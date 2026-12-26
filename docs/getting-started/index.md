@@ -32,13 +32,16 @@ release, before rask's:
 
 ```bash
 make k3s-install      # one-time: k3s + helm (sudo)
-make k3s-build        # build every image as :dev, through Dagger
-make k3s-import       # side-load the :dev images into k3s
-make k3s-up K3S_REGISTRY=   # the fixtures, then rask's release (the lakehouse and its console) from git's values
+make dev-registry     # one-time: the image registry on the node's port 5000, and k3s pointed at it (sudo; restarts k3s)
+make dagger-engine    # one-time: a Dagger engine that may push to that registry
+make k3s-build        # build each image git pins that the registry lacks, from the commit its tag names
+make k3s-up           # the fixtures, then rask's release (the lakehouse and its console) from git's values
+make k3s-operator     # the rask operator
+make k3s-tenants      # the projects, warehouses and grants git declares, which the operator makes
 make k9s              # inspect it
 ```
 
-Demo projects, warehouses, namespaces and grants are optional. The seed goes through the catalog's doors, and the
+More demo projects, warehouses, namespaces and grants are optional. The seed goes through the catalog's doors, and the
 estate requires a sign-in, so it needs the estate admin's Dex `id_token` in a file only you can read:
 
 ```bash
@@ -46,9 +49,8 @@ kubectl port-forward svc/rask-catalog 2333:2333     # in another terminal; SEED_
 make seed-dev TOKEN_FILE=<file holding the id_token>
 ```
 
-`K3S_REGISTRY=` runs the side-loaded images; by default `make k3s-up` pulls from the dev registry at the tags
-`make k3s-pins` wrote. See [Deployment](../architecture/deployment.md) for the prerequisites, the images, how a new
-build reaches the release and the in-cluster loop.
+See [Deployment](../architecture/deployment.md) for the prerequisites, the images, how a new build reaches the release
+and the in-cluster loop.
 
 ## Run the console locally
 

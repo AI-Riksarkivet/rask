@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Build one image from .docker/<name>.dockerfile with Dagger and deliver it, to a file or to a registry.
 #
-#   scripts/dagger-image.sh --name rest-catalog --out build/k3s-images/lance-rest-catalog.tar
-#   scripts/dagger-image.sh --name frontend --tag web-console:dev --out build/k3s-images/web-console.tar
+#   scripts/dagger-image.sh --name rest-catalog --out build/lance-rest-catalog.tar
+#   scripts/dagger-image.sh --name frontend --tag web-console:dev --out build/web-console.tar
 #   scripts/dagger-image.sh --name rest-catalog --push 172.17.0.1:5000/lance-rest-catalog:<tag>
 #
-# --out writes an OCI tarball for `make k3s-import` or `kind load image-archive`, named by --tag when one is given.
+# --out writes an OCI tarball for `kind load image-archive`, named by --tag when one is given.
+#
+# --src builds another tree of this repository, such as an older commit's, and not this checkout.
 #
 # --push needs the engine `make dagger-engine` starts, whose config allows the plain-HTTP dev registry. --out needs it
 # only on a host that has its cache volume, where a second engine would build with an empty cache. A CI runner has none,
@@ -13,7 +15,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME="" TAG="" MODE="" ADDRESS="" OUT="" FROM=""
+NAME="" TAG="" MODE="" ADDRESS="" OUT="" FROM="" SRC=""
 EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -24,6 +26,7 @@ while [[ $# -gt 0 ]]; do
     --push)    MODE="push"; ADDRESS="$2"; shift 2 ;;
     --out)     MODE="out"; OUT="$2"; shift 2 ;;
     --from)    FROM="$2"; shift 2 ;;
+    --src)     SRC="$2"; shift 2 ;;
     *) echo "!! unknown flag: $1" >&2; exit 2 ;;
   esac
 done
@@ -62,6 +65,7 @@ if [[ "$named" == *:* ]]; then VERSION="${VERSION:-${named##*:}}"; fi
 VERSION="${VERSION:-}"
 
 fn=(call image --name="$NAME" --build-date="$BUILD_DATE" --vcs-ref="$VCS_REF" --version="$VERSION")
+[[ -n "$SRC" ]] && fn+=(--src="$SRC")
 [[ ${#EXTRA_ARGS[@]} -gt 0 ]] && fn+=("${EXTRA_ARGS[@]}")
 # --from <reference>: deliver that published image in place of a build.
 if [[ -n "$FROM" ]]; then fn=(core container from --address="$FROM"); fi

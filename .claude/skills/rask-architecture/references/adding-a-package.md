@@ -102,9 +102,9 @@ Add `.docker/<name>.dockerfile` (see the existing service dockerfiles — the
 pattern is `uv sync --frozen --no-install-workspace --package <name>
 --no-editable` from bind-mounted root `uv.lock`/`pyproject.toml`, then COPY
 sources + `uv sync --locked --package <name> --no-editable`), and wire it into
-the `Makefile`: one line in `k3s-build` plus an entry in `K3S_IMAGES`, as `web-console` (stem `frontend`) and
-`lance-rest-catalog` (stem `rest-catalog`) are. `k3s-import`
-side-loads every `K3S_IMAGES` tarball from `build/k3s-images`. The kind lane needs no line: `make e2e-ci`
+the local deploy: a line in `scripts/k3s-build.sh` (the image, its dockerfile stem and the file that pins its tag) plus an
+entry in the `Makefile`'s `K3S_IMAGES`, as `web-console` (stem `frontend`) and
+`lance-rest-catalog` (stem `rest-catalog`) have. The kind lane needs no line: `make e2e-ci`
 (`scripts/e2e_stack.sh`) builds every image its render side-loads (`scripts/side_loaded_images.py`) as a tarball and loads
 it with `kind load image-archive`. Then a chart if it deploys to k3s: the product chart for a lakehouse service, the client's own release for a client. Everything resolves from the
 **root** lock — regenerate it (`uv lock`) after editing dependencies. The console's image is

@@ -116,7 +116,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | image.console | object | `{"repository":"web-console"}` | Console image: `repository` is its name under `image.repository`. |
 | image.digest | string | `""` | Digest (sha256:...) of every first-party image; wins over `tag`. Empty uses tags. |
 | image.digests | object | `{}` | Digest per component; beats `tags` and the global tag. |
-| image.localImages | bool | `false` | Render bare `<component>:<tag>` references for images already side-loaded into the node (`make k3s-import`). Never for a remote cluster. |
+| image.localImages | bool | `false` | Render bare `<component>:<tag>` references for images already side-loaded into the node, as the kind lane does. Never for a remote cluster. |
 | image.pullPolicy | string | `"IfNotPresent"` | imagePullPolicy of first-party containers. |
 | image.repository | string | `""` | Registry prefix of every first-party image (e.g. ghcr.io/<org>/<repo>). Required unless `localImages`. |
 | image.tag | string | `"dev"` | Tag of every first-party image with no tag or digest of its own. |

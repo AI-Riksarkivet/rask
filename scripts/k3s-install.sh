@@ -51,7 +51,12 @@ sudo install -m 0644 "$(dirname "$0")/../deploy/k3s/traefik-gateway.yaml" /var/l
 
 echo ">> [2/2] helm"
 # The version and digest are read from .dagger/charts.go (helmVersion, helmSHA256).
-if ! command -v helm >/dev/null 2>&1; then
+if command -v helm >/dev/null 2>&1; then
+  if ! helm upgrade --help | grep -e --take-ownership >/dev/null; then
+    echo "!! $(command -v helm) is $(helm version --short), and make k3s-up needs 3.17 or newer: update it, or remove it and run this again" >&2
+    exit 1
+  fi
+else
   case "$(uname -m)" in
     x86_64) arch=amd64 ;;
     aarch64) arch=arm64 ;;
@@ -69,5 +74,5 @@ if ! command -v helm >/dev/null 2>&1; then
   rm -rf "$archive" "/tmp/linux-${arch}"
 fi
 
-echo "bootstrap done. Next: make k3s-build && make k3s-import && make k3s-up"
+echo "bootstrap done. Next: make dev-registry dagger-engine k3s-build k3s-up k3s-operator k3s-tenants"
 echo "The make targets read $USER_KUBECONFIG; export KUBECONFIG=$USER_KUBECONFIG for kubectl and helm by hand."

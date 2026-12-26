@@ -775,7 +775,7 @@ securityContext:
 
 {{- printf "%s:%s" $name (required "image.tag must be set" ($override | default $i.tag)) -}}
 {{- else -}}
-{{- $repo := required "image.repository must be set to a registry (e.g. ghcr.io/<org>/<repo>), or set image.localImages=true if the images are side-loaded into the node (make k3s-import). A bare name resolves to Docker Hub and will ImagePullBackOff." $i.repository -}}
+{{- $repo := required "image.repository must be set to a registry (e.g. ghcr.io/<org>/<repo>), or set image.localImages=true if the images are side-loaded into the node. A bare name resolves to Docker Hub and will ImagePullBackOff." $i.repository -}}
 {{- if $digest -}}
 {{- printf "%s/%s@%s" $repo $name $digest -}}
 {{- else -}}

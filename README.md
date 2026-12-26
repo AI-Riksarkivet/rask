@@ -101,12 +101,12 @@ The chart in `chart/` is the single deploy artifact for both.
 
   ```bash
   make k3s-install                       # one-time host bootstrap (sudo)
-  make k3s-build k3s-import              # build every image and side-load it into k3s
-  make k3s-up K3S_REGISTRY=              # the fixtures, then rask's release (the lakehouse and its console) from git's values
-                                         # (by default k3s-up pulls from K3S_REGISTRY, localhost:5000, at the pinned tags)
-  make seed-dev                          # projects, warehouses, namespaces and grants through the catalog
+  make dev-registry dagger-engine        # one-time: the image registry, and the Dagger engine that pushes to it (sudo)
+  make k3s-build                         # build each image git pins that the registry lacks
+  make k3s-up                            # the fixtures, then rask's release (the lakehouse and its console) from git's values
+  make k3s-operator k3s-tenants          # the rask operator, and the projects and warehouses git declares
   make k9s                               # inspect it
-  make k3s-down / k3s-purge
+  make k3s-down                          # uninstall rask's release; the fixtures and their volumes stay
   ```
 
 - **kind** — throwaway and CI-shaped, used by the live-proof jobs:
@@ -149,7 +149,7 @@ Playwright suite. Everything hermetic runs identically on your machine: `dagger 
 | `make check` / `make ci`                | fmt, lint, lint-imports, typecheck, knip, fga-test, go-fmt, operator-check, chart-docs-check, openlineage-models-check, audit-schema-check / + tests |
 | `make dev` / `make dev-k3s`             | The console with Vite HMR / against the in-cluster Gateway           |
 | `make console-image`                    | The console's image through Dagger                                   |
-| `make k3s-up`                           | The long-lived k3s deploy, from the dev registry at the pinned tags (`K3S_REGISTRY=` after `k3s-build k3s-import` for side-loaded images) |
+| `make k3s-up`                           | The long-lived k3s deploy, from the dev registry at the pinned tags  |
 | `make kind-up` / `make kind-down`       | Throwaway kind cluster lifecycle                                     |
 | `make e2e-ci`                           | The guarded live proofs (kind)                                       |
 | `make dev-gc`                           | Reclaim the dev loop's two disk leaks (Dagger cache + dev registry)   |

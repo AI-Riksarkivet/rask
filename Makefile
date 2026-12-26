@@ -1,4 +1,4 @@
-.PHONY: audit-schema audit-schema-check openlineage-models openlineage-models-check k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-import k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k3s-purge k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous backup-restore governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
+.PHONY: audit-schema audit-schema-check openlineage-models openlineage-models-check k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous backup-restore governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
 
 help:
 	@echo "Targets:"
@@ -155,8 +155,8 @@ audit-schema-check: audit-schema ## Fail when docs/audit-records.schema.json is 
 # ---- the console image -----------------------------------------------------
 CONSOLE_TAG ?= dev
 
-console-image: ## Build the console's image as an OCI tarball (web-console:$(CONSOLE_TAG), $(K3S_IMAGE_DIR)/web-console.tar)
-	VERSION="$(CONSOLE_TAG)" bash scripts/dagger-image.sh --name frontend --tag web-console:$(CONSOLE_TAG) --out $(K3S_IMAGE_DIR)/web-console.tar
+console-image: ## Build the console's image as an OCI tarball (web-console:$(CONSOLE_TAG), build/web-console.tar)
+	VERSION="$(CONSOLE_TAG)" bash scripts/dagger-image.sh --name frontend --tag web-console:$(CONSOLE_TAG) --out build/web-console.tar
 
 # ---- chart gates (prod overlay + alert rules) -------------------------------
 # `dagger call charts` runs these two targets by name (.dagger/charts.go).
@@ -383,10 +383,6 @@ FIXTURES_SH ?= KUBECONFIG=$(KUBECONFIG) RASK_EXPECT_CONTEXT=$(K3S_CONTEXT) ./scr
 KUBECTL ?= KUBECONFIG=$(KUBECONFIG) kubectl --namespace $(RELEASE_NAMESPACE)
 # The images k3s-up deploys. The catalog and maintenance both run lance-rest-catalog.
 K3S_IMAGES = web-console lance-rest-catalog
-# The operator is a release of its own (`make k3s-operator`).
-K3S_BUILT = $(K3S_IMAGES) lance-operator
-# k3s-build writes the OCI tarballs here and k3s-import reads them.
-K3S_IMAGE_DIR ?= build/k3s-images
 
 # Subchart repos (Chart.yaml dependencies). An OCI dependency would need no repo add.
 K3S_DEP_REPOS = openfga=https://openfga.github.io/helm-charts
@@ -403,16 +399,8 @@ k3s-deps: ## Add subchart repos + vendor chart dependencies into chart/charts/, 
 	helm dependency build ./chart
 	./scripts/fixtures.sh --vendor
 
-k3s-build: ## Build the lakehouse, console and operator images as OCI tarballs in K3S_IMAGE_DIR (via Dagger, no docker)
-	bash scripts/dagger-image.sh --name frontend --out $(K3S_IMAGE_DIR)/web-console.tar
-	bash scripts/dagger-image.sh --name rest-catalog --out $(K3S_IMAGE_DIR)/lance-rest-catalog.tar
-	bash scripts/dagger-image.sh --name operator --out $(K3S_IMAGE_DIR)/lance-operator.tar
-
-k3s-import: ## Side-load the k3s-build tarballs into k3s containerd as <image>:dev (sudo, no docker)
-	@for s in $(K3S_BUILT); do \
-	  echo ">> importing $$s:dev"; \
-	  sudo k3s ctr -n k8s.io images import --digests --index-name docker.io/library/$$s:dev $(K3S_IMAGE_DIR)/$$s.tar || exit 1; \
-	done
+k3s-build: ## Build each image git pins that the dev registry lacks, from the commit its tag names, and push it
+	@K3S_REGISTRY=$(K3S_REGISTRY) bash scripts/k3s-build.sh
 
 # The issuer the estate's tokens name. Another origin needs the console's sign-in callbacks changed too (`console` in the dex
 # fixture's values).
@@ -422,7 +410,7 @@ DEV_NODE_IP         ?= $(shell $(KUBECTL) get nodes -o jsonpath='{.items[0].stat
 DEV_STORE_NODE_PORT := $(shell sed -n 's/^nodePort: *//p' deploy/fixtures/rustfs/chart/values.yaml)
 DEV_VENDED_ENDPOINT ?= http://$(DEV_NODE_IP):$(DEV_STORE_NODE_PORT)
 
-# Postgres, rustfs and openbao start only once rask is installed, which renders their credentials and seed scripts.
+# nats, postgres, rustfs and openbao start only once rask is installed, which renders their credentials and seed scripts.
 FIXTURES ?= external-secrets nats postgres dex rustfs openbao observability
 
 # The CA of the dev bus's client port, over which the object store publishes its events.
@@ -459,13 +447,12 @@ k3s-fixtures: k3s-extra-values-check ## Install the development fixtures (FIXTUR
 
 # Each upgrade starts from the chart's defaults and passes K3S_VALUES, so a value set only on the live release is dropped.
 #
-# K3S_REGISTRY is the registry k3s pulls from. Set it empty for side-loaded images (`make k3s-build k3s-import`).
+# K3S_REGISTRY is the registry k3s pulls from.
 K3S_REGISTRY ?= localhost:5000
 # The image tags, set with `make k3s-pins TAGS=` and committed. An image without a pin would fall back to the chart's `dev`
 # tag, which the registry may not hold, so K3S_PINS_CHECK refuses it.
 K3S_PINS = deploy/values-live-pins.yaml
-K3S_PINS_ARG = $(if $(K3S_REGISTRY),-f $(K3S_PINS),$(if $(wildcard $(K3S_PINS)),-f $(K3S_PINS)))
-K3S_PINS_CHECK = $(if $(K3S_REGISTRY),for s in $(K3S_IMAGES); do grep -q "^    $$s: " $(K3S_PINS) 2>/dev/null || { echo "!! $(K3S_PINS) pins no tag for $$s: the release would pull $(K3S_REGISTRY)/$$s:dev. Name the build with make k3s-pins TAGS=\"$$s=<tag>\" (or K3S_REGISTRY= for side-loaded images)" >&2; exit 1; }; done,:)
+K3S_PINS_CHECK = for s in $(K3S_IMAGES); do grep -q "^    $$s: " $(K3S_PINS) 2>/dev/null || { echo "!! $(K3S_PINS) pins no tag for $$s: the release would pull $(K3S_REGISTRY)/$$s:dev. Name the build with make k3s-pins TAGS=\"$$s=<tag>\"" >&2; exit 1; }; done
 # The estate's admin, without whom nobody can create a project. The `eval` runs the script once, and only for a target that
 # uses the value.
 DEV_ADMIN_EMAIL ?= alice@example.com
@@ -473,8 +460,8 @@ DEV_ADMIN = $(eval DEV_ADMIN := $(shell uv run --no-project --with pyyaml python
 K3S_VALUES = --reset-values \
   -f deploy/values-local.yaml \
   -f deploy/values-e2e-suites.yaml \
-  $(if $(K3S_REGISTRY),--set-string image.repository=$(K3S_REGISTRY),--set image.localImages=true) \
-  $(K3S_PINS_ARG) \
+  --set-string image.repository=$(K3S_REGISTRY) \
+  -f $(K3S_PINS) \
   $(foreach f,$(K3S_EXTRA_VALUES),-f $(f)) \
   --set-string auth.oidc.issuer=$(DEV_ISSUER) \
   --set-string vending.endpoint=$(DEV_VENDED_ENDPOINT) \
@@ -489,6 +476,9 @@ k3s-up: k3s-fixtures k3s-deps k3s-stem-check k3s-values-check ## Install fixture
 	$(HELM) upgrade --install rask ./chart --wait --wait-for-jobs --timeout 20m --take-ownership $(K3S_VALUES)
 	$(KUBECTL) rollout status deploy/rask-catalog --timeout=300s
 	$(KUBECTL) rollout status deploy/rask-catalog-rows --timeout=300s
+	@# The bus fixture's install does not wait for the bus, whose pods start once rask is installed.
+	$(if $(filter nats,$(FIXTURES)),$(KUBECTL) rollout status statefulset/rask-nats --timeout=300s)
+	$(if $(filter nats,$(FIXTURES)),$(KUBECTL) rollout status deploy/rask-nats-signer --timeout=300s)
 	@$(MAKE) --no-print-directory k3s-images-check
 	@echo "API → http://<node-ip>/api/catalog/v1/… and /api/catalog/management/v1/commit-events   (host-less routes on Traefik's Gateway; over VS Code/ssh -L forward port 80 → http://localhost:<port>/)"
 
@@ -519,7 +509,7 @@ k3s-values: k3s-values-check ## Print the values `make k3s-up` supplies, as `hel
 	@$(HELM) upgrade --install rask ./chart --dry-run=server -o json $(K3S_VALUES) | jq -S .config
 
 k3s-images-check: ## Check that every running pod's own images are the ones deploy/values-live-pins.yaml pins
-	@$(if $(K3S_PINS_ARG),$(KUBECTL) get pods -l app.kubernetes.io/instance=rask -o json | uv run python scripts/k3s_pods_run_the_pinned_images.py $(K3S_PINS),echo "no pins file applied: no image to read back")
+	@$(KUBECTL) get pods -l app.kubernetes.io/instance=rask -o json | uv run python scripts/k3s_pods_run_the_pinned_images.py $(K3S_PINS)
 
 k3s-stem-check: ## Refuse an upgrade while any image stem runs more than one tag
 	@# The chart takes one tag per image stem, so an upgrade would silently revert a workload that `kubectl set image` had
@@ -531,9 +521,6 @@ k3s-pins: ## Set TAGS="<stem>=<tag> ..." in the committed deploy/values-live-pin
 	@KUBECONFIG=$(KUBECONFIG) RELEASE_NAMESPACE=$(RELEASE_NAMESPACE) ./scripts/k3s-pins.sh $(foreach t,$(TAGS),--tag $(t)) $(K3S_PINS)
 	@echo ">> now: make k3s-up"
 
-# Make expands a whole recipe before it runs the first line, so `$(wildcard)` would look for the pins file before this
-# recipe writes it.
-k3s-converge: K3S_PINS_ARG = -f $(K3S_PINS)
 k3s-converge: k3s-values-check ## Move every workload of an image stem to one tag and upgrade, after k3s-stem-check refused k3s-up. STEM=lance-rest-catalog TAG=main-<sha>
 	@test -n "$(TAG)" || { echo "!! TAG is required, e.g. make k3s-converge TAG=main-$$(git rev-parse --short=8 HEAD)"; exit 2; }
 	@./scripts/k3s-pins.sh --tag $(or $(STEM),lance-rest-catalog)=$(TAG) $(K3S_PINS)
@@ -551,13 +538,8 @@ k3s-converge: k3s-values-check ## Move every workload of an image stem to one ta
 k9s: bootstrap ## Browse the k3s cluster in k9s (the chart's NOTES.txt points here)
 	@KUBECONFIG=$(KUBECONFIG) $(LOCALBIN)/k9s
 
-k3s-down: ## Uninstall the rask release (keep PVCs)
+k3s-down: ## Uninstall the rask release (the fixtures and their volumes stay)
 	$(HELM) uninstall rask --ignore-not-found --wait
-
-k3s-purge: k3s-down ## Uninstall + delete PVCs (clean slate)
-	$(KUBECTL) delete pvc -A -l app.kubernetes.io/instance=rask --ignore-not-found || true
-	# The label above misses the volumes of a `nats` namespace.
-	-$(KUBECTL) delete pvc -n nats --all --ignore-not-found
 
 # ---- kind (a throwaway cluster for the e2e lane) ----
 # kind starts its nodes on a container runtime, so these targets need one on the host. `make bootstrap` does not.

@@ -14,12 +14,14 @@ const chartsBaseImage = "debian:trixie-slim"
 // the alert drill checks the rules against this engine.
 const greptimeImage = "docker.io/greptime/greptimedb:v1.1.1"
 
-const helmVersion = "3.16.4"
+// helmVersion is also the helm scripts/k3s-install.sh puts on a new computer, where `make k3s-up` passes
+// --take-ownership: helm has that flag from 3.17.0.
+const helmVersion = "3.22.2"
 
 // helmSHA256 is the digest of helmVersion's archive per architecture, from get.helm.sh's `.sha256sum` files.
 var helmSHA256 = map[string]string{
-	"amd64": "fc307327959aa38ed8f9f7e66d45492bb022a66c3e5da6063958254b9767d179",
-	"arm64": "d3f8f15b3d9ec8c8678fbf3280c3e5902efabe5912e2f9fcf29107efbc8ead69",
+	"amd64": "ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd",
+	"arm64": "1206981b10ab2ec836a94c9b9041712baf465d58bf89841d57366d4e04c80e7d",
 }
 
 // helmDocsVersion must equal the Makefile's HELM_DOCS_V: another version renders another chart/README.md, which the

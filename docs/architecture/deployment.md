@@ -221,19 +221,20 @@ Development runs stand-ins from `deploy/fixtures` (ADR 0153), and the chart rend
 
 ```bash
 make k3s-install      # one-time: k3s + helm (sudo)
-make k3s-build        # build the lakehouse, console and operator images as :dev, through Dagger
-make k3s-import       # side-load the :dev images into k3s containerd
-make k3s-up K3S_REGISTRY=   # the fixtures (FIXTURES), each its own release, then rask's release from git's values
+make dev-registry     # one-time: the image registry on the node's port 5000, and k3s pointed at it (sudo; restarts k3s)
+make dagger-engine    # one-time: a Dagger engine that may push to that registry
+make k3s-build        # build each image git pins that the registry lacks, from the commit its tag names
+make k3s-up           # the fixtures (FIXTURES), each its own release, then rask's release from git's values
 make k3s-operator     # the rask operator, from the dev registry at the tag deploy/operator/values-local.yaml pins
 make k3s-tenants      # the tenants git declares (deploy/tenants), which the operator reconciles
-make k3s-down         # uninstall   |   make k3s-purge  # + delete PVCs
+make k3s-down         # uninstall rask's release; the fixtures and their volumes stay
 ```
 
 **The release's values are composed from git ([[XC-194]]).** `make k3s-up` upgrades with `--reset-values`, so the
 release holds the chart's defaults and exactly what it supplies: `deploy/values-local.yaml`,
 `deploy/values-e2e-suites.yaml` (what the live suites need), where the images come from
-(`image.repository=$(K3S_REGISTRY)`, the dev registry `localhost:5000` by default; `K3S_REGISTRY=` empty sets
-`image.localImages` for side-loaded images), the image tags in `deploy/values-live-pins.yaml`, and three
+(`image.repository=$(K3S_REGISTRY)`, the dev registry `localhost:5000` by default), the image tags in
+`deploy/values-live-pins.yaml`, and three
 values it derives: `auth.oidc.issuer` (`DEV_ISSUER`), `vending.endpoint` (the store fixture's node port on the node's
 address) and `auth.bootstrapAdmin` (the Dex fixture's alice, from `scripts/dex_principal.py`, as the live lanes derive
 it). Nothing is read back from the live release, so a value that exists only there is dropped by the next upgrade, and
@@ -258,34 +259,33 @@ before anything is installed. The values `make k3s-up` derives and passes with `
 always installs with the same files exports the variables in its own environment; run without them, the next
 `make k3s-up` drops what the files added, as it drops any value git does not supply.
 
-**A new build reaches the release by tag through the pins file.** Push each image under its tag, name the tags, then
-upgrade:
+**A new build reaches the release by tag through the pins file.** A tag is the short id of the commit the image is built
+from (`git rev-parse --short=9 HEAD`). Commit the change, name that commit, build, then upgrade:
 
 ```bash
-dagger call image --name=rest-catalog publish --address=172.17.0.1:5000/lance-rest-catalog:<tag>
-dagger call image --name=frontend publish --address=172.17.0.1:5000/web-console:<tag>
-make k3s-pins TAGS="lance-rest-catalog=<tag> web-console=<tag>"   # sets those tags in the pins file; reads no cluster
+make k3s-pins TAGS="lance-rest-catalog=<commit> web-console=<commit>"   # sets those tags in the pins file; reads no cluster
+make k3s-build                                                          # builds them from that commit, whatever is checked out
 make k3s-up
-git commit deploy/values-live-pins.yaml                             # the estate's images are what git declares
+git commit deploy/values-live-pins.yaml                                 # the estate's images are what git declares
 ```
 
-With `K3S_REGISTRY` set, `make k3s-up` refuses a pins file that names no tag for `lance-rest-catalog` or
+`make k3s-up` refuses a pins file that names no tag for `lance-rest-catalog` or
 `web-console`, which would otherwise pull `:dev` and wait out `--wait`, and the values schema admits `image.tags` and
 `image.digests` only for those two. `make k3s-pins` takes the builds by name only (it refuses a run with no `TAGS`: the
 file is git's declaration, never a read of the cluster), and `make k3s-converge STEM=<stem> TAG=<tag>` sets one stem's
 tag and upgrades past the split-stem check.
 
-`k3s-build` builds every image through `scripts/dagger-image.sh --out`, as an OCI tarball in `build/k3s-images/`:
-`lance-rest-catalog` (the lakehouse image that serves catalog and maintenance), `web-console` (the console's
-static-file image, from `frontend.dockerfile`) and `lance-operator` (the rask operator's, a release `make k3s-operator`
-installs and `make k3s-up` does not). `k3s-import` loads each tarball into k3s containerd as `<image>:dev` with
-`sudo k3s ctr images import`; neither step runs docker. The release installs into `RELEASE_NAMESPACE` (default
-`default`, the fixtures' namespace), and `deploy/values-live-pins.yaml` is committed: it is the development estate's image
-declaration, so a reconciler re-applying git deploys the images the estate runs ([[XC-164]]). Its tags name builds in
-`K3S_REGISTRY`, which an estate on another host fills with its own builds and pins. The dev-registry path (`make dev-registry`, then `dagger call image --name=<stem> publish
---address=172.17.0.1:5000/<stem>:<tag>`) is `make k3s-up`'s default, the one the in-cluster loop `CLAUDE.md` describes.
+`k3s-build` (`scripts/k3s-build.sh`) covers the four images git pins in the dev registry: `lance-rest-catalog` (the
+lakehouse image that serves catalog and maintenance) and `web-console` (the console's static-file image, from
+`frontend.dockerfile`) at the tags in `deploy/values-live-pins.yaml`, `lance-operator` at the tag in
+`deploy/operator/values-local.yaml`, and the NATS fixture's stand-in signer `bus-signer` at its `signer.image`. It passes
+over a tag the registry holds, and refuses one that names no commit of the clone. `scripts/dagger-image.sh --name <stem>
+--push 172.17.0.1:5000/<image>:<tag>` pushes a build of the checkout as it is. The release installs into
+`RELEASE_NAMESPACE` (default `default`, the fixtures' namespace), and `deploy/values-live-pins.yaml` is committed: it is
+the development estate's image declaration, so a reconciler re-applying git deploys the images the estate runs
+([[XC-164]]). An estate on another host fills its own registry with `make k3s-build`.
 
-The kind lane (`make e2e-ci`, `scripts/e2e_stack.sh`) builds the same set the same way: every image the lane's render
+The kind lane (`make e2e-ci`, `scripts/e2e_stack.sh`) has no registry: every image its render
 side-loads (`scripts/side_loaded_images.py`) becomes an OCI tarball through `scripts/dagger-image.sh --tag … --out`, and
 `kind load image-archive` loads it; nothing runs docker.
 
@@ -449,7 +449,6 @@ gateway (`OTEL_EXPORTER_OTLP_ENDPOINT` when `observability.enabled=true`) and na
 no store; the gateway adds whatever its store needs. When the toggle is off the env vars are absent and
 instrumentation is a no-op. Standard OTLP throughout; OTel-Arrow is not used (the Python SDK lacks OTAP support).
 
-Greenfield local cutover (drops old PVCs): `make k3s-purge && make k3s-up`.
 
 Non-sensitive config comes from `values.yaml`, rendered into each Deployment's `env`; no credential is a chart value,
 and every one reaches a pod from the secret store. See

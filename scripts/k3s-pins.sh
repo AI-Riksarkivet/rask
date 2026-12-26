@@ -93,7 +93,7 @@ for item in json.load(sys.stdin)["items"]:
         continue
     for container in item["spec"]["template"]["spec"].get("containers", []):
         image = container["image"]
-        # The images this repository builds are bare (side-loaded) or in the local registry. The chart names the others.
+        # The images this repository builds are in the local registry. The chart names the others.
         registry = image.split("/", 1)[0] if "/" in image else ""
         if registry and not registry.startswith(("localhost", "172.")):
             continue

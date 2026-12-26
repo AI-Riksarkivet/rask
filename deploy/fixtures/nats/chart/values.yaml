@@ -19,8 +19,9 @@ nats:
   # Names the Service rask's `nats.url` dials, and the JetStream volumes: a new name starts the bus empty.
   fullnameOverride: rask-nats
   # Operator mode: every connection needs a credential rask's `nats.auth.users` declares. Its config comes from rask's dev
-  # OpenBao, so install rask first. Off, the server admits anyone. A reload cannot switch modes, a pod restarted alone into
-  # operator mode cannot join the other two, and a new system account starts an empty JetStream (docs/OPERATORS.md § 7).
+  # OpenBao, so the pods start once rask's release has seeded it. Off, the server admits anyone. A reload cannot switch
+  # modes, a pod restarted alone into operator mode cannot join the other two, and a new system account starts an empty
+  # JetStream (docs/OPERATORS.md § 7).
   auth:
     server: false
   # In operator mode the client port serves TLS, since each pod presents its ServiceAccount token in CONNECT. The CA is

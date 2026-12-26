@@ -671,7 +671,8 @@ and keeps (Secret `rask-nats-tls`; the CA alone in ConfigMap `rask-nats-ca`, whi
 (`deploy/fixtures/nats/callout`, two replicas, bound to `system:auth-delegator` for the TokenReview). The development
 object store publishes its events over the same CA (`events.busCa`, `deploy/fixtures/rustfs`) as the static user
 `object-store`. The stand-in logs one line per decision (user, ServiceAccount, granted or the reason it refused) and never
-a token.
+a token. On an empty cluster the fixture's servers and signer start once rask's release has seeded the dev store, so its
+install does not wait for them (`WAIT=false`) and `make k3s-up` waits for them at its end.
 
 **Switching operator mode on (or after a trust-root change)** takes the bus down for a few minutes, because a reload
 cannot change the operator or the system account and a pod restarted alone into operator mode cannot join the others:

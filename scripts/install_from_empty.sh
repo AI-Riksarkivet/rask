@@ -10,6 +10,7 @@
 #   CONSOLE_ENABLED  false leaves the console out
 #   DEX_CLIENT, DEX_CLIENT_SECRET, DEX_REDIRECT_URIS (a JSON list)
 #                    a sign-in client to register with the Dex fixture
+#   BUS_SIGNER       the image of the bus's signer, which runs the bus in operator mode (scripts/install_common.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,6 +26,8 @@ if [ -n "${DEX_CLIENT:-}" ]; then
   python3 -c 'import json, os; print(json.dumps({"clients": {os.environ["DEX_CLIENT"]: {"secret": os.environ["DEX_CLIENT_SECRET"], "redirectURIs": json.loads(os.environ.get("DEX_REDIRECT_URIS") or "[]")}}}))' >"$dex_values"
   DEX_VALUES=(-- -f "$dex_values")
 fi
+BUS_VALUES=()
+[ -z "${BUS_SIGNER:-}" ] || BUS_VALUES=(--set-string nats.url=tls://rask-nats:4222 --set-string nats.ca.configMap=rask-nats-ca)
 TIMEOUT="${TIMEOUT:-900s}"
 # shellcheck source=scripts/stack_values.sh
 . scripts/stack_values.sh
@@ -50,11 +53,13 @@ install_stack_fixtures "${DEX_VALUES[@]}"
 
 echo "==> rask"
 start_job_recorder "$JOB_LOGS"
-scripts/helm.sh upgrade --install "$RELEASE" "$CHART" --timeout "$TIMEOUT" "${HELM_SET[@]}" \
+scripts/helm.sh upgrade --install "$RELEASE" "$CHART" --timeout "$TIMEOUT" "${HELM_SET[@]}" "${BUS_VALUES[@]}" \
   --set "console.enabled=$CONSOLE_ENABLED" ${VALUES:+-f "$VALUES"}
 
 echo "==> ready"
 kubectl wait --for=condition=Available deploy --all --timeout="$TIMEOUT"
 for s in $(kubectl get statefulsets -o name); do kubectl rollout status "$s" --timeout="$TIMEOUT"; done
+# A service is Ready without the bus. The stream Jobs complete only once the bus has admitted them.
+kubectl wait --for=condition=Complete job -l "app.kubernetes.io/instance=$RELEASE" --timeout="$TIMEOUT"
 kubectl get pods -o wide
 echo "==> rask installed from empty: $(kubectl get deploy,statefulset --no-headers | wc -l) workloads Ready"

@@ -177,8 +177,8 @@ kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || kind create cluster --nam
 kind export kubeconfig --name "$CLUSTER"
 export RASK_EXPECT_CONTEXT="kind-$CLUSTER"
 # The object store, the secret store and Postgres start only once rask is installed, because it renders their credentials
-# and seed scripts, so fixtures.sh does not wait for them. This bus runs with operator mode off, so it does not check the
-# credentials clients present.
+# and seed scripts, so fixtures.sh does not wait for them. Nor does it wait for the bus, which starts at once here: with
+# operator mode off it needs nothing of rask's, and does not check the credentials clients present.
 "$(dirname "$0")/fixtures.sh" external-secrets nats dex openbao postgres observability
 
 step "3/8 side-load the images"

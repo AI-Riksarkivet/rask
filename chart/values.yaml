@@ -65,7 +65,7 @@ image:
   tags: {} # @schema additionalProperties: false; patternProperties: {"^(lance-rest-catalog|web-console)$": {"type": "string"}}
   # -- Digest per component; beats `tags` and the global tag.
   digests: {} # @schema additionalProperties: false; patternProperties: {"^(lance-rest-catalog|web-console)$": {"type": "string"}}
-  # -- Render bare `<component>:<tag>` references for images already side-loaded into the node (`make k3s-import`). Never for a remote cluster.
+  # -- Render bare `<component>:<tag>` references for images already side-loaded into the node, as the kind lane does. Never for a remote cluster.
   localImages: false
   # -- imagePullPolicy of first-party containers.
   pullPolicy: IfNotPresent

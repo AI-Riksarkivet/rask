@@ -566,7 +566,7 @@
                     "additionalProperties": false
                 },
                 "localImages": {
-                    "description": "Render bare `\u003ccomponent\u003e:\u003ctag\u003e` references for images already side-loaded into the node (`make k3s-import`). Never for a remote cluster.",
+                    "description": "Render bare `\u003ccomponent\u003e:\u003ctag\u003e` references for images already side-loaded into the node, as the kind lane does. Never for a remote cluster.",
                     "type": "boolean"
                 },
                 "pullPolicy": {

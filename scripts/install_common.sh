@@ -1,14 +1,16 @@
 # shellcheck shell=bash
 # Sourced by scripts/install_from_empty.sh and scripts/gitops_from_empty.sh, from the repository root.
 
-# install_stack_fixtures [<extra helm args for the dex fixture>...]: install the fixtures rask needs, in order.
+# install_stack_fixtures [<extra helm args for the dex fixture>...]: install the fixtures rask needs, in order. BUS_SIGNER,
+# the image of the bus's signer, runs the bus in operator mode, as `make k3s-up` does. Without it the bus admits anyone.
 install_stack_fixtures() {
-  scripts/fixtures.sh external-secrets nats
+  scripts/fixtures.sh external-secrets
+  scripts/fixtures.sh nats ${BUS_SIGNER:+-- --set nats.auth.server=true --set-string "signer.image=$BUS_SIGNER"}
   scripts/fixtures.sh dex "$@"
   scripts/fixtures.sh openbao
   # Postgres turns Ready only once rask is installed, which is what fills the secret store its passwords come from.
   scripts/fixtures.sh postgres
-  scripts/fixtures.sh rustfs
+  scripts/fixtures.sh rustfs ${BUS_SIGNER:+-- --set-string events.busCa=rask-nats-ca}
 }
 
 # start_job_recorder <dir>: record each Job pod's state and logs into <dir> while the install runs, because a Job that
