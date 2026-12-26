@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [lint, typecheck, openapi, charts, chart-tests, alert-rules-drill, go-fmt, operator-check, nats-auth, install-from-empty, gitops-from-empty, release-handoff]
+        gate: [lint, typecheck, openapi, docs, charts, chart-tests, alert-rules-drill, go-fmt, operator-check, nats-auth, install-from-empty, gitops-from-empty, release-handoff]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/dagger

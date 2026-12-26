@@ -221,14 +221,17 @@ Development runs stand-ins from `deploy/fixtures` (ADR 0153), and the chart rend
 
 ```bash
 make k3s-install      # one-time: k3s + helm (sudo)
-make dev-registry     # one-time: the image registry on the node's port 5000, and k3s pointed at it (sudo; restarts k3s)
+make dev-registry     # one-time: the image registry; restarts k3s (sudo)
 make dagger-engine    # one-time: a Dagger engine that may push to that registry
-make k3s-build        # build each image git pins that the registry lacks, from the commit its tag names
-make k3s-up           # the fixtures (FIXTURES), each its own release, then rask's release from git's values
-make k3s-operator     # the rask operator, from the dev registry at the tag deploy/operator/values-local.yaml pins
-make k3s-tenants      # the tenants git declares (deploy/tenants), which the operator reconciles
-make k3s-down         # uninstall rask's release; the fixtures and their volumes stay
+make k3s-build        # build the images git pins that the registry lacks
+make k3s-up           # the fixtures (FIXTURES), then rask's release
+make k3s-operator     # the rask operator
+make k3s-tenants      # the tenants git declares (deploy/tenants)
+make k3s-down         # uninstall rask's release; the fixtures and volumes stay
 ```
+
+The registry listens on the node's port 5000. An image is built from the commit its tag names, and
+`deploy/operator/values-local.yaml` pins the operator's.
 
 **The release's values are composed from git ([[XC-194]]).** `make k3s-up` upgrades with `--reset-values`, so the
 release holds the chart's defaults and exactly what it supplies: `deploy/values-local.yaml`,
@@ -260,13 +263,14 @@ always installs with the same files exports the variables in its own environment
 `make k3s-up` drops what the files added, as it drops any value git does not supply.
 
 **A new build reaches the release by tag through the pins file.** A tag is the short id of the commit the image is built
-from (`git rev-parse --short=9 HEAD`). Commit the change, name that commit, build, then upgrade:
+from (`git rev-parse --short=9 HEAD`). Commit the change, name that commit in the pins file (which reads no cluster), build
+from it, whatever is checked out, and upgrade. Then commit the pins: the estate's images are what git declares.
 
 ```bash
-make k3s-pins TAGS="lance-rest-catalog=<commit> web-console=<commit>"   # sets those tags in the pins file; reads no cluster
-make k3s-build                                                          # builds them from that commit, whatever is checked out
+make k3s-pins TAGS="lance-rest-catalog=<commit> web-console=<commit>"
+make k3s-build
 make k3s-up
-git commit deploy/values-live-pins.yaml                                 # the estate's images are what git declares
+git commit deploy/values-live-pins.yaml
 ```
 
 `make k3s-up` refuses a pins file that names no tag for `lance-rest-catalog` or

@@ -17,6 +17,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   been observed working end-to-end.
 - **Plan before editing, and test first.** A non-trivial change gets a plan you can state, a RED test
   that proves the defect, then the fix — not ad-hoc edits.
+- **Documentation travels with the change** (owner, 2026-12-26: "If docs change or pic its must be clear in Claude.md we
+  have to update this stuff so it does not drift"). The commit that changes what a person sees or does (a console page, a
+  door, a command, a chart value, a part of the system) also changes the page under `docs/` that describes it, the diagram
+  that draws it, and the pictures that show it. `make docs-pictures` takes every picture of the console again from the built
+  app, and only the pages that changed differ: a picture is made by that command, never pasted in. `make docs` builds the
+  site as CI does and fails on a dead link or a missing picture. `docs/contributions/CONTRIBUTING.md` § Documentation says
+  which page goes with which change.
 - **Tests: invoke the testing skills first, every time.** Before writing, changing, deleting or auditing any test,
   invoke `testing-python` and read `writing-python`'s `references/testing.md` (the principles, which hold for any
   codebase; `fastapi`'s testing reference for a FastAPI door), then `rask-testing` (only rask's pytest wiring,
@@ -161,6 +168,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | Scan git history for secrets | `make scan-secrets` (trufflehog; gates on VERIFIED credentials only)     |
 | Scan a built image           | `make scan-image NAME=rest-catalog` (`NAME=frontend` is the console)     |
 | Frontend gates               | `make frontend-check` (check, lint, fmt:check, unit tests, knip); e2e `bun --cwd=frontend run test:e2e` |
+| Documentation site           | `make docs` (builds it into `site/`, fails on a dead link or a missing picture); `make docs-pictures` (the console's pictures in it) |
 | Bootstrap Claude Code config | `make claude-bootstrap`                                                  |
 
 ### Run the app locally
@@ -356,6 +364,8 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
   browser suite is its own Playwright suite (`frontend/console/e2e`).
 - `scripts/` — **all** dev/ops scripts, shell + Python. **No production-state-changing CLIs** — data enters, and moves
   between tables, only through the catalog's namespace doors.
+- `docs/` — the documentation site (Zensical; its menu is `zensical.toml`). What each part does stands once, in `README.md`
+  § What each part does, and `docs/index.md` includes it.
 - `deploy/` — the overlays (`values-*.yaml`), the alert rules, kind and k3s configs, and `deploy/fixtures/<name>`: the
   platform's development stand-ins (dex, external-secrets, nats, observability, openbao, postgres, registry,
   rustfs). The Dex fixture declares the console's sign-in client under its own `console` value.

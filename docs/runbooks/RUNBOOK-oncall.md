@@ -34,8 +34,8 @@ fixture's) or a user report — not a page.
 
 | Symptom | Jump to |
 |---|---|
-| Everything returns 503 / auth failures across the board | [OpenFGA down](#openfga-down--503-everywhere) |
-| App pods stay `0/1` and restart about every two minutes after a restart/drain | [The secret store sealed](#the-secret-store-sealed--no-app-starts) |
+| Everything returns 503 / auth failures across the board | [OpenFGA down](#openfga-down-503-everywhere) |
+| App pods stay `0/1` and restart about every two minutes after a restart/drain | [The secret store sealed](#the-secret-store-sealed-no-app-starts) |
 | Creates, inserts, queries and counts answer 503 code 17 or 500 code 18 while describes and lists serve; `CatalogRowsPodsNotAnswering` firing | [The rows pods do not answer](#the-rows-pods-do-not-answer) |
 | A pod `CrashLoopBackOff` shortly after boot | [Slow boot / startupProbe](#crashloop-on-boot) |
 | `CatalogEstateWarehouseFaulting` or `CatalogEstateWarehouseWaitingOnADependency` firing | [The estate warehouse's row is not made](#the-estate-warehouses-row-is-not-made) |
@@ -50,9 +50,9 @@ fixture's) or a user report — not a page.
 | `CatalogDeclarationNotConverging` firing, `declaration_converge_failed` WARN or `declaration_unreadable` ERROR logs | [The estate is not what git declares](#the-estate-is-not-what-git-declares) |
 | `LakehouseTimerStopped` firing, `timer_claim_unread` WARN or `timer_work_failed` ERROR logs | [A timer has stopped](#a-timer-has-stopped) |
 | `ErasureDerivedAfterRelease` or `ErasureLateDerivedUnwatched` firing | [A table derived from an erased table found after the release](#a-table-derived-from-an-erased-table-found-after-the-release) |
-| Catalog reads/writes fail, Lance data unreachable | [Object store down](#object-store-down--data-plane) |
+| Catalog reads/writes fail, Lance data unreachable | [Object store down](#object-store-down-data-plane) |
 | `LanceObjectStoreThrottled` or `LanceObjectStoreRetriesHigh` firing: writes and passes slow, nothing failing yet | [The object store throttles or retries](#the-object-store-throttles-or-retries) |
-| FGA failing across the estate | [Postgres down](#openfgas-postgres-down--fga) |
+| FGA failing across the estate | [Postgres down](#openfgas-postgres-down-fga) |
 | A principal door answers 503 code 17 with `Retry-After`; the catalog's `/readyz` 200 `degraded` with `"database": "unavailable"`; `CatalogDatabasePoolExhausted`, `DatabaseCredentialNotRenewed` or `DatabaseCredentialUndated` firing | [The catalog's database unavailable or its pool exhausted](#the-catalogs-database-unavailable-or-its-pool-exhausted) |
 | `MaintenanceArrivalLaneRetrying` or `BusConsumerUnreachable` firing: a service asking for its bus deliveries, or reading a followed subject, again without end | [A subscriber retries without end](#a-subscriber-retries-without-end) |
 | `LakehouseResourcesNotReady` firing, or Argo CD shows a tenant Degraded | [A tenant resource is not Ready](#a-tenant-resource-is-not-ready) |
@@ -62,7 +62,7 @@ fixture's) or a user report — not a page.
 
 ---
 
-## OpenFGA down → 503 everywhere
+## OpenFGA down: 503 everywhere
 
 **Symptom.** Broad 503s: catalog reads and writes all fail at once. Logs show
 `authorization service is not available` or FGA check timeouts, and `dependency_unavailable` WARN lines naming
@@ -80,9 +80,9 @@ returns. The production overlay runs none (`openfga.enabled: false`): there Open
 (`postgres.externalHost`, or `rask-postgres` in development).
 
 **Act.** Wait for reschedule / scale it back up; if the datastore is the real cause, see
-[Postgres down](#openfgas-postgres-down--fga). Never "fix" a fail-closed 503 by disabling auth in prod.
+[Postgres down](#openfgas-postgres-down-fga). Never "fix" a fail-closed 503 by disabling auth in prod.
 
-## The secret store sealed → no app starts
+## The secret store sealed: no app starts
 
 **Symptom.** After a node drain / pod restart, app pods stay `0/1`: each start waits about two minutes at "waiting for
 application startup", ends on `the secret store gave this process no usable login as its role ...`, and the kubelet
@@ -130,7 +130,7 @@ refusing the catalog's credential, a missing bucket, a record no reader can pars
 
 **Diagnose.** The task's WARN line carries the error, its type and its `kind`, with a traceback on the first failure and
 on each change of type or kind. For an `outage`, the object store's own section:
-[Object store down](#object-store-down--data-plane).
+[Object store down](#object-store-down-data-plane).
 
 **Act.** Restore the dependency or correct the fault; the next try makes the row, and the task ends.
 
@@ -450,7 +450,7 @@ no object ends by itself (`erasure_release_bytes_gone`).
 person erased, and restore what it says. The next tick releases it. Never delete the row by hand: it is the only record
 that the refs still keep the subject's bytes.
 
-## Object store down → data plane
+## Object store down: data plane
 
 **Symptom.** Catalog reads/writes fail; Lance datasets unreadable. Every catalog pod goes `NotReady` while its read of
 the control root fails (`dependency_unavailable` naming `dependency=store`).
@@ -481,9 +481,9 @@ whether the request rate rose before it. In development, the `rustfs` fixture's 
 the platform store's limits for the buckets the estate uses.
 
 **Act.** Lower what drives the load (a bring-your-own job's concurrency, a burst of commits), or raise the store's
-limits. If requests begin to fail, see [Object store down](#object-store-down--data-plane).
+limits. If requests begin to fail, see [Object store down](#object-store-down-data-plane).
 
-## OpenFGA's Postgres down → FGA
+## OpenFGA's Postgres down: FGA
 
 **Symptom.** Authz fails across the estate, because this Postgres is OpenFGA's datastore.
 
@@ -572,7 +572,7 @@ acknowledgement (`num_ack_pending`) and what waits behind them (`num_pending`), 
 service's `bus_follow_failed` WARNING line carries the bus's answer, and the stream Job's last run
 (`kubectl get jobs | grep nats-stream`, then `kubectl logs job/<release>-nats-stream-r<rev>`; a finished Job is removed
 after an hour) whether the stream was declared. Then the dependency
-named: [OpenFGA down](#openfga-down--503-everywhere), [Object store down](#object-store-down--data-plane).
+named: [OpenFGA down](#openfga-down-503-everywhere), [Object store down](#object-store-down-data-plane).
 
 **Act.** Restore the dependency, or run the stream Job again; the redeliveries or reads then succeed and the retries
 stop. What was ended meanwhile is under [A delivery gave up](#a-delivery-gave-up).
@@ -650,8 +650,8 @@ object store, and a pod whose secret store is sealed cannot finish booting.
 
 **Diagnose.** The alert's `service_name` names the service. Its log at ERROR shows the failing door and the problem+json
 it answered (`status`, `code`). Then its readiness (`kubectl get pods`) and the dependency's section:
-[OpenFGA down](#openfga-down--503-everywhere), [Object store down](#object-store-down--data-plane),
-[The secret store sealed](#the-secret-store-sealed--no-app-starts).
+[OpenFGA down](#openfga-down-503-everywhere), [Object store down](#object-store-down-data-plane),
+[The secret store sealed](#the-secret-store-sealed-no-app-starts).
 
 **Act.** Restore the dependency.
 

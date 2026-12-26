@@ -1,33 +1,53 @@
 # Architecture Overview
 
-rask is a data-type-agnostic, multimodal lakehouse: Lance tables governed by a catalog, with lineage, authorization
-and events across them. This section describes the system as it runs today.
+What each part of rask is for, in one table, stands on [the front page](../index.md#what-each-part-does). This page says
+what runs, how the parts reach each other, and which rules hold everywhere.
 
-## One-paragraph summary
+## What runs in the cluster
 
-The **catalog** serves the Lance Namespace REST specification (`lance_docs/ns_catalog/spec.yaml`) over Lance datasets
-on S3, organised as `project > warehouse > namespace > table`. It runs as two Deployments of one image, and the requests
-that read or rewrite rows are answered by the second one's pods
-([ADR 0239](../adr/0239-the-doors-that-read-or-rewrite-rows-run-in-pods-of-their-own.md)). Every write enters through its namespace doors, is
-authorized on **OpenFGA**, and is governed in the catalog's write path, which is where the opt-in run rule and a table's data contract
-live ([ADR 0155](../adr/0155-the-medallion-is-tier-governance-in-the-catalog.md),
-[ADR 0211](../adr/0211-labels-a-project-defines-replace-tiers-and-the-run-rule-stands-alone.md)); how a project layers
-its data is its own vocabulary, kept as labels it defines. The catalog announces each
-committed write as an OpenLineage event on **NATS JetStream** and serves those announcements at its commit feed
-(`GET /management/v1/commit-events`). It keeps each commit's run and inputs as **provenance** rows of its own database
-and answers a table's upstream, its downstream and the run behind a version from them; a lineage graph tool is a
-client's, which follows the feed ([ADR 0231](../adr/0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md)).
-The lakehouse runs no notifier: a client that tells people about the events targets them from the fields the events
-name ([the contract](../COMMIT-EVENTS.md#telling-people-the-notifier-contract)).
-**Maintenance** expires versions, purges trash, scans for orphans and reconciles stores. Moving data between tables,
-ingest and training are the user's pipeline, on the user's own compute and orchestrator
-([ADR 0154](../adr/0154-the-lakehouse-runs-no-ingest-and-no-workflow-engine.md)). The HTTP backend sits behind the
-**platform's Gateway** (Kubernetes Gateway API), whose HTTPRoutes the chart renders, one per public `/api/*` prefix
-([ADR 0165](../adr/0165-the-edge-is-the-platforms-gateway-api.md)). The **console**, the lakehouse's own UI, is a
-SvelteKit 3 + Svelte 5 single-page app with no backend of its own, shipped by the product chart: the browser signs in
-with PKCE and calls the same public doors any client uses with its bearer, and the chart's HTTPRoute `rask-console`
-serves its static files at `/` on the same Gateway
-([ADR 0193](../adr/0193-the-inbox-is-retired-and-the-console-joins-the-product.md)).
+`kubectl get pods` on a development install shows these. Their names start with the release's name, `rask`. A stand-in is
+what development installs for a service that the platform runs in production.
+
+| Program | What it does | Whose |
+| --- | --- | --- |
+| `rask-catalog` | The catalog. Every request enters here. | rask |
+| `rask-catalog-rows` | The same program again, for the requests that read or rewrite rows. A large one can fill its memory without disturbing the others ([ADR 0239](../adr/0239-the-doors-that-read-or-rewrite-rows-run-in-pods-of-their-own.md)). | rask |
+| `rask-catalog-migrate-…` | Runs once per release and brings the catalog's database to the shape the release needs. | rask |
+| `rask-maintenance-worker` | Maintenance. It works through a list of tables, and checks the whole lakehouse every hour and every night. | rask |
+| `rask-console` | Hands the console's files to the browser. The browser asks the catalog, this program does not. | rask |
+| `rask-operator` | Creates the projects, warehouses, roles and grants git declares. A release of its own. | rask |
+| `rask-issuer-mirror` | Passes on the cluster's public keys, with which OpenFGA and the development store check who is calling. It runs only where the cluster does not publish them. | rask |
+| `rask-openfga` | OpenFGA, which answers who may do what. | the platform's, or the chart's own |
+| `rask-nats-…` | The bus: events, and maintenance's list of work. | stand-in |
+| `rask-nats-signer` | Gives each service a login to the bus that expires. | stand-in |
+| `rask-postgres-0` | The database server: the catalog's records, and OpenFGA's. | stand-in |
+| `rask-rustfs-0` | The object store with the tables' files. | stand-in |
+| `rask-dex` | The sign-in. | stand-in |
+| `rask-openbao` | The secret store: signing keys, and database logins that expire. | stand-in |
+| `external-secrets-…` | Brings a secret from the store to the pod that needs it as a file. | stand-in |
+| `otel-collector`, `greptimedb`, `perses`, `vmalert`, `alertmanager` | Take the telemetry, keep it, draw it and raise the alarms. | stand-in |
+
+## How they work together
+
+- **A write enters through the catalog's Lance Namespace doors** (`lance_docs/ns_catalog/spec.yaml`), whoever makes it. Its
+  name says where it goes: `project > warehouse > namespace > table`. The catalog checks the caller's token, asks OpenFGA,
+  and judges the write by the run rule and the table's data contract
+  ([ADR 0211](../adr/0211-labels-a-project-defines-replace-tiers-and-the-run-rule-stands-alone.md)).
+- **Each commit is announced**, as an OpenLineage event on NATS JetStream, and served at the commit feed
+  (`GET /management/v1/commit-events`). A pipeline, a lineage tool or a notifier follows that feed
+  ([the contract](../COMMIT-EVENTS.md)).
+- **Each commit's run and inputs stay in the catalog's database** as provenance. A table's upstream, its downstream and the
+  run behind a version are answered from there
+  ([ADR 0231](../adr/0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md)).
+- **Maintenance** expires versions, purges the trash, looks for files no table names and compares the stores. It lists the
+  tables a compaction or an index build would help, and your own job runs it
+  ([ADR 0162](../adr/0162-the-lakehouse-builds-nothing-maintenance-decides.md)).
+- **Moving data between tables, ingest and training are the user's pipeline**, on the user's compute
+  ([ADR 0154](../adr/0154-the-lakehouse-runs-no-ingest-and-no-workflow-engine.md)).
+- **The platform's Gateway stands in front** and sends each public `/api/*` prefix to its service and `/` to the console
+  ([ADR 0165](../adr/0165-the-edge-is-the-platforms-gateway-api.md)). The console signs a person in in the browser and calls
+  the same doors as any client, with that person's token
+  ([ADR 0193](../adr/0193-the-inbox-is-retired-and-the-console-joins-the-product.md)).
 
 ## Component map
 

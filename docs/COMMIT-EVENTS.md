@@ -362,7 +362,7 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   to the uuid the create declared it under and the table's first version carries the create's own attempt
   (`rask.create_attempt`), so a create that stopped before it wrote a table someone else then wrote is told by nobody;
   a tag's or a branch's change once the table's own refs at its location show it (`_refs/tags`, `_refs/branches`,
-  [branch_tag.md](../lance_docs/lance/format/table/branch_tag.md)): a create once a ref of that name was created since
+  `lance_docs/lance/format/table/branch_tag.md`): a create once a ref of that name was created since
   the door filed (a tag's `createdAt`, a branch's `createAt`), a tag's move once it names the version asked for and was
   updated since (`updatedAt`), a delete once no ref of that name and incarnation stands (a tag's `createdAt`, a
   branch's identifier), so another request moving the tag, or creating the name again, inside the lease leaves the

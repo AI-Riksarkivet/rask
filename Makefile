@@ -1,4 +1,4 @@
-.PHONY: audit-schema audit-schema-check openlineage-models openlineage-models-check k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous backup-restore governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
+.PHONY: audit-schema audit-schema-check openlineage-models openlineage-models-check k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check docs-pictures console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous backup-restore governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
 
 help:
 	@echo "Targets:"
@@ -7,6 +7,8 @@ help:
 	@echo "  dev                                    — the console (Vite HMR, /api → RASK_EDGE_URL)"
 	@echo "  dev-k3s                                — the console against the IN-CLUSTER edge (Traefik, port-forwarded)"
 	@echo "  console-image                          — the console's static-file image (web + serve.ts), as an OCI tarball"
+	@echo "  docs                                   — the documentation site, into site/"
+	@echo "  docs-pictures                          — the console's pictures for the documentation (docs/assets/console)"
 	@echo "  dev-gc                                 — reclaim the dev registry + the Dagger cache"
 	@echo "  claude-bootstrap                       — install Claude Code skills & verify config"
 
@@ -214,7 +216,7 @@ ci: check test
 # Every `dagger call` in .github/workflows/ci.yml has a target here, which `make lint` checks. It is `ci-<function>` where a
 # target that runs on this host has the plain name. `ci-comment-gate` reads the lines added since BASE.
 BASE ?= origin/main
-.PHONY: k3s-images-check ci-test ci-lint ci-typecheck ci-openapi ci-alert-rules-drill ci-comment-gate charts chart-tests frontend install-from-empty gitops-from-empty
+.PHONY: k3s-images-check ci-test ci-lint ci-typecheck ci-openapi ci-alert-rules-drill ci-comment-gate docs charts chart-tests frontend install-from-empty gitops-from-empty
 ci-test: ## The offline suite as CI runs it (dagger call test)
 	$(DAGGER) call test
 ci-lint: ## The lint gates as CI runs them (dagger call lint)
@@ -229,6 +231,8 @@ ci-comment-gate: ## The comment rule on the lines this tree adds since BASE, as 
 	@mkdir -p .localbin
 	git diff --unified=0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$$(git merge-base HEAD $(BASE))" > .localbin/changes.diff
 	$(DAGGER) call comment-gate --changes=.localbin/changes.diff
+docs: ## Build the documentation site into site/, and fail on a dead link or a missing picture (dagger call docs)
+	$(DAGGER) call docs export --path=site
 charts: ## The chart gate: lint, render checks, chart docs and promtool (dagger call charts)
 	$(DAGGER) call charts
 chart-tests: ## The chart's render tests (dagger call chart-tests)
@@ -328,6 +332,10 @@ frontend-build:       # production-build the console
 frontend-check:       # svelte-check, lint, format, unit tests and knip over the console
 	bun --cwd=frontend run check && bun --cwd=frontend run lint && bun --cwd=frontend run fmt:check && \
 	  bun --cwd=frontend run test && bun --cwd=frontend run knip
+
+# On the ports of the console's browser suite, so the two cannot run at once.
+docs-pictures: frontend-build ## Take the documentation's pictures of the built console, on the browser suite's mocks (docs/assets/console)
+	cd frontend/console && bunx playwright test --config playwright.pictures.config.ts
 
 # ---- dev seeding -----------------------------------------------------------
 seed-dev: ## Seed the dev estate's projects, warehouses, namespaces and grants through the catalog (needs a running cluster; TOKEN_FILE=<bearer file> when auth is on)

@@ -9,7 +9,7 @@ What happens when a service goes down, can we get corrupted state, and how do we
 > them only when invoked explicitly (`bash scripts/e2e_live.sh -m phase1 --require-live --chaos`), and a plain live
 > drive selects none. Their measured record is the section after next.
 
-## The core guarantee: at-least-once + idempotent → no corruption, no loss (within bounds)
+## The core guarantee: at-least-once and idempotent, so no corruption and no loss (within bounds)
 
 The event-driven path is `catalog --publish on its own connection--> JetStream (LINEAGE / CATALOG_CONTROL streams) --> consumer --pulled or followed on the service's own connection--> service`.
 Two properties make it safe:

@@ -14,9 +14,9 @@ all of it: the toolchain, the clone, and the k3s estate installed from empty.
 ## Install
 
 ```bash
-make install        # = bun --cwd=frontend install + uv sync --all-packages + git hooks + make k3s-deps + make claude-bootstrap
-make test           # offline suites
-make check          # fmt + lint + import contracts + typecheck + knip + fga-test + go-fmt + operator-check + chart-docs-check + openlineage-models-check + audit-schema-check
+make install        # dependencies, git hooks, subcharts, Claude Code's plugins
+make test           # the tests that need no cluster
+make check          # format, lint, types, contracts, generated files current
 ```
 
 !!! warning "Shared virtualenv"
@@ -32,20 +32,36 @@ release, before rask's:
 
 ```bash
 make k3s-install      # one-time: k3s + helm (sudo)
-make dev-registry     # one-time: the image registry on the node's port 5000, and k3s pointed at it (sudo; restarts k3s)
+make dev-registry     # one-time: the image registry; restarts k3s (sudo)
 make dagger-engine    # one-time: a Dagger engine that may push to that registry
-make k3s-build        # build each image git pins that the registry lacks, from the commit its tag names
-make k3s-up           # the fixtures, then rask's release (the lakehouse and its console) from git's values
+make k3s-build        # build the images git pins that the registry lacks
+make k3s-up           # the fixtures, then rask: the lakehouse and its console
 make k3s-operator     # the rask operator
-make k3s-tenants      # the projects, warehouses and grants git declares, which the operator makes
+make k3s-tenants      # the projects, warehouses and grants git declares
 make k9s              # inspect it
 ```
 
-More demo projects, warehouses, namespaces and grants are optional. The seed goes through the catalog's doors, and the
-estate requires a sign-in, so it needs the estate admin's Dex `id_token` in a file only you can read:
+### Open the console
+
+In another terminal:
 
 ```bash
-kubectl port-forward svc/rask-catalog 2333:2333     # in another terminal; SEED_CATALOG_URL names another address
+kubectl --kubeconfig ~/.kube/k3s.yaml -n kube-system \
+  port-forward svc/traefik 8080:80
+```
+
+Open <http://localhost:8080> and sign in as `alice@example.com` with the password `password`. The development sign-in knows
+five people with that password. Alice administers the lakehouse; Bob, Carol, Dave and Erin hold only what git or a person
+gave them. [The console](console.md) shows what each page is for.
+
+### Fill it with something to look at
+
+More demo projects, warehouses, namespaces and grants are optional. The seed goes through the catalog's doors, and the
+estate requires a sign-in, so it needs the estate admin's Dex `id_token` in a file only you can read. Forward the catalog's
+port in another terminal (`SEED_CATALOG_URL` names another address):
+
+```bash
+kubectl port-forward svc/rask-catalog 2333:2333
 make seed-dev TOKEN_FILE=<file holding the id_token>
 ```
 
@@ -55,9 +71,12 @@ and the in-cluster loop.
 ## Run the console locally
 
 ```bash
-make dev-k3s          # the console with Vite HMR against the in-cluster Gateway and Dex (k3s Traefik on :8080)
-make dev              # the same, with /api pointed at RASK_EDGE_URL (default :8080) and /config.json from frontend/console/dev/config.json
+make dev-k3s          # with live reload, against the cluster's Gateway and Dex
+make dev              # the same, against the Gateway RASK_EDGE_URL names
 ```
+
+Both read their sign-in settings from `frontend/console/dev/config.json`, and `RASK_EDGE_URL` is
+`http://localhost:8080` by default.
 
 The console is a single-page app with no backend of its own: the browser signs in to the estate's Dex and calls the
 lakehouse's `/api/*` with its bearer, so it needs the k3s estate (or another edge on `RASK_EDGE_URL` that also serves
