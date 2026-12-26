@@ -83,8 +83,8 @@ catalog.update_table_tag(ln.UpdateTableTagRequest(id=table, tag="stable", versio
 orders = lance.dataset(namespace_client=catalog, table_id=table, version="stable")
 ```
 
-A pipeline that wants to stage work before it shows on main writes a branch (`CreateTableBranch`), as any table writer
-may.
+A pipeline that wants to stage work before it shows on main writes a branch, which the table's owner or a modifier
+creates (`CreateTableBranch`).
 
 ## Notes for a pipeline writer
 

@@ -34,7 +34,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | allocator.arenaMax | int | `2` | MALLOC_ARENA_MAX of the catalog and maintenance. |
 | allocator.arrowMemoryPool | string | `"system"` | ARROW_DEFAULT_MEMORY_POOL of the catalog and maintenance; `system` puts Arrow under `arenaMax`. |
 | allocator.returnBytes | int | `1048576` | Bytes from which a freed block goes back to the system at once, as MALLOC_MMAP_THRESHOLD_ and MALLOC_TRIM_THRESHOLD_ of the catalog and maintenance; unset, glibc raises both to 32 and 64 MB and keeps what a request over large values freed. |
-| auth.audit | bool | `true` | Write the audit records: each sign-in, each authorization decision and each credential vended (RASK_AUDIT_ENABLED). Only with `auth.enabled`. |
+| auth.audit | bool | `true` | Write the audit records: each sign-in, each authorization decision, each credential vended and each deletion maintenance makes (RASK_AUDIT_ENABLED). The catalog reads it only with `auth.enabled`. |
 | auth.bootstrapAdmin | string | `""` | The estate's administrator, as a person's principal (`<idp-id>~<user id>`, e.g. `dex~<userID>`): the catalog grants them `owner` on the estate's own warehouse and `admin` on `estate:rask`, moves both when this changes and revokes them when it is emptied. Anything but a person's principal fails the render, and a real deployment refuses it empty. |
 | auth.enabled | bool | `true` | Authenticate every request and authorize it with OpenFGA. Needs `oidc.issuer`. A real deployment refuses it off. |
 | auth.fgaApiUrl | string | `""` | HTTP API of the platform's OpenFGA (e.g. `https://fga.internal:8080`), required while `openfga.enabled` is false; https on a real deployment. It must admit `rask-openfga` ServiceAccount tokens from the subjects `lance.openfgaSubjects` lists and from no other. |
@@ -111,7 +111,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | externalSecrets.role | string | `"lance-infra"` | Store role the operator logs in as, and the name of its policy. |
 | externalSecrets.serviceAccount | string | `"external-secrets"` | The operator's ServiceAccount, which the role is bound to. |
 | forwardedAllowIps | string | `"127.0.0.1"` | Peers whose x-forwarded-* headers the catalog's uvicorn trusts (--forwarded-allow-ips). Set it to the Gateway data plane's pod CIDR (k3s: 10.42.0.0/16); `*` is refused. |
-| fullnameOverride | string | `"rask"` | Base name of every rendered object. Kept at `rask`, so in-cluster Services resolve as `rask-<component>`. |
+| fullnameOverride | string | `"rask"` | Base name of the `/api` and `/dex` routes and of the development store's provisioning Job. Every other object takes the release's name. |
 | image.catalog | object | `{"repository":"lance-rest-catalog"}` | Lakehouse image, run by the catalog, maintenance and the chart's Jobs and hooks: `repository` is its name under `image.repository`. |
 | image.console | object | `{"repository":"web-console"}` | Console image: `repository` is its name under `image.repository`. |
 | image.digest | string | `""` | Digest (sha256:...) of every first-party image; wins over `tag`. Empty uses tags. |
@@ -135,7 +135,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | maintenance.enabled | bool | `true` | Deploy the maintenance worker. |
 | maintenance.lanceCache.indexMb | int | `256` | MiB of index pages one worker keeps in memory across passes (MAINTENANCE_LANCE_INDEX_CACHE_MB). |
 | maintenance.lanceCache.metadataMb | int | `128` | MiB of table metadata one worker keeps in memory across passes (MAINTENANCE_LANCE_METADATA_CACHE_MB). |
-| maintenance.lineageEmit | bool | `true` | Report each pass that reclaimed versions, and each that failed, as an OpenLineage event. Off, a table whose pass keeps failing shows only in traces and logs. |
+| maintenance.lineageEmit | bool | `true` | Report each pass that reclaimed versions, and each that failed, as an OpenLineage event. Off, neither reaches a follower of the events; a pass that keeps failing still raises its alert and shows among the table's tasks. |
 | maintenance.minVersionsToExpire | int | `20` | Reclaimable versions a table must have before a pass expires them. |
 | maintenance.olderThanDays | int | `7` | Days of version history a table keeps where its policy names none. |
 | maintenance.orphanCheck.ceilingDays | int | `30` | Most days between two checks of a table. A clean table's interval doubles up to it. |
@@ -170,7 +170,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | maintenance.vendWriteCredentials | bool | `true` | Let maintenance ask the catalog for the per-table credential it deletes old versions with. Off, it reclaims nothing and only reports. |
 | maintenance.worker.port | int | `8001` | Port of a worker pod's probes. |
 | maintenance.worker.replicas | int | `2` | Worker pods sharing the work queue. A table's task is taken by one at a time. |
-| nameOverride | string | `""` | Chart name used in `rask.name` labels when `fullnameOverride` is empty. Empty uses the chart's own. |
+| nameOverride | string | `""` | Value of the `app.kubernetes.io/name` labels. Empty uses the chart's own name. |
 | nats.auth.audience | string | `"rask-bus"` | Audience of the ServiceAccount token a pod presents to the bus. |
 | nats.auth.flagged | object | `{"catalog.controlEmit":{"catalog":{"publish":["catalog.control.v1","$JS.API.STREAM.MSG.GET.CATALOG_CONTROL","$JS.API.DIRECT.GET.CATALOG_CONTROL","$JS.API.STREAM.INFO.CATALOG_CONTROL"]}},"maintenance.arrivalEnabled":{"maintenance-worker":{"publish":["$JS.API.CONSUMER.MSG.NEXT.LINEAGE.maintenance-arrival","$JS.ACK.LINEAGE.maintenance-arrival.>","$JS.API.CONSUMER.INFO.LINEAGE.maintenance-arrival"]}}}` | Grants merged into `users` only while a flag is on, keyed by the flag's value path, or by several joined by `,`. |
 | nats.auth.provisioned | bool | `false` | Attest that the platform's signer admits each session user of `<release>-nats-permissions` and that its store holds `nats-user-<user>` for each static user. Required while `openbao.enabled` is false. |
@@ -282,9 +282,9 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | route.enabled | bool | `true` | Render the HTTPRoutes that publish `/api/*`, the console's `/` and, with the development Dex, `/dex`. |
 | route.hostnames | list | `[]` | Hostnames routed to this release. Required on a real deployment. Empty: every host the listener accepts. |
 | route.parentRefs | list | `[]` | Gateways the routes attach to ([{name, namespace, sectionName}]). Required while `enabled`. |
-| security.readOnlyRootFilesystem | bool | `true` | Read-only root filesystem of every first-party app container; each has a writable /tmp emptyDir. |
-| security.tmpSizeLimit | string | `"2Gi"` | Size limit of each app's /tmp emptyDir, where Lance spills and the OTel queue is kept. Raise it for a workload that spills more. |
-| services.catalog.appId | string | `"catalog"` | The catalog's app id: its secret-store role (`<release>-<id>`), its bus user and its OTel service name. |
+| security.readOnlyRootFilesystem | bool | `true` | Read-only root filesystem of the catalog, its migration Job, maintenance and the issuer mirror; each has a writable /tmp emptyDir. |
+| security.tmpSizeLimit | string | `"2Gi"` | Size limit of each pod's /tmp emptyDir but the console's; Lance spills there. Raise it for a workload that spills more. |
+| services.catalog.appId | string | `"catalog"` | The catalog's app id: its secret-store role (`<release>-<id>`) and its bus user. |
 | services.catalog.module | string | `"catalog.main:app"` | uvicorn import path the catalog runs. |
 | services.catalog.port | int | `2333` | Container and Service port of the catalog. |
 | services.catalog.probesPort | int | `2334` | Container port of the catalog's `/livez` and `/readyz`, answered from a thread of their own so a probe does not wait behind requests (LANCE_PROBES_PORT). On no Service. |

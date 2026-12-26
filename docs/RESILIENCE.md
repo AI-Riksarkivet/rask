@@ -91,8 +91,10 @@ asked for again by the lane that met it, on the numbers that lane names:
    bus did not take is sent by the catalog's relay of events owed. A Lance commit is the object store's, so it cannot
    share that row's transaction: a crash **between the S3 write and the row** loses the announcement while the data
    exists on storage. The commit reconcile closes that window ([[LH-497]], "the commit is the outbox"): it reads each
-   table's version log and announces every committed version the catalog's provenance rows lack, under the event id the
-   row would have held. With the database not answering after the commit, the announcement is published once with no
+   table's version log and announces, under the event id the row would have held, every version of the last day
+   (`catalog.commitReconcile.horizonSeconds`) that the provenance rows lack and whose author the catalog recorded. An
+   insert with no `Idempotency-Key` can lack one: Lance commits it before the catalog can record who asked, so one cut
+   short right there is counted (`catalog.commit_reconcile.unauthored`) and never announced. With the database not answering after the commit, the announcement is published once with no
    row behind it; if the bus does not take it either, it waits for the reconcile. Maintenance writes each run report
    (`expire_versions`, COMPLETE or FAIL), signed, as a row owed in the same table, and the catalog's relay publishes it.
    A report it cannot sign, or whose row the database does not take, is lost, counted and alerted
@@ -152,7 +154,8 @@ chart and live-verified on kind.
   exchanges its ServiceAccount token for a store session (ADR 0197). `helm template -f values-prod.yaml` shows
   zero plaintext secret values in env/args.
 - **Graceful rollout drain.** Every app Deployment has a `preStop` sleep + `terminationGracePeriodSeconds`
-  (maintenance gets a longer budget, so a running table pass finishes inside `maintenance.queue.drainSeconds`) so endpoint removal propagates before SIGTERM —
+  (maintenance gets a longer budget: a running task has `maintenance.queue.drainSeconds` to finish, and one that has not
+  is taken over by another replica) so endpoint removal propagates before SIGTERM —
   in-flight requests drain instead of connection-refusing (`lance.preStop`, `lifecycle.*`).
 - **Bounded publishes.** Every `lakehouse.events.bus.publish_event` runs under its caller's `timeout_seconds`, and a publish
   with no connection fails at once, so a bus that does not answer cannot hold a write handler.
@@ -194,7 +197,8 @@ pipeline's own invariants are its engine's business. One rule binds the work the
 - **Corruption:** not possible on the event path — the catalog's provenance writes are idempotent, and a follower keys
   each event on its id.
 - **Loss:** only in the commit-to-row window (a crash between the write and its row, or a row the database refuses
-  AND a publish that fails), which the commit reconcile closes from the version log; and a maintenance run report that
+  AND a publish that fails), which the commit reconcile closes from the version log except for a keyless insert cut short
+  before its author was recorded; and a maintenance run report that
   could not be signed or whose row the database did not take, which is counted and pages while the run itself stays on `lance.audit`. Everything owed or
   successfully published is durable and replayed.
 - **Recovery:** automatic — a delivery asked for again for transient faults, and JetStream buffer + replay for downed

@@ -113,8 +113,8 @@ fragment tree were not re-measured.
   clone) fails `Not found` on its inherited files, which resolve through the original root's absolute path.
 - **The error codes** (`ns_catalog/namespace/operations/errors.md` lists 0 to 21). `spec.yaml` and lance-namespace
   0.13.0 define 22 (`TableBranchNotFound`) and 23 (`TableBranchAlreadyExists`); cite `spec.yaml`.
-- **Unrendered message tables.** `lance/` holds 71 placeholders (69 `%%% proto.message.* %%%`, 2
-  `%%% mem_wal.message.* %%%`), and pylance 14.0.3 ships no `.proto`, so a message's field numbers are measured or read
+- **Unrendered message tables.** `lance/` holds 79 placeholders (77 `%%% proto.message.* %%%`, 2
+  `%%% mem_wal.message.* %%%`), and pylance 15.0.0 ships no `.proto`, so a message's field numbers are measured or read
   off the binary, never off these pages (`lakehouse.lancekit.manifest_wire`).
 - **A branch's ref file** (`lance/format/table/branch_tag.md` § Branch File Format). `_refs/branches/<branch>.json` also
   carries `identifier.version_mapping`, a list of `[version, uuid]` pairs, which the page's field table omits.

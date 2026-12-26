@@ -79,8 +79,8 @@ of a write that may still be running (`lance_docs/lance/guide/read_and_write.md`
 
 ## `{{- include "lance.objectStoreSessionEnv" (list $root "MAINTENANCE" "maintenance") | nindent 0 }}`
 
-Maintenance holds no store key (ADR 0170). Its own session can read a table's manifests, refs and transactions, but no
-data, and can write and delete nothing, so a compromised pod cannot undo an erasure or a hold.
+Maintenance holds no store key (ADR 0170). Its own session can read the namespace index and a table's manifests, refs and
+transactions, but no table's data, and can write and delete nothing, so a compromised pod cannot undo an erasure or a hold.
 `lance.objectStorePolicy.maintenance` holds the policy.
 
 ## `{{- $extra := list }}`

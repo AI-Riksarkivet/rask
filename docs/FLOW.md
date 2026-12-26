@@ -33,9 +33,10 @@ run rule, before it commits.
 
 ## 2. The catalog announces the commit
 
-The catalog announces every committed write as an OpenLineage event on `lineage.events.v1`: a data write (`insert`,
-`merge_insert`, an overwrite, a schema evolution) as a `COMPLETE` `RunEvent`, a definition change (create, drop,
-register, declare) as a `DatasetEvent`. The event names the table, the Lance version the write produced, the branch it
+The catalog announces every committed write as an OpenLineage event on `lineage.events.v1`: a write of rows (`insert`,
+`merge_insert`, an overwrite, a create that holds rows), and any that names its inputs, as a `COMPLETE` `RunEvent`, and
+every other change of a table's definition (a create without rows, a drop, a register, a declare, a change of its columns)
+as a `DatasetEvent`. The event names the table, the Lance version the write produced, the branch it
 landed on, the project and the verified author, and it is signed with the catalog's key.
 
 → [`LINEAGE.md`](LINEAGE.md#signed-events-the-rask_signature-facet) · code: `services/catalog/src/catalog/core/lineage_emit.py`
@@ -87,8 +88,8 @@ judges them.
   write produced.
 - **Drift:** a crash between the Lance commit and its row of events owed loses that write's announcement; the
   catalog's commit reconciler (the `catalog-commit-reconcile` timer) reads the version log of each table a door filed a
-  commit for, after its mark, and announces every committed version the catalog's database holds no provenance row of
-  (LH-497, #641, ADR 0231); the
+  commit for, after its mark, and announces every version of the last day that the catalog's database holds no provenance
+  row of and whose author it recorded (LH-497, #641, ADR 0231); the
   `catalog-commit-walk` timer does the same over every claimed table, and counts a version committed past every door.
 
 → [`LINEAGE.md`](LINEAGE.md), [`DURABILITY.md`](DURABILITY.md)

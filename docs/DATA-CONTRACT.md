@@ -112,7 +112,7 @@ Access is a separate gate, checked at every door: OpenFGA decides who may read, 
 - **Additive schema evolution** is safe by construction: `add_columns` makes a new version, old versions stay
   readable, and each version's manifest carries its own schema.
 - **A lost announcement is found.** A crash between a commit and its announcement loses the event, and the catalog's
-  commit reconciler announces it from the version log (ADR 0187).
+  commit reconciler, which looks a day back, announces it from the version log (ADR 0187).
 
 **Not enforced, by design:**
 

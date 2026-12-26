@@ -6,7 +6,9 @@ and events across them. This section describes the system as it runs today.
 ## One-paragraph summary
 
 The **catalog** serves the Lance Namespace REST specification (`lance_docs/ns_catalog/spec.yaml`) over Lance datasets
-on S3, organised as `project > warehouse > namespace > table`. Every write enters through its namespace doors, is
+on S3, organised as `project > warehouse > namespace > table`. It runs as two Deployments of one image, and the requests
+that read or rewrite rows are answered by the second one's pods
+([ADR 0239](../adr/0239-the-doors-that-read-or-rewrite-rows-run-in-pods-of-their-own.md)). Every write enters through its namespace doors, is
 authorized on **OpenFGA**, and is governed in the catalog's write path, which is where the opt-in run rule and a table's data contract
 live ([ADR 0155](../adr/0155-the-medallion-is-tier-governance-in-the-catalog.md),
 [ADR 0211](../adr/0211-labels-a-project-defines-replace-tiers-and-the-run-rule-stands-alone.md)); how a project layers
@@ -32,17 +34,23 @@ serves its static files at `/` on the same Gateway
 ```mermaid
 flowchart TB
     browser["Browser · the console<br/><sub>frontend/console, static files</sub>"] -->|"/api/* with its bearer"| gw["Platform Gateway · HTTPRoutes<br/><sub>chart/templates/route.yaml</sub>"]
-    client["A user's pipeline<br/><sub>its own compute</sub>"] -->|"namespace doors"| cat
-    gw --> cat["catalog<br/><sub>write governance</sub>"]
     gw --> web["rask-console<br/><sub>the console's static files, at /</sub>"]
-    cat --> fga[("OpenFGA")]
-    cat --> s3[("S3 · Lance tables")]
-    cat --> pg[("Postgres · governance records, provenance")]
-    cat -->|"lineage.events.v1"| bus[("NATS JetStream")]
-    maint["maintenance"] --> s3
-    maint --> pg
-    maint <-->|"its work queue"| bus
-    op["rask operator<br/><sub>its own release</sub>"] -->|"projects, warehouses, roles, grants"| cat
+    gw --> door
+    client["A user's pipeline<br/><sub>its own compute</sub>"] -->|"namespace doors"| door
+    op["rask operator<br/><sub>its own release</sub>"] -->|"tenant<br/>resources"| door
+    door["rask-catalog<br/><sub>write governance; every request enters here</sub>"] -->|"requests that read<br/>or rewrite rows"| rows["rask-catalog-rows<br/><sub>the same image, a memory limit of its own</sub>"]
+    maint["maintenance"] -->|"its doors"| door
+    door --> fga[("OpenFGA")]
+    rows --> fga
+    door --> stores
+    rows --> stores
+    maint --> stores
+    subgraph stores["what the catalog and maintenance both use"]
+        direction TB
+        pg[("Postgres · governance<br/>records, provenance")]
+        s3[("S3 · Lance tables")]
+        bus[("NATS JetStream · events,<br/>maintenance's work queue")]
+    end
 ```
 
 ## Key facts

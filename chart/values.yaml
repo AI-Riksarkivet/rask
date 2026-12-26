@@ -1,9 +1,9 @@
 # A key's one `# --` line is its description in the generated README and schema (`make chart-docs`).
 # A template reads a number with `hasKey` and `ternary`: `default` turns an explicit 0 into the default.
 
-# -- Base name of every rendered object. Kept at `rask`, so in-cluster Services resolve as `rask-<component>`.
+# -- Base name of the `/api` and `/dex` routes and of the development store's provisioning Job. Every other object takes the release's name.
 fullnameOverride: "rask"
-# -- Chart name used in `rask.name` labels when `fullnameOverride` is empty. Empty uses the chart's own.
+# -- Value of the `app.kubernetes.io/name` labels. Empty uses the chart's own name.
 nameOverride: ""
 
 # -- Pull Secrets ({name: ...}) of every pod and Job the chart renders itself; OpenFGA's server takes `openfga.imagePullSecrets`. Empty pulls anonymously.
@@ -41,7 +41,7 @@ services:
     # later.
     # -- Most threads the catalog's blocking calls (store reads, Lance commits) run on at once (LANCE_REQUEST_THREADS).
     requestThreads: 24 # @schema type: integer; minimum: 6; maximum: 256
-    # -- The catalog's app id: its secret-store role (`<release>-<id>`), its bus user and its OTel service name.
+    # -- The catalog's app id: its secret-store role (`<release>-<id>`) and its bus user.
     appId: catalog
     # -- Replicas of the catalog while `autoscaling.enabled` is off. Not rendered while it is on.
     replicas: 1
@@ -115,10 +115,10 @@ lifecycle:
 
 # === Pod hardening =================================================================================
 security:
-  # -- Read-only root filesystem of every first-party app container; each has a writable /tmp emptyDir.
+  # -- Read-only root filesystem of the catalog, its migration Job, maintenance and the issuer mirror; each has a writable /tmp emptyDir.
   readOnlyRootFilesystem: true
   # With no limit one pod could fill the node's disk, and the kubelet would then evict every pod on it.
-  # -- Size limit of each app's /tmp emptyDir, where Lance spills and the OTel queue is kept. Raise it for a workload that spills more.
+  # -- Size limit of each pod's /tmp emptyDir but the console's; Lance spills there. Raise it for a workload that spills more.
   tmpSizeLimit: 2Gi
 
 # === Network isolation =============================================================================
@@ -189,7 +189,7 @@ auth:
     # Renaming a connector in Dex re-keys no grant when the new name maps to the same idp id here.
     # -- For a Dex that brokers several providers, the idp id of each connector's people, keyed by connector id (RASK_OIDC_CONNECTORS): `{ldap: corp}` makes user `u` of connector `ldap` the principal `corp~u`. Takes the same names as `idpId`, which then names the issuer's clients alone. The development Dex's `local` connector is `dex` unless named here.
     connectors: {} # @schema additionalProperties: true
-  # -- Write the audit records: each sign-in, each authorization decision and each credential vended (RASK_AUDIT_ENABLED). Only with `auth.enabled`.
+  # -- Write the audit records: each sign-in, each authorization decision, each credential vended and each deletion maintenance makes (RASK_AUDIT_ENABLED). The catalog reads it only with `auth.enabled`.
   audit: true
   # -- HTTP API of the platform's OpenFGA (e.g. `https://fga.internal:8080`), required while `openfga.enabled` is false; https on a real deployment. It must admit `rask-openfga` ServiceAccount tokens from the subjects `lance.openfgaSubjects` lists and from no other.
   fgaApiUrl: ""
@@ -390,7 +390,7 @@ maintenance:
   olderThanDays: 7
   # -- Reclaimable versions a table must have before a pass expires them.
   minVersionsToExpire: 20
-  # -- Report each pass that reclaimed versions, and each that failed, as an OpenLineage event. Off, a table whose pass keeps failing shows only in traces and logs.
+  # -- Report each pass that reclaimed versions, and each that failed, as an OpenLineage event. Off, neither reaches a follower of the events; a pass that keeps failing still raises its alert and shows among the table's tasks.
   lineageEmit: true
   # A `purge=true` drop and one with a grace of 0 delete their bytes whatever this says.
   # -- Delete the bytes of drops past their grace deadline, in a daily scan whose drift report is clean. Cannot be undone. Off, those drops are final but their bytes stay.
@@ -520,7 +520,7 @@ objectStore:
     # -- Attest that the platform's store sends every object write of every rask bucket (`s3:ObjectCreated:*`), the warehouses' included, to the bus subject `store.events`. The render refuses a platform store without it.
     provisioned: false
 
-# An implementation's own limits are set on the Gateway: allow request bodies of 64 MB (Arrow imports).
+# An implementation's own limits are set on the Gateway: allow request bodies of `catalog.maxBodyBytes`.
 # Two releases with no hostname on one listener both claim `/` and `/api`, and the Gateway picks the older route. A second
 # development install sets `hostnames` or turns the route off.
 route:

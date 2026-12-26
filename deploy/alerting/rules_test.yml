@@ -1501,7 +1501,7 @@ tests:
               service: "catalog"
             exp_annotations:
               summary: "The catalog has owed an event to the bus for more than 5 minutes"
-              description: "A change the catalog made has gone unannounced for more than 300s: its event is a row the catalog owes the bus, and neither its door nor the relay got the bus to take it, so no subscriber of the control lane has been told. Read the catalog's `events_relay_publish_failed`, `events_relay_keys_unavailable` and `events_relay_no_bus` logs, `catalog_events_owed_owed` for how many wait, and `LakehouseTimerStopped` for the relay's timer. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent"
+              description: "A change the catalog made has gone unannounced for more than 300s: its event is a row the catalog owes the bus, and neither its door nor the relay got the bus to take it, so no subscriber of the control lane has been told. Read the catalog's `events_relay_publish_failed` and `events_relay_keys_unavailable` logs, `catalog_events_owed_owed` for how many wait, and `LakehouseTimerStopped` for the relay's timer. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent"
 
   # Exactly 300 s: quiet.
   - interval: 1m
@@ -1808,7 +1808,7 @@ tests:
               lance_bus_consumer: "catalog.control.v1"
             exp_annotations:
               summary: "catalog.control.v1: the bus has refused every read for 10 minutes, so the follower takes nothing"
-              description: "For 10 minutes the bus has refused or dropped the reads of catalog.control.v1: its stream does not exist as the chart's stream Job declares it (the Job failed, or has not run), the bus does not grant the service the read, or the bus does not answer. What the follower acts on has stopped. Read the service's `bus_follow_failed` log for the bus's answer, and the stream Job's last run (`kubectl get jobs -l app.kubernetes.io/component=nats-stream`). Runbook: docs/runbooks/RUNBOOK-oncall.md#a-subscriber-retries-without-end"
+              description: "For 10 minutes the bus has refused or dropped the reads of catalog.control.v1: its stream does not exist as the chart's stream Job declares it (the Job failed, or has not run), the bus does not grant the service the read, or the bus does not answer. What the follower acts on has stopped. Read the service's `bus_follow_failed` log for the bus's answer, and the stream Job's last run (`kubectl get jobs | grep nats-stream`). Runbook: docs/runbooks/RUNBOOK-oncall.md#a-subscriber-retries-without-end"
 
   # Two events too large to publish: the first, which creates the series, fires, and so does the later one.
   - interval: 1m

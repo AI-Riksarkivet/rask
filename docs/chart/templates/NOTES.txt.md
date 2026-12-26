@@ -2,8 +2,7 @@
 
 ## `{{- $root := . }}`
 
-`dex`, `auth` and `networkPolicy` are read through `with`, so values that drop one of them lose its lines and the install
-still succeeds.
+`dex`, `auth` and `networkPolicy` are read through `with`, so these notes leave out the lines of one the values drop.
 
 Do not write `| default <number>` here or in any template: Helm's `default` also replaces an explicit 0. Use `hasKey` with
 `ternary`.

@@ -94,7 +94,7 @@ so an OpenLineage backend ingests a feed event unchanged. The facets rask adds:
 
 | Facet | Kind | Carries |
 |---|---|---|
-| `rask_author` (custom), `ownership` | run / job | the verified author of the commit |
+| `rask_author` (custom) | run / dataset | the verified author of the commit |
 | `rask_lance` (custom) | run / dataset | the catalog operation, the run's write ref, the ref an input was read on, each table's uuid |
 | `version` | dataset | the Lance version on each side of a link |
 | `errorMessage` | run | the failure of a failed run |
@@ -123,9 +123,8 @@ refuse an event and cannot forge one (`packages/lakehouse/src/lakehouse/events/s
   `lakehouse.events.control_events.control_signer_role`: the catalog signs every action it emits, for the person it
   authenticated; maintenance signs `table_purged` and `namespace_purged` as itself. No action is exempt: the lane carries only the
   lakehouse's own signed events, and a client tool publishes nothing on it (ADR 0171). A signer whose key
-  is unresolved publishes and owes nothing unsigned, and reports itself not ready. The catalog withholds a control event
-  it emits after its change in that window and counts it under
-  `catalog_control_emit_failed_total{lance_catalog_reason="unsigned"}`: the event is lost, not delayed. A purge is not ended in that window: maintenance signs its event
+  is unresolved publishes and owes nothing unsigned, and reports itself not ready. In that window the catalog refuses a
+  change whose event it cannot sign, 503 code 17, and does not make it. A purge is not ended in that window: maintenance signs its event
   before it asks the catalog to end the record, so the record waits for the key. The catalog's relay of events owed signs nothing: it publishes an
   owed row as it was written, in the envelope derived from it, only when it verifies as signed by the
   role its event names (the catalog, or maintenance for its own) against the keys that signer publishes, whatever
@@ -153,7 +152,7 @@ refuse an event and cannot forge one (`packages/lakehouse/src/lakehouse/events/s
   (`author`), a delegation from a non-delegator (`delegation`) or for another subject (`author`), a `kid` its signer does
   not publish (`kid`), and bytes that do not verify (`signature`, `uncanonical`, `encoding`). A refusal is final, so
   nothing retries it.
-- **The previous-key window.** Each identity publishes `signing-public-<identity>` with its current key first and at
+- **The previous-key window.** Each identity publishes `signing-public-<key name>` with its current key first and at
   most one previous key. An event signed just before a rotation verifies while the previous key is listed, and a
   verifier reads a list from the secret store under its own login and caches a successful read for 60 s
   (`lakehouse.events.published_keys`). Provisioning, rotation and loss of the keys: [OPERATORS.md](OPERATORS.md) § 6.

@@ -2,8 +2,7 @@
 
 **Status:** accepted, amended by
 [ADR 0230](0230-the-catalogs-governance-records-live-in-postgres.md): a turn is a row of `rask.commit_turns`, timed on the
-database's clock. The research on waiting is in
-[commit-turn-waiting-findings.md](../architecture/commit-turn-waiting-findings.md).
+database's clock.
 
 ## Context
 

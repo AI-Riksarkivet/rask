@@ -458,8 +458,8 @@ credential, the bus account's signing key and write access to the secret store, 
 
 ## 3 · Optional: NACK for the streams
 
-The NATS operator's declarative `Stream` and `Consumer` CRDs could replace the stream Job that declares `LINEAGE`, `DLQ`
-and `CATALOG_CONTROL` and the durable consumers (no service creates a stream or a consumer). The Job converges each
+The NATS operator's declarative `Stream` and `Consumer` CRDs could replace the stream Job that declares every stream and
+durable consumer (§ 7; no service creates one). The Job converges each
 object to its declared config on every reconcile and retires the consumers git no longer declares; NACK would remove a
 boot-ordering foot-gun, nothing more, and it would be the platform's operator, not rask's. NACK deletes a stream when its
 resource is deleted, unless the resource sets `preventDelete`, so each of these would have to set it.
@@ -508,8 +508,8 @@ holds two secrets per identity, named by its key (the signer's ServiceAccount na
 itself is that account's subject, `kubernetes~system:serviceaccount:<ns>:<sa>`): `signing-public-<key>` (field `keys`: comma-separated public NKEYs, current
 first, at most one previous) and `signing-key-<key>` (field `seed`: the NKEY user seed). A signer is Ready only
 while the kid of its own seed is in its list, so the list is always written before the seed it belongs to. The store enforces the same split: each service logs in as its own ServiceAccount,
-and its role's policy reads only its own app's secrets (XC-165, ADR 0169, XC-199), so reaching :8200 without that login
-reads nothing.
+and its role's policy reads what its own app needs and no other app's signing key (XC-165, ADR 0169, XC-199), so reaching
+:8200 without that login reads nothing.
 
 **The dev OpenBao (`openbao.enabled`) needs nothing from you.** Its `mint` init container generates a candidate
 pair per identity on a memory volume the server never mounts, and its `seed` container chooses one pair per identity
@@ -586,8 +586,8 @@ The NATS bus is a prerequisite rask never installs (ADR 0153, XC-129); developme
 its user's row of `nats.auth.users` (values.yaml) grants. There is one user per connection a service opens: `catalog` publishes and takes its deliveries on a
 connection of its own as that user (`lakehouse.events.bus`), whose
 replies arrive under `_INBOX_<user>`, a prefix the table grants to that user alone; `maintenance-worker` works the queue
-and pulls the write-event lane the same way, and publishes nothing: maintenance's events are rows the catalog's relay
-publishes (ADR 0230 §9). A service that pulls binds to the durable consumer the stream Job
+and pulls the write-event lane the same way, and publishes its own tasks and schedules but no event: maintenance's events
+are rows the catalog's relay publishes (ADR 0230 §9). A service that pulls binds to the durable consumer the stream Job
 declares for it, and no service may create, edit or delete one. Beside them are `admin` (the stream Job) and `monitor` (nats-box,
 read-only: stream and consumer state, no messages). A grant only a flag's call site uses sits under `nats.auth.flagged`
 and is issued only while that flag is on.
@@ -607,6 +607,12 @@ session user: none is minted, read, mounted or attested. The pod is given `RASK_
 `RASK_BUS_TOKEN_FILE`, `RASK_BUS_SESSION_SECONDS` and, with `nats.ca.configMap`, `RASK_BUS_CA_FILE` (`lance.busEnv`).
 The stream Job runs `nats` with `NATS_TOKEN` read from the projected token file on every call and
 `--connection-name admin`.
+
+**While the signer is away**, a session works on until it ends, and no pod can open or renew one. The pods connect by
+themselves within seconds of the signer's return, and what the catalog had to announce meanwhile waits as rows it owes the
+bus. **To replace the key a user's sessions are signed with**, add the new scoped key, have the signer use it, and remove
+the old one `sessionSeconds` later: removing a key ends every session it signed. **To cut one service off at once**, remove
+its scoped key; every new connection as that user is then refused too.
 
 **The signer's table.** The chart renders every session user's ServiceAccount, publish and subscribe lists, with the
 audience and `sessionSeconds`, as ConfigMap `<release>-nats-permissions` (key `permissions.json`,
@@ -679,7 +685,7 @@ operator mode without waiting on it (`scripts/fixtures.sh nats -- --set nats.aut
 the TLS Secret at once and leaves the pods waiting for `rask-nats-auth`); upgrade rask, whose seed mints AUTH, the
 sentinel, the signer's user and each session user's key in place; then have ESO read them
 (`kubectl annotate externalsecret rask-nats-auth rask-nats-signer rask-nats-signer-keys force-sync=$(date +%s) --overwrite`),
-after which the three servers and the signer start and the stream Job (a post-upgrade hook) declares the streams.
+after which the three servers and the signer start and the stream Job declares the streams.
 Measured on the dev estate, 2026-11-15, helm revisions 13 and 14: the bus was away 23 minutes, most of it a signer that
 could not read its own credential (497acf5d1); no service pod restarted, and each connected within a minute of the
 signer's first answer. Operator mode stays on only while git declares it: `scripts/fixtures.sh nats` run by hand

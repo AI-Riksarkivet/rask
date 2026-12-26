@@ -51,13 +51,12 @@ The console is a single-page app with no backend of its own, as Lakekeeper's con
   `end_session_endpoint`, the console redirects there with the held id token as `id_token_hint`, which also drops the
   user; otherwise it drops the user and sends the next sign-in with `prompt=login`, so an issuer that keeps a session
   authenticates the person again rather than reusing it (`logout` in `frontend/console/src/lib/auth.svelte.ts`). The
-  dev Dex advertises no end-session endpoint and keeps no session: Dex v2.46.1 does both, and reads `prompt`, only
-  with its sessions flag on (`DEX_SESSIONS_ENABLED`, off by default, unset in the fixture), so it shows its login form
-  on every sign-in.
+  dev Dex keeps a session and advertises the endpoint: Dex v2.46.1 does both, and reads `prompt`, only with its sessions
+  flag on (`DEX_SESSIONS_ENABLED`, off by default), which the fixture sets.
 - **Tokens live in memory.** Nothing is written to `localStorage` or a cookie; only the transient PKCE state survives
-  the sign-in redirect. A reload signs in again through the issuer: at once from an issuer that keeps a session,
-  through the login form of the dev Dex, which keeps none. A strict Content Security Policy,
-  set by the console's own server, limits where the page may load code from and connect to.
+  the sign-in redirect. A reload signs in again through the issuer, at once where it keeps a session, as the dev Dex
+  does. A strict Content Security Policy, set by the console's own server, limits where the page may load code from and
+  connect to.
 - **Same origin, no CORS.** The product chart's HTTPRoute `rask-console` sends `/` to the console's server on the
   platform's Gateway, beside the lakehouse's `/api/*` routes, so the page and the APIs share one origin.
 - **The bell holds only the person's own writes.** Each write the console sends records its success or failure in an
@@ -79,10 +78,9 @@ The console is a single-page app with no backend of its own, as Lakekeeper's con
 ## Known and deliberate
 
 - **A destructive control renders only on the caller's own allowed verdict.** A page asks the catalog what the caller may
-  do to the objects it shows (`POST /management/v1/access/my-permissions`), and drop, rename, deregister and protection
-  render only where the answer allows them; a verdict that did not come offers none and says so
-  (`frontend/console/src/lib/remote/my-permissions.svelte.ts`). The label controls render for every signed-in caller, and
-  the catalog refuses the ones without `can_label`.
+  do to the objects it shows (`POST /management/v1/access/my-permissions`), and drop, rename, deregister, protection and
+  the label controls render only where the answer allows them; a verdict that did not come offers none and says so
+  (`frontend/console/src/lib/remote/my-permissions.svelte.ts`).
 - **`projects[].role` drives display only.** The gallery and the projects list label a membership
   `admin` or `member`; nothing in the UI gates on it. Per-project authorization is FGA's, per request.
 - **Auth-off stacks are fully open** by construction — no OIDC env means no identities, and the

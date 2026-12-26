@@ -208,7 +208,7 @@ _Avoid_: quality gate, schema registry, promotion gate
 
 **Tag**:
 Lance's named pointer to one version of a table. A pipeline marks the version it vetted with a tag under a name it
-chooses, and its readers open that tag; no tag name is the catalog's but `rask.clone.*`.
+chooses, and its readers open that tag; the names under `rask.clone.` and `rask.trash.` are the catalog's.
 _Avoid_: published version, publication, promotion, release
 
 **Erasure obligation**:

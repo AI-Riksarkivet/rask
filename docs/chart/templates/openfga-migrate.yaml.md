@@ -3,7 +3,7 @@
 ## `name: {{ include "lance.fullname" . }}-openfga-migrate-{{ $spec | sha256sum | trunc 8 }}`
 
 The name carries a digest of the Job's own rendered spec. An upgrade that changes nothing in it leaves the finished Job in
-place and runs nothing; one that changes the image, the database or an argument creates the next Job. Give it no TTL and
+place and runs nothing; one that changes the image, the database's address or an argument creates the next Job. Give it no TTL and
 no hook annotation: a Job removed by a TTL is created again by the next upgrade, and a hook runs on every sync.
 
 Any edit inside `lance.openfgaMigrateSpec` changes the digest, a comment included, and so runs the migration again.

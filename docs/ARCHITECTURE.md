@@ -54,7 +54,7 @@ data between tables is the user's job, while the rules a write must satisfy are 
 
 A client asks for a **credential** to reach object storage directly through the spec's own parameter,
 `DescribeTable` / `DeclareTable` with `vend_credentials` (`lance_docs/ns_catalog/spec.yaml`), or through rask's
-extension `POST /management/v1/table/{id}/credentials?tier=read|write`, which names a tier. The spec doors
+extension `POST /management/v1/table/{id}/credentials?tier=read|write|maintain`, which names a tier. The spec doors
 vend the tier the caller's grants allow, and a write credential reaches neither `_refs/` nor a final manifest. Two pluggable modes
 (`chart` `vending.mode`; `services/catalog/src/catalog/core/vending.py`, `VendingMode`):
 
@@ -89,19 +89,22 @@ vend the tier the caller's grants allow, and a write credential reaches neither 
 
 ```mermaid
 flowchart LR
-  C[Client / a user's pipeline / curl] -->|Bearer token| API[FastAPI catalog]
-  API -->|verify JWT via JWKS| DEX[(OIDC IdP — Dex in dev)]
-  API -->|check can_* / write tuples| FGA[(OpenFGA)]
-  FGA --> PG[(Postgres — OpenFGA's database and the catalog's)]
-  API -->|governance records, provenance| PG
-  API -->|pylance DirectoryNamespace| OS[(Object store — S3)]
-  OS --- L[Lance datasets, each at its warehouse root under its table uuid]
+  C[Client / a user's pipeline / curl] -->|Bearer token| API[rask-catalog]
+  API -->|requests that read<br/>or rewrite rows| ROWS[rask-catalog-rows]
+  API --> USES
+  ROWS --> USES
+  subgraph USES[What both Deployments call]
+    DEX[(OIDC IdP, Dex in dev:<br/>verify JWT via JWKS)]
+    FGA[(OpenFGA:<br/>check can_* / write tuples)]
+    PG[(Postgres:<br/>governance records, provenance)]
+    OS[(Object store, S3, through pylance:<br/>each table under its uuid)]
+  end
 ```
 
 Code layout (where each concern lives). The catalog service is a uv workspace member, so its
 package sits under `services/catalog/src/catalog/`, layered into `api/` (routes/deps/security),
 `core/` (config + infra), and `services/` (business logic). The cross-service modules
-(`secrets`, `fga`, `oidc`, `audit`, `problems`, `timers`) live in the **`lakehouse`** library, and every service
+(`secrets`, `fga`, `oidc`, `audit`, `problems`) live in the **`lakehouse`** library, and every service
 imports them as `from lakehouse.X` (the governed subset under `lakehouse.governed`); only catalog and
 maintenance import it:
 
@@ -178,7 +181,7 @@ project                      (the tenant: admins, members, roles, label definiti
         └── namespace        (self-nesting: acme$bronze, acme$bronze$domain1, …)
               └── table      (acme$bronze$images; held by its uuid, `table:<uuid>`)
 
-types:   user, role, revision, estate, project, warehouse, namespace, table, classification, materialized_view
+types:   user, role, revision, tuple_migration, estate, project, warehouse, namespace, table, classification, materialized_view
 subjects: user:<sub>  AND  role:<name>#assignee   (grant a team/role, not just a person)
 rungs:   owner ⊇ modifier ⊇ writer ⊇ reader ⊇ describer   (concentric; cascade DOWN via `parent`)
 actions: can_get_metadata, can_read_data, can_write_data, can_drop, can_deregister,

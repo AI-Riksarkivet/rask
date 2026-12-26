@@ -233,9 +233,9 @@ relay leaves on every tick: `catalog_events_owed_filings_left_total` by reason, 
 logged as `event_owed_filing_unjudged` with its filing, door, target and error) or `at_work` (a drop whose table a door
 keeps acting on). While it stands, a trash release of its object answers 409 code 19.
 
-**Diagnose.** The catalog's `events_relay_publish_failed` (the bus's answer), `events_relay_keys_unavailable` (the
+**Diagnose.** The catalog's `events_relay_publish_failed` (the bus's answer) and `events_relay_keys_unavailable` (the
 catalog cannot read `signing-public-<catalog identity>` from the secret store, so nothing owed is delivered until it
-can) and `events_relay_no_bus` logs; `LakehouseTimerStopped` for the relay's timer. A refused row is logged as
+can) logs; `LakehouseTimerStopped` for the relay's timer. A refused row is logged as
 `event_owed_refused` with its reason, and listed at `GET /management/v1/events-owed/refused` (the estate admin's
 `can_read_parked_events`). A `signature` refusal is a row the catalog did not write: treat it as a forgery
 (§ A bus door refusing events). A filing the relay deleted unread, its evidence of a shape this catalog does not
@@ -695,9 +695,10 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   five minutes, a control event or a write's announcement, or holds events the bus refused. See
   [Events owed not sent](#events-owed-not-sent).
 - `CatalogLineageEmitFailing` (warning): a write's announcement did not reach the bus when it was announced
-  (`lance.catalog.reason`: `publish`, `unsigned` or `derive`; `lance.catalog.staged`: whether a row of events owed holds
-  it for the relay). First check: the bus, then the catalog's `lineage_publish_failed` and
-  `lineage_emit_withheld_unsigned` logs; one no row holds is found by the commit reconcile.
+  (`lance.catalog.reason`: `publish`, `unsigned`, `derive` or `unbuilt`; `lance.catalog.staged`: whether a row of events
+  owed holds it for the relay). First check: the bus, then the catalog's `lineage_publish_failed` and
+  `lineage_emit_withheld_unsigned` logs. `unbuilt` is the catalog's own fault, and its `lineage_emit_unbuilt` ERROR line
+  says why. One no row holds is found by the commit reconcile, if the write's author was recorded.
 - `ControlEventsLost` (critical): the catalog lost control events that nothing holds (it could not sign them, or the bus
   refused them and no row of events owed holds them). First check: the catalog's readiness (its signing key), the bus,
   and the `control_emit_withheld_unsigned` and `control_publish_failed` logs.
@@ -774,7 +775,7 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 - `MaintenanceAuditNotCompleting` (critical): no hourly audit has completed in two hours. First check:
   `maintenance_tasks_ended_total` and `maintenance_passes_overran_total` for `lance_maintenance_kind` `audit`, and the
   `maintenance_task_retried` lines.
-- `MaintenanceScanNotCompleting` (warning): no daily scan has completed in 26 hours, so no orphan scan, listing floor or
+- `MaintenanceScanNotCompleting` (warning): no daily scan has completed in 26 hours, so no walk of the storage and no
   trash purge ran. First check: the same two counters for kind `scan`.
 - `MaintenanceSchedulesNotQueued` (warning): for an hour the queue has not taken fired schedules, so those tables'
   passes, trash releases and orphan checks do not run; each is tried again after a delay. First check: the
@@ -798,8 +799,9 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 - `MaintenanceTasksEnded` (warning): a task failed or outlived its worker on every one of its
   `maintenance.queue.maxDeliver` deliveries and was ended. First check: the `maintenance_task_ended` ERROR line (subject,
   last error); kind `unreadable` is a message no task parses.
-- `MaintenancePassesOverran` (warning): a task has run past `maintenance.queue.maxPassSeconds`; at twice that its
-  replica exits and the task is delivered again. First check: the `maintenance_task_overran` ERROR line (subject, how
+- `MaintenancePassesOverran` (warning): a task has run past its bound (`maintenance.queue.maxPassSeconds` for a table's
+  pass, `auditMaxSeconds` for the audit, `scanMaxSeconds` for the scan, half an hour for an orphan check); at twice that
+  its replica exits and the task is delivered again. First check: the `maintenance_task_overran` ERROR line (subject, how
   long it has run).
 - `MaintenanceDatasetsFailing` (warning): a table's pass could not complete, and is retried every
   `maintenance.queue.retrySeconds`. First check: the breakdown by `error.type`, then the `maintenance_dataset_outcome`

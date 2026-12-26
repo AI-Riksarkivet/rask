@@ -59,8 +59,8 @@ use `PROVIDER credential_chain` to inherit the SDK chain.
 ## Read a dataset
 
 A table the catalog makes is stored at `s3://<warehouse-bucket>/<table uuid>`, the `location` its `describe` answers
-(ADR 0173 §5); a registered table keeps the location its registrar named. Either carries **no `.lance` suffix**, so
-DuckDB's suffix-based replacement scan (`FROM 'path/to/x.lance'`) does not fire. Use the explicit table function
+(ADR 0173 §5), with **no `.lance` suffix**; a registered table keeps the location its registrar named. So DuckDB's
+suffix-based replacement scan (`FROM 'path/to/x.lance'`) does not fire. Use the explicit table function
 **`__lance_scan(uri)`**:
 
 ```sql
@@ -81,6 +81,6 @@ without leaving DuckDB.
 - The `lance` extension is versioned per **DuckDB release** (built by DuckDB's CI); it has historically lagged
   new DuckDB versions. If `INSTALL lance` 404s for a very new DuckDB, use the DuckDB version the extension is
   published for, or build from source (`duckdb -unsigned -c "LOAD 'build/release/extension/lance/lance.duckdb_extension'"`).
-- Format compat with the **pylance version the platform writes** (pylance 14, file version 2.2) is the thing that can break
+- Format compat with the **pylance version the platform writes** (pylance 15, file version 2.2) is the thing that can break
   on a lance-core bump, and CI does not check it: after a pylance bump, read a governed table back through
   the extension and compare count, values and schema.

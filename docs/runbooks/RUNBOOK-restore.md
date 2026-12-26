@@ -165,7 +165,7 @@ server; it replaces the server.
    - **Those logins are live again** until their `VALID UNTIL` (at most `postgres.catalog.credentials.ttlSeconds`, 3600 s by
      default), including any the engine revoked after the target time: drop them before the window closes. They are
      the `LOGIN` members of the catalog's base roles that are not the issuer:
-     `SELECT r.rolname FROM pg_roles r JOIN pg_auth_members m ON m.member = r.oid JOIN pg_roles b ON b.oid = m.roleid WHERE r.rolcanlogin AND b.rolname IN ('rask_migrator', 'rask_catalog', 'rask_maintenance')`,
+     `SELECT r.rolname FROM pg_roles r JOIN pg_auth_members m ON m.member = r.oid JOIN pg_roles b ON b.oid = m.roleid WHERE r.rolcanlogin AND r.rolname <> 'rask_issuer' AND b.rolname IN ('rask_migrator', 'rask_catalog', 'rask_maintenance')`,
      each dropped as the issuer drops one (`DROP ROLE IF EXISTS`, the ender ending its sessions).
    - **The issuer's password** is the one it had at the target time. rask never rotates it; if the platform rotated it
      since, set the engine's connection password again (the platform's, in the secret store).

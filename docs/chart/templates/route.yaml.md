@@ -6,7 +6,8 @@ The platform's Gateway serves these routes, and rask runs no process at the edge
 every request itself. The routes use only Core path matches and no filter, so any conforming Gateway API implementation
 can serve them.
 
-The platform's Gateway must accept request bodies of 64 MB, the size of an Arrow import.
+The platform's Gateway must accept request bodies of 256 MiB, the most the catalog admits on a write of rows
+(`catalog.maxBodyBytes`).
 
 ## `{{- if not .Values.route.parentRefs }}{{ fail ... }}`
 

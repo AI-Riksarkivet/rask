@@ -322,10 +322,12 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   published once with no row behind it, and the door answers as it would have.
 - A Lance commit is the object store's and shares no transaction with the database, so a crash between the commit and
   its row loses that announcement, not the write: the catalog recorded the
-  caller it authorized the commit for and the commit names its operation, and the catalog's reconcile timer (`catalog.commitReconcile`, every 10 minutes by default) announces
-  every committed version older than `catalog.commitReconcile.graceSeconds` that the catalog's database holds no
-  provenance row of, from the table's version log (LH-497). That row is written in one transaction with the commit's row
-  of events owed, so the reconcile reads no other service's table. It reads the tables a door committed to lately; a walk of every table
+  caller it authorized the commit for and the commit names its operation, and the catalog's reconcile timer (`catalog.commitReconcile`, every 10 minutes by default) announces,
+  from the table's version log, every committed version between `catalog.commitReconcile.graceSeconds` and
+  `horizonSeconds` old (10 minutes to a day by default) that the catalog's database holds no provenance row of (LH-497).
+  An insert with no `Idempotency-Key` is the exception: Lance commits it before the catalog can record who asked, so a
+  crash right there leaves a version the timer counts and does not announce. The provenance row is written in one
+  transaction with the commit's row of events owed, so the reconcile reads no other service's table. It reads the tables a door committed to lately; a walk of every table
   (`catalog.commitReconcile.walkPeriodSeconds`, hourly by default) does the same and is what counts a version written
   past every door. A write's run id is derived from its commit (the table's uuid, ref, ref incarnation and
   version, and the uuid of the transaction Lance recorded for the commit, keyed by a secret only the catalog holds), so

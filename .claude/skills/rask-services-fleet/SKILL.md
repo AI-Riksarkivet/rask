@@ -128,7 +128,7 @@ service directly. See `rask-frontend`.
    egress allow leaves it out: its static server dials nothing.
 8. **No merged `/docs`.** Each service serves its own `/docs`, `/redoc` and `/openapi.json`, and only under
    `docs.enabled` (off by default). Reached through the edge, a service's docs sit under its public prefix.
-9. **The Gateway's limits are its policy, not the route's.** The platform's Gateway must allow request bodies of 64 MB
+9. **The Gateway's limits are its policy, not the route's.** The platform's Gateway must allow request bodies of 256 MiB (`catalog.maxBodyBytes`)
    (Arrow imports). A route cannot set it.
 
 ## Gotchas

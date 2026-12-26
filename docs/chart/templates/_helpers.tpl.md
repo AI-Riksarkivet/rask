@@ -163,7 +163,8 @@ file at each request, so a renewed token is used at once.
 
 Logs leave through the OTel SDK. The label `lance.dev/logs: otlp` tells a collector that also tails pod logs that it would
 see them twice. Such a collector must not drop every line of a labelled pod: a crash before the SDK starts, and uvicorn's
-own errors, exist only in the pod's log. The development collector drops only lines that begin with a date.
+own errors, exist only in the pod's log. The development collector drops only lines that begin with
+a date or with `{"time":`.
 
 ## `- { name: OTEL_METRIC_EXPORT_INTERVAL, value: "15000" }`
 
@@ -224,7 +225,7 @@ appear under the Gateway's address. `*` is refused, because any client could the
 
 ## `startupProbe:`
 
-Nothing answers `/livez` until the service has started, which includes logging in to the secret store. The startup probe
+The catalog answers no `/livez` until it has started, which includes logging in to the secret store. The startup probe
 allows 300 s; without it the liveness probe would kill a pod that waits for a slow dependency.
 
 `/livez` checks no dependency, so an outage elsewhere never restarts the pod. `/readyz` does check them.
@@ -249,7 +250,7 @@ pod could fill the disk, and Kubernetes would then evict other pods too.
 `image.localImages`.
 
 The most specific setting wins, and a digest wins over any tag: `digests.<name>`, `digest`, `tags.<name>`, the caller's
-tag, `tag`.
+tag, `tag`. `image.localImages` leaves the digests out.
 
 ## `{{- define "lance.governedAuthAck" -}}`
 
@@ -267,9 +268,10 @@ What each workload's store identity may do.
 
 - `catalog`: everything, because each session it vends is cut down from this. The version actions are for deleting a
   warehouse's bucket, which S3 refuses while a version is left in it.
-- `maintenance`: list every bucket, and read each table's manifests, refs and transactions. It reads no data and writes
-  nothing, so a compromised pod cannot read rows or undo an erasure. A `*` in a pattern also matches `/`, and a writer may
-  name a data directory `_versions`, so each pattern ends in a file suffix that no data file has. The bare `_versions` and
+- `maintenance`: list every bucket, and read each table's manifests, refs and transactions. It reads no table's data and
+  writes nothing, so a compromised pod cannot read rows or undo an erasure. A `*` in a pattern also matches `/`, and a
+  writer may name a data directory `_versions`, so each of those patterns ends in a file suffix that no data file has. The
+  namespace index, `__manifest`, is itself a Lance dataset and is read whole. The bare `_versions` and
   `tree` are there because pyarrow asks for them before it lists a directory, and a refusal there is an error.
 
 ## `{{- define "lance.objectStoreSessionEnv" -}}`

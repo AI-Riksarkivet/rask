@@ -24,7 +24,7 @@
             "type": "object",
             "properties": {
                 "audit": {
-                    "description": "Write the audit records: each sign-in, each authorization decision and each credential vended (RASK_AUDIT_ENABLED). Only with `auth.enabled`.",
+                    "description": "Write the audit records: each sign-in, each authorization decision, each credential vended and each deletion maintenance makes (RASK_AUDIT_ENABLED). The catalog reads it only with `auth.enabled`.",
                     "type": "boolean"
                 },
                 "bootstrapAdmin": {
@@ -517,7 +517,7 @@
             "type": "string"
         },
         "fullnameOverride": {
-            "description": "Base name of every rendered object. Kept at `rask`, so in-cluster Services resolve as `rask-\u003ccomponent\u003e`.",
+            "description": "Base name of the `/api` and `/dex` routes and of the development store's provisioning Job. Every other object takes the release's name.",
             "type": "string"
         },
         "global": {
@@ -670,7 +670,7 @@
                     "additionalProperties": false
                 },
                 "lineageEmit": {
-                    "description": "Report each pass that reclaimed versions, and each that failed, as an OpenLineage event. Off, a table whose pass keeps failing shows only in traces and logs.",
+                    "description": "Report each pass that reclaimed versions, and each that failed, as an OpenLineage event. Off, neither reaches a follower of the events; a pass that keeps failing still raises its alert and shows among the table's tasks.",
                     "type": "boolean"
                 },
                 "minVersionsToExpire": {
@@ -861,7 +861,7 @@
             "additionalProperties": false
         },
         "nameOverride": {
-            "description": "Chart name used in `rask.name` labels when `fullnameOverride` is empty. Empty uses the chart's own.",
+            "description": "Value of the `app.kubernetes.io/name` labels. Empty uses the chart's own name.",
             "type": "string"
         },
         "nats": {
@@ -1665,11 +1665,11 @@
             "type": "object",
             "properties": {
                 "readOnlyRootFilesystem": {
-                    "description": "Read-only root filesystem of every first-party app container; each has a writable /tmp emptyDir.",
+                    "description": "Read-only root filesystem of the catalog, its migration Job, maintenance and the issuer mirror; each has a writable /tmp emptyDir.",
                     "type": "boolean"
                 },
                 "tmpSizeLimit": {
-                    "description": "Size limit of each app's /tmp emptyDir, where Lance spills and the OTel queue is kept. Raise it for a workload that spills more.",
+                    "description": "Size limit of each pod's /tmp emptyDir but the console's; Lance spills there. Raise it for a workload that spills more.",
                     "type": "string"
                 }
             },
@@ -1682,7 +1682,7 @@
                     "type": "object",
                     "properties": {
                         "appId": {
-                            "description": "The catalog's app id: its secret-store role (`\u003crelease\u003e-\u003cid\u003e`), its bus user and its OTel service name.",
+                            "description": "The catalog's app id: its secret-store role (`\u003crelease\u003e-\u003cid\u003e`) and its bus user.",
                             "type": "string"
                         },
                         "module": {

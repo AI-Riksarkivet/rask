@@ -29,7 +29,7 @@ and the deployer names the platform's Vault or OpenBao as `openbao.externalAddr`
 tokens to it, so the render refuses an http address. Its certificate is checked against public roots,
 or, for a store under a private CA, against the CA the ConfigMap `openbao.ca.configMap` holds, which the chart mounts
 into each service and names to ESO's SecretStore. Under the production NetworkPolicy, `openbao.egress`
-states the store's addresses, and the rule admits only the pods that read it (the apps `lance.secretScopes` lists). The
+states the store's addresses, and the rule admits only the pods that read it (`lance.secretReaderComponents`). The
 render refuses either one empty.
 
 Two kinds of identity read it, each through the store's Kubernetes auth method at `externalSecrets.kubernetesAuthPath`
@@ -79,8 +79,9 @@ unprovisioned secret is a fail-closed outage at first use, not a fallback. Each 
   ([OPERATORS.md](../OPERATORS.md) § 9).
 - `commit-id-key` (field `key`, 32 random bytes as hex), read by the catalog alone: the key it derives every
   announcement's run id under (LH-497). It is never rotated, and the catalog is not Ready until it reads one.
-- For every identity in `lance.signingIdentities`, `signing-public-<identity>` (field `keys`, read by that signer and
-  every verifier) and then `signing-key-<identity>` (field `seed`, read by that signer alone), described in values.yaml
+- For every signer (`lance.signingKeys`), named by its ServiceAccount, `<release>-sa-<component>`: `signing-public-<name>`
+  (field `keys`, read by that signer and every verifier) and then `signing-key-<name>` (field `seed`, read by that signer
+  alone), described in values.yaml
   `signing:`; the render refuses the platform's store until its operator created them and `signing.provisioned` says so.
 - `nats-user-<user>` per STATIC user of values.yaml `nats.auth` (a row with no `serviceAccount`: `monitor` and
   `object-store`, read by ESO, and a client's own, read by that client's login), and `nats-route` (and `nats-server` and
@@ -103,7 +104,7 @@ its environment.
 
 ## Prerequisite: NATS JetStream
 
-Every event rask moves rides **NATS JetStream, a prerequisite** (ADR 0153) the platform runs, and ADR 0199 makes it the lakehouse's one bus. Each service publishes its events on the commit topic (`lineage.events.v1`) and the control topic on a connection of its own, as its own bus user (`lakehouse.events.bus`, nats-py), presenting its pod's ServiceAccount token and holding no bus credential, and reads on that connection too: each catalog replica follows `CATALOG_CONTROL` by reading it by sequence, and serves the commit feed by reading `LINEAGE` the same way. Maintenance's work queue, schedules, the store's change events and the write-event lane (`maintenance-arrival`) go through nats-py as the bus user `maintenance-worker` (ADR 0198 decision 5). The chart
+Every event rask moves rides **NATS JetStream, a prerequisite** (ADR 0153) the platform runs, and ADR 0199 makes it the lakehouse's one bus. Each service opens a connection of its own, as its own bus user (`lakehouse.events.bus`, nats-py), presenting its pod's ServiceAccount token and holding no bus credential. The catalog alone publishes on the commit topic (`lineage.events.v1`) and the control topic, maintenance's events among them, which maintenance writes as rows the catalog's relay sends. Each catalog replica follows `CATALOG_CONTROL` by reading it by sequence, and serves the commit feed by reading `LINEAGE` the same way. Maintenance's work queue, schedules, the store's change events and the write-event lane (`maintenance-arrival`) go through nats-py as the bus user `maintenance-worker` (ADR 0198 decision 5). The chart
 renders no server; it renders what is rask's: the address its clients dial, the stream and durable consumer
 definitions (the stream Job, which declares them on the bus as the `admin` user, converges each to its declared config,
 and after the sync removes the consumers of this release that git no longer declares), and the bus users
@@ -145,8 +146,9 @@ of its own on the platform's Postgres** (ADR 0230), at `postgres.externalHost` (
 and its three base roles and the issuer `postgres.catalog.roles` (`rask_migrator`, `rask_catalog`, `rask_maintenance`,
 `rask_issuer`) with the statements
 [OPERATORS.md](../OPERATORS.md) § 9 lists; the release's migration Job applies the schema, and a catalog pod refuses to
-start against a schema behind or ahead of its image. Under the production NetworkPolicy, `postgres.egress` admits the
-pods that dial it (the catalog, its rows pods, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA). It
+start against a schema behind its image, or one whose floor, the oldest image it still serves, is above it. Under the
+production NetworkPolicy, `postgres.egress` admits the pods that dial it (the catalog, its rows pods, its migration Job,
+maintenance, and OpenFGA with its migrate Job while the chart runs OpenFGA). It
 must serve TLS with a certificate valid for `postgres.externalHost`: the catalog, maintenance and the migration Job dial
 it `verify-full`, against the image's trust store or the CA `postgres.tls.ca` names, and the chart's own OpenFGA, while
 the chart runs it, against its image's. Its availability and backups are the platform's.
@@ -342,8 +344,8 @@ address, token, scrape job, alert or network peer (ADR 0189).
   are used, so any conformant implementation serves them (kgateway, the intended production edge;
   Envoy Gateway, Istio, Cilium); in development it is k3s's Traefik with its Gateway provider switched on by
   `deploy/k3s/traefik-gateway.yaml`, which `scripts/k3s-install.sh` installs (GatewayClass `traefik`, Gateway
-  `traefik-gateway` in kube-system, listener `web` on the node's port 80). The Gateway must allow 64 MB request bodies;
-  that is Gateway policy, not route (ADR 0165).
+  `traefik-gateway` in kube-system, listener `web` on the node's port 80). The Gateway must allow request
+  bodies of 256 MiB (`catalog.maxBodyBytes`); that is Gateway policy, not route (ADR 0165).
 - **Optional, in-chart for development and the platform's in production** ([[XC-132]]): `openfga.enabled` (the
   OpenFGA subchart); see *Prerequisites in production*. The chart runs no Postgres: `postgres.*` names the one that
   holds the catalog's database and, while the chart runs OpenFGA, OpenFGA's.

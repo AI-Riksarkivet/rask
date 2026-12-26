@@ -34,13 +34,13 @@ period. It also drops a SIGKILL sent from inside the pod.
 `rask.shutdownArg` sizes uvicorn's graceful shutdown from the pod's termination grace, and `rask.headerLimitArgs` sets the
 largest request header it reads.
 
-`rask.proxyHeaderArgs` makes uvicorn trust the Gateway's `X-Forwarded-For`. Without it every anonymous request carries the
-Gateway's address, and the rate limiter counts all of them as one client.
+`rask.proxyHeaderArgs` makes uvicorn trust the Gateway's `X-Forwarded-For`. Without it every request carries the Gateway's
+address in the logs and the audit records.
 
 ## `args: ["python", "-m", "catalog.schema", "wait"]`
 
 The pod waits until `catalog-migrate.yaml` has brought the database to its image's schema, while the old pods keep serving.
-It fails at once on a revision the image does not know or on a missing privilege, and after
+It fails at once on a schema whose floor is above the image or on a missing privilege, and after
 `postgres.catalog.schemaWaitSeconds` otherwise. The catalog checks again before it serves.
 
 ## `{{- if not .Values.autoscaling.enabled }}`
@@ -116,7 +116,7 @@ An event is first a row in the catalog's database, and this timer publishes the 
 period well under the stream's two-minute duplicate window, so that an event sent twice is stored once. It renders whatever
 `controlEmit` says, because a door's lineage markers use the same rows.
 
-Each timer in this file runs once a period on one replica, however many there are. A period of 0 turns a timer off.
+Each timer in this file runs once a period on one replica, however many there are. None can be turned off.
 
 ## `{{- with include "lance.doorEnv" (list $root true (list "catalog" "maintenance")) }}{{ . | nindent 12 }}{{- end }}`
 
@@ -131,5 +131,6 @@ add a writer here. With `maintenance.vendWriteCredentials` off the list is empty
 
 ## `- { name: LANCE_OWN_ACCOUNTS, value: {{ include "lance.ownAccounts" $root | quote }} }`
 
-The catalog takes an estate role back only from the accounts listed here, so a role granted at an access door to an account
-outside the release stands. With an empty list it takes back none, not even a role the release stopped declaring.
+The catalog takes back each grant the declaration wrote and no longer names, whoever holds it. From the accounts listed
+here it also takes every estate role the declaration does not name, whoever granted it, so a role granted at an access door
+to an account outside the release stands.
