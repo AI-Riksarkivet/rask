@@ -478,6 +478,24 @@ test('a warehouse without a record the reader can read stays put, said as one th
 	await expect(page).toHaveURL(/\/projects\/acme\/warehouses\/gone-wh$/);
 });
 
+test('the estate’s own warehouse has no row while nothing lies in it, and its page says what it is', async ({
+	page,
+}) => {
+	await seed(page, {
+		'GET /management/v1/me': ME_ADMIN,
+		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
+		'GET /management/v1/warehouses/lance_catalog': { status: 404, body: { detail: 'not found' } },
+		'GET /v1/namespace/%24/list': { namespaces: ['acme-wh', 'lance_catalog'] },
+		'GET /v1/namespace/lance_catalog/list': { namespaces: [] },
+	});
+	// The page says so once both lists that the row is made of are read.
+	await page.goto('/estate/warehouses/lance_catalog');
+	await expect(page.getByTestId('estate-warehouse')).toContainText('It belongs to no project');
+	const pages = page.getByRole('navigation', { name: 'Pages' });
+	await expect(pages.getByRole('link', { name: 'Users & roles' })).toBeVisible();
+	await expect(pages.getByRole('link', { name: 'lance_catalog' })).toHaveCount(0);
+});
+
 test('a reader granted a table in the estate’s own warehouse opens its page there', async ({
 	page,
 }) => {

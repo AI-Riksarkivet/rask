@@ -6,7 +6,7 @@ import { leafSegment, warehouseOf } from '#lib/api/identifiers.ts';
 import { versionSearch } from '#lib/data/provenance.ts';
 import { figure, plural } from '#lib/plural.ts';
 import {
-	objectHref,
+	namespaceHref,
 	projectHref,
 	roleHref,
 	tableHref,
@@ -22,6 +22,8 @@ export type Names = {
 	role: (id: string) => string;
 	/** The project a warehouse is in. */
 	scopeOf: (warehouse: string) => Scope;
+	/** Where a table's name leads, when not to its page. */
+	toTable?: typeof tableHref;
 };
 
 const PLURALS: Partial<Record<ThingKind, string>> = { person: 'people', branch: 'branches' };
@@ -29,6 +31,9 @@ const PLURALS: Partial<Record<ThingKind, string>> = { person: 'people', branch: 
 const ofKind = (n: number, kind: ThingKind): string => plural(n, kind, PLURALS[kind] ?? `${kind}s`);
 
 const idOf = (ref: string): string => ref.slice(ref.indexOf(':') + 1);
+
+const tableAt = (table: string, { scopeOf, toTable = tableHref }: Names, query?: string): string =>
+	toTable(scopeOf(warehouseOf(table)), table, query);
 
 function hrefOf({ kind, ref, page, project }: Thing, names: Names): string | undefined {
 	if (kind === 'role')
@@ -40,8 +45,9 @@ function hrefOf({ kind, ref, page, project }: Thing, names: Names): string | und
 		case 'warehouse':
 			return warehouseHref(project ?? names.scopeOf(page), page);
 		case 'namespace':
+			return namespaceHref(names.scopeOf(warehouseOf(page)), page);
 		case 'table':
-			return objectHref(names.scopeOf(warehouseOf(page)), kind, page);
+			return tableAt(page, names);
 		default:
 			return undefined;
 	}
@@ -152,8 +158,7 @@ export function sentenceOf(changes: readonly Change[], names: Names): Piece[] {
 export function itemOf(c: Change, names: Names): Piece[] {
 	if (c.version !== null && c.of.page !== null) {
 		const { number, branch } = c.version;
-		const { page } = c.of;
-		const href = tableHref(names.scopeOf(warehouseOf(page)), page, versionSearch(number, branch));
+		const href = tableAt(c.of.page, names, versionSearch(number, branch));
 		return [{ words: `v${number}`, href }];
 	}
 	if (c.version !== null) return [`v${c.version.number}`];

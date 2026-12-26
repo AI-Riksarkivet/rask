@@ -22,7 +22,14 @@ export type CommitPage = v.InferOutput<typeof CommitPageSchema>;
 export type CommitEntry = CommitPage['events'][number];
 
 const FacetsSchema = v.looseObject({
-	rask_lance: v.optional(v.looseObject({ operation: v.optional(v.string()) })),
+	rask_lance: v.optional(
+		v.looseObject({
+			operation: v.optional(v.string()),
+			version: v.optional(v.number()),
+			ref: v.optional(v.string()),
+			tableUuid: v.optional(v.string()),
+		}),
+	),
 	rask_author: v.optional(v.looseObject({ sub: v.optional(v.string()) })),
 	// A rename is a dataset change on the new name whose standard facet names the old one.
 	lifecycleStateChange: v.optional(
@@ -35,12 +42,11 @@ const FacetsSchema = v.looseObject({
 
 const DatasetSchema = v.looseObject({ name: v.string(), facets: v.optional(FacetsSchema) });
 
-/** A run event, or a dataset change (a `DatasetEvent`), which names no run and no job. */
+/** A run event, or a dataset change (a `DatasetEvent`), which names no run. */
 const LineageEventSchema = v.looseObject({
 	eventType: v.optional(v.string()),
 	eventTime: v.optional(v.string()),
 	run: v.optional(v.looseObject({ facets: v.optional(FacetsSchema) })),
-	job: v.optional(v.looseObject({ namespace: v.string(), name: v.string() })),
 	outputs: v.optional(v.array(DatasetSchema)),
 	dataset: v.optional(DatasetSchema),
 });
@@ -60,14 +66,18 @@ export interface Commit {
 	id: string | null;
 	/** When it happened, offset included. */
 	at: string | null;
-	/** The run's state (`COMPLETE`, `FAIL`); null for a dataset change. */
-	state: string | null;
-	/** `<namespace>/<name>`; null for a dataset change. */
-	job: string | null;
+	/** Whether it tells of a run that failed, as a maintenance pass may. */
+	failed: boolean;
 	/** What the catalog did (`insert`, `create_table`), else the run's state, else `event`. */
 	operation: string;
 	/** The tables it wrote or changed. */
 	tables: string[];
+	/** The first table's uuid, which a rename keeps. */
+	uuid: string | null;
+	/** The version it made on `branch`; null for a change that makes none, such as a drop. */
+	version: number | null;
+	/** Null for main. */
+	branch: string | null;
 	/** The verified author. */
 	author: string | null;
 	/** A renamed table's old name. */
@@ -83,25 +93,29 @@ export function readCommit(entry: CommitEntry): Commit {
 			seq: entry.seq,
 			id: null,
 			at: null,
-			state: null,
-			job: null,
+			failed: false,
 			operation: 'event',
 			tables: [],
+			uuid: null,
+			version: null,
+			branch: null,
 			author: null,
 			renamedFrom: null,
 		};
 	}
 	const { id, time, data } = read.output;
 	const facets = data.run?.facets ?? data.dataset?.facets;
-	const state = data.dataset && !data.run ? null : (data.eventType ?? null);
+	const written = data.outputs?.[0] ?? data.dataset;
 	return {
 		seq: entry.seq,
 		id,
 		at: time ?? data.eventTime ?? null,
-		state,
-		job: data.job ? `${data.job.namespace}/${data.job.name}` : null,
-		operation: facets?.rask_lance?.operation ?? state ?? 'event',
+		failed: data.eventType === 'FAIL',
+		operation: facets?.rask_lance?.operation ?? data.eventType ?? 'event',
 		tables: data.outputs?.map((output) => output.name) ?? (data.dataset ? [data.dataset.name] : []),
+		uuid: written?.facets?.rask_lance?.tableUuid ?? null,
+		version: facets?.rask_lance?.version ?? null,
+		branch: facets?.rask_lance?.ref ?? null,
 		author: facets?.rask_author?.sub ?? null,
 		renamedFrom:
 			facets?.lifecycleStateChange?.lifecycleStateChange === 'RENAME'

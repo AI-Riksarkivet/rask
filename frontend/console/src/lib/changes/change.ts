@@ -4,6 +4,7 @@ import { DELIMITER, parentNamespaceOrNull } from '#lib/api/identifiers.ts';
 import { grantDetail, type ControlEvent } from '#lib/admin/control.ts';
 import { MANAGED_SWITCH } from '#lib/access.ts';
 import { principalKey } from '#lib/access/principal.ts';
+import type { Commit } from '#lib/api/commit-feed.ts';
 import type { RefusedEvent } from '#lib/admin/refused-events.api.ts';
 import { roleIdOf } from '#lib/remote/people.api.ts';
 import type { ProjectCommit } from './project-commits.api.ts';
@@ -503,15 +504,32 @@ const OPERATIONS: Readonly<Record<string, string>> = {
 	create_index: 'built an index on',
 	drop_index: 'removed an index from',
 	compact_table: 'compacted',
+	expire_versions: 'removed old versions of',
 	update_field_metadata: 'changed the properties of',
 	update_schema_metadata: 'changed the properties of',
 };
 
-export function changeOfCommit(c: ProjectCommit): Change {
+/** The operations that an event tells of too, by the event's action. */
+const TOLD_BY_EVENT: Readonly<Record<string, Action>> = {
+	create_table: 'table_created',
+	declare_table: 'table_declared',
+	deregister_table: 'table_deregistered',
+	drop_table: 'table_dropped',
+	register_table: 'table_registered',
+	rename_table: 'table_renamed',
+};
+
+type Written = Omit<ProjectCommit, 'version'> & {
+	version: number | null;
+	failed?: boolean;
+	renamedFrom?: string | null;
+};
+
+export function changeOfCommit(c: Written): Change {
 	const of = thing('table', `table:${c.uuid}`, c.table);
 	const base = {
 		...EMPTY,
-		key: `commit:${c.uuid}:${c.branch ?? ''}:${c.version}:${c.committed_at}`,
+		key: `commit:${c.uuid}:${c.branch ?? ''}:${c.version ?? c.operation}:${c.committed_at}`,
 		at: Date.parse(c.committed_at),
 		moment: c.committed_at,
 		kind: 'write',
@@ -519,17 +537,22 @@ export function changeOfCommit(c: ProjectCommit): Change {
 		of,
 		told: `${c.operation} ${of.ref}`,
 	} as const;
-	// An event tells of a create too. The commit is told in its words, and not at all to a reader who has both.
-	if (c.operation === 'create_table')
+	// The commit is told in the event's words, and not at all to a reader who has both.
+	const action = TOLD_BY_EVENT[c.operation];
+	if (action !== undefined) {
+		const { did, ends }: Wording = WORDINGS[action];
 		return {
 			...base,
-			act: 'table_created',
-			did: WORDINGS.table_created.did,
+			act: action,
+			did,
+			ends: ends ?? false,
 			the: true,
 			within: holderOf(of),
-			follows: [`table_created ${of.ref}`],
+			follows: [`${action} ${of.ref}`],
+			...(c.renamedFrom ? { of: { ...of, name: c.renamedFrom }, detail: [' to ', of] } : {}),
 		};
-	const did = OPERATIONS[c.operation];
+	}
+	const did = c.failed ? 'could not finish its work on' : OPERATIONS[c.operation];
 	const on = c.branch ? thing('branch', `branch:table:${c.uuid}:${c.branch}`, c.branch) : null;
 	return {
 		...base,
@@ -538,6 +561,13 @@ export function changeOfCommit(c: ProjectCommit): Change {
 		the: false,
 		within: of,
 		detail: on === null ? [] : [' on the branch ', on],
-		version: { number: c.version, branch: c.branch ?? null },
+		version: c.version === null ? null : { number: c.version, branch: c.branch ?? null },
 	};
+}
+
+/** A commit of the feed, or `null` for one that does not say which table it changed and when. */
+export function changeOfFeed({ uuid, tables, at, ...c }: Commit): Change | null {
+	const [table] = tables;
+	if (uuid === null || table === undefined || at === null) return null;
+	return changeOfCommit({ ...c, uuid, table, committed_at: at });
 }

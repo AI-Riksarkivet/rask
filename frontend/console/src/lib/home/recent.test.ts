@@ -11,16 +11,19 @@ const commit = (
 	seq,
 	id: `e${seq}`,
 	at: null,
-	state: null,
-	job: null,
+	failed: false,
 	operation,
 	tables,
+	uuid: null,
+	version: null,
+	branch: null,
 	author: null,
 	renamedFrom,
 });
 
-it('leaves out a table that its newest change dropped, deregistered or renamed away, and one made again stays', () => {
+it('leaves out a table that its newest change dropped, deregistered or renamed away, and passes over a clean-up', () => {
 	const newestFirst = [
+		commit(7, 'expire_versions', ['w$n$kept']),
 		commit(6, 'create_table', ['w$n$again']),
 		commit(5, 'drop_table', ['w$n$again']),
 		commit(4, 'rename_table', ['w$n$orders_v2'], 'w$n$orders'),

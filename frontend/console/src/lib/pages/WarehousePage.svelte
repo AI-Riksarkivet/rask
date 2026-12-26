@@ -138,8 +138,10 @@
 		<section class="mb-7">
 			<h2 class="mb-2 text-base">The estate’s own warehouse</h2>
 			<p class="text-muted-foreground my-1 max-w-[78ch] text-sm" data-testid="estate-warehouse">
-				It lies on the catalog’s own root and belongs to no project. It has no entry of its own, so
-				it has no bucket, status or lifecycle, and it cannot be deactivated or deleted.
+				The catalog makes this warehouse for itself when it starts. It belongs to no project, and
+				nothing needs it: put data in a project’s warehouse. While something lies in it, the sidebar
+				shows it to the estate’s administrators. It has no bucket or lifecycle of its own, and it
+				cannot be deactivated or deleted.
 			</p>
 		</section>
 		{@render namespaceList()}

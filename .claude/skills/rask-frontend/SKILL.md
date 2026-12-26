@@ -213,7 +213,7 @@ shown, with a retry, never read as empty. Which project is open is the URL alone
 cookie or storage. `consoleSidebar(me, project, …)` in `#lib/nav.ts` builds the rows: with a project open (none for one that answers 403 or 404), its Overview,
 Warehouses, Members, Roles, Access and Activity;
 then an Estate group (Users & roles, Events, and a row for each warehouse the root listing names
-and the registry does not, the estate's own, `/estate/warehouses/<id>`); and Workbench pinned at the foot. The console's shell
+and the registry does not, the estate's own, `/estate/warehouses/<id>`, while something lies in it); and Workbench pinned at the foot. The console's shell
 (`#lib/shell`) renders it (`app-sidebar`, `page-nav`) inside one `<nav aria-label="Pages">`, the switcher above it. The
 top bar holds only the sidebar's toggle, the breadcrumb (the route's own path, `pathCrumbs`, named and linked by
 `AppShell`'s `pages`; a group such as Estate is plain text), Jump to a table (`#lib/search/TablePalette.svelte`, the
@@ -543,7 +543,8 @@ the panels show (`panels/`), what they share (`bench.svelte.ts`), and the named 
 
 Five panels: `RowsPanel`, `VersionsPanel` and `LineagePanel` draw the table page's own components for the table in `?table=`
 (`TablePanel.svelte` reads it; `?version=` chosen in Versions is what Rows shows), and are the first layout; closed at first are
-`EventsPanel` (the catalog's commit feed through the workbench's one `EventFeed`, `#lib/dock/bench.svelte.ts`) and `TablesPanel`
+`EventsPanel` (the catalog's commit feed through the workbench's one `EventFeed`, `#lib/dock/bench.svelte.ts`, in the lines of a
+project's Activity: `changeOfFeed`, `ChangeLine`) and `TablesPanel`
 (the very registry a project's Tables page renders, the first tables of every project). A panel RENDERS THE PAGE'S COMPONENT: it
 is not a smaller re-implementation. A new panel is an id in `PANEL_IDS` and its entry in the page's `PANELS`.
 

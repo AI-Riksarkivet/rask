@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { ControlEvent } from '#lib/admin/control.ts';
-import { changeOf } from './change.ts';
+import type { Commit } from '#lib/api/commit-feed.ts';
+import { changeOf, changeOfFeed } from './change.ts';
 import { countIn, readSpan, spanInWords, spansFrom, writeSpan } from './hours.ts';
 import { linesOf, settled } from './list.ts';
 import { sentenceOf, textOf, type Names } from './words.ts';
@@ -261,6 +262,36 @@ test.each<[action: string, object: string, rest: Partial<ControlEvent>, words: s
 	],
 ])('%s on %s with %j reads as a sentence', (action, object, rest, words) => {
 	expect(said([event(action, object, rest)])).toEqual([`ada ${words}`]);
+});
+
+/** One commit of the feed for each shape of sentence, and what it says after who did it. */
+test.each<[Partial<Commit>, words: string]>([
+	[
+		{ operation: 'insert', version: 7, branch: 'try' },
+		'added rows to wh › raw › t on the branch try',
+	],
+	[{ operation: 'drop_table' }, 'dropped the table wh › raw › t'],
+	[
+		{ operation: 'rename_table', renamedFrom: 'wh$raw$old' },
+		'renamed the table wh › raw › old to wh › raw › t',
+	],
+	[{ operation: 'expire_versions', failed: true }, 'could not finish its work on wh › raw › t'],
+])('a commit of the feed with %j reads as a sentence', (commit, words) => {
+	const change = changeOfFeed({
+		seq: 1,
+		id: 'e1',
+		at: new Date(NOON).toISOString(),
+		failed: false,
+		operation: '',
+		tables: ['wh$raw$t'],
+		uuid: 't',
+		version: null,
+		branch: null,
+		author: 'ada',
+		renamedFrom: null,
+		...commit,
+	});
+	expect(change && textOf(sentenceOf([change], names))).toBe(`ada ${words}`);
 });
 
 test('an action the console does not know still shows, and the catalog acts under its own name', () => {

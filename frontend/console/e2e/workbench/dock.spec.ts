@@ -24,9 +24,18 @@ const EVENTS = {
 				data: {
 					eventType: 'COMPLETE',
 					eventTime: '2023-11-11T10:00:00+00:00',
-					run: { runId: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10', facets: {} },
+					run: {
+						runId: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10',
+						facets: { rask_lance: { operation: 'insert', version: 3, ref: 'try' } },
+					},
 					job: { namespace: 'pipelines', name: 'bronze.ingest' },
-					outputs: [{ namespace: 'lance-namespace://localhost/api/catalog', name: 'db1$t' }],
+					outputs: [
+						{
+							namespace: 'lance-namespace://localhost/api/catalog',
+							name: 'db1$t',
+							facets: { rask_lance: { tableUuid: '9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43' } },
+						},
+					],
 				},
 			},
 		},
@@ -34,6 +43,8 @@ const EVENTS = {
 	cursor: 1,
 	reset: false,
 };
+/** What the Events panel says of it. */
+const SAID = 'Someone added rows to db1 › t on the branch try';
 
 test.use({ timezoneId: 'UTC' });
 
@@ -100,7 +111,7 @@ async function open(page: Page): Promise<{ hold: () => void }> {
 	const reads = await answerReads(page);
 	await page.goto('/workbench');
 	await expect(page.getByRole('link', { name: leaf(TABLES[0]), exact: true })).toBeVisible();
-	await expect(page.getByText('bronze.ingest')).toBeVisible();
+	await expect(page.getByText(SAID)).toBeVisible();
 	return reads;
 }
 
@@ -112,6 +123,10 @@ test('a layout stored with other panels than the first one’s is shown as it wa
 	await expect(tab(page, 'Tables')).toBeVisible();
 	await expect(tab(page, 'Events')).toBeVisible();
 	await expect(page.getByText('11 Nov 2023, 10:00', { exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'db1 › t', exact: true })).toHaveAttribute(
+		'href',
+		'/workbench?table=db1%24t',
+	);
 });
 
 test('a stored layout that cannot be read is said, and nothing is written over it until the reader resets it', async ({
@@ -188,7 +203,7 @@ test('the keyboard alone moves a tab between groups, splits it out again and res
 	await expect.poll(() => ownedTabs(lists.first())).toHaveLength(2);
 	await expect.poll(() => focusedListOwns(page)).toContain('Events');
 	await expect(page.getByRole('tab', { name: /^Events/, selected: true })).toBeVisible();
-	await expect(page.getByRole('tabpanel', { name: /^Events/ })).toContainText('bronze.ingest');
+	await expect(page.getByRole('tabpanel', { name: /^Events/ })).toContainText(SAID);
 
 	// Alt+Right gives the active tab a pane of its own again.
 	await page.keyboard.press('Alt+ArrowRight');
@@ -218,7 +233,7 @@ test("a panel's data is there again after its tab was switched away and back", a
 	await tab(page, 'Tables').click();
 	await expect(page.getByRole('link', { name: leaf(TABLES[0]), exact: true })).toBeVisible();
 	await tab(page, 'Events').click();
-	await expect(page.getByText('bronze.ingest')).toBeVisible();
+	await expect(page.getByText(SAID)).toBeVisible();
 	await tab(page, 'Tables').click();
 	await expect(page.getByRole('link', { name: leaf(TABLES[1]), exact: true })).toBeVisible();
 });

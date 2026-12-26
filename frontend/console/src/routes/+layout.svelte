@@ -18,7 +18,10 @@
 	import { ancestorReads } from '#lib/pages/ancestors.ts';
 	import { missingObject } from '#lib/pages/missing-object.svelte.ts';
 	import { isEstateAdmin } from '#lib/estate-admin.ts';
-	import { fetchEstateWarehouses } from '#lib/data/remote/warehouses.api.ts';
+	import {
+		fetchEstateWarehouses,
+		fetchWarehouseNamespaces,
+	} from '#lib/data/remote/warehouses.api.ts';
 	import { fetchProject } from '#lib/remote/warehouses.api.ts';
 	import ProjectSwitcher from '#lib/sidebar/ProjectSwitcher.svelte';
 	import { ancestorNodes, rowOf } from '#lib/sidebar/tree.ts';
@@ -38,9 +41,21 @@
 		return answer?.ok === false && [403, 404].includes(answer.status) ? null : project;
 	});
 
-	// Only an estate admin sees the estate's own warehouses in the sidebar.
+	// Only an estate admin sees the estate's own warehouses in the sidebar, and only those that hold something: the
+	// catalog makes its own on every estate, whether or not it is used.
 	const estateRead = $derived(isEstateAdmin(data.me) ? fetchEstateWarehouses() : null);
-	const estateWarehouses = $derived(estateRead?.current?.ok ? estateRead.current.data : []);
+	// In two steps, because a derived does not follow a read that it starts itself.
+	const estateListings = $derived(
+		(estateRead?.current?.ok ? estateRead.current.data : []).map((id) => ({
+			id,
+			listing: fetchWarehouseNamespaces(id),
+		})),
+	);
+	const estateWarehouses = $derived(
+		estateListings
+			.filter(({ listing: { current } }) => current?.ok && current.data.namespaces.length > 0)
+			.map(({ id }) => id),
+	);
 
 	const pageNav = $derived(
 		consoleSidebar(data.me, shownProject, { tree: warehouseTree, estateWarehouses }),

@@ -104,29 +104,33 @@ const RENAME: CommitEntry = {
 };
 
 describe('a commit read off the feed', () => {
-	it('names a write’s run, what it did, the table it wrote and its verified author', () => {
+	it('names what a write did, the version it made of which table, and its verified author', () => {
 		expect(readCommit(WRITE)).toEqual({
 			seq: 7101,
 			id: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10@COMPLETE',
 			at: '2026-11-30T09:14:02.511204Z',
-			state: 'COMPLETE',
-			job: 'lance-catalog/insert.acme$silver$orders',
+			failed: false,
 			operation: 'insert',
 			tables: ['acme$silver$orders'],
+			uuid: '9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43',
+			version: 7,
+			branch: null,
 			author: 'dex~alice',
 			renamedFrom: null,
 		});
 	});
 
-	it('reads a dataset change off its dataset, with no run and no job, and a rename’s old name', () => {
+	it('reads a dataset change off its dataset, with no version, and a rename’s old name', () => {
 		expect(readCommit(RENAME)).toEqual({
 			seq: 7102,
 			id: 'cc84d2fc-9a11-517d-a972-6864f63b8e96@COMPLETE',
 			at: '2026-11-30T09:20:41.006118Z',
-			state: null,
-			job: null,
+			failed: false,
 			operation: 'rename_table',
 			tables: ['acme$silver$orders_v2'],
+			uuid: '9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43',
+			version: null,
+			branch: null,
 			author: 'dex~alice',
 			renamedFrom: 'acme$silver$orders',
 		});
@@ -137,10 +141,12 @@ describe('a commit read off the feed', () => {
 			seq: 9,
 			id: null,
 			at: null,
-			state: null,
-			job: null,
+			failed: false,
 			operation: 'event',
 			tables: [],
+			uuid: null,
+			version: null,
+			branch: null,
 			author: null,
 			renamedFrom: null,
 		});

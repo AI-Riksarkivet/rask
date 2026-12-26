@@ -329,6 +329,7 @@ for (const { what, answer, says } of [
 		await seed(page, {
 			'DELETE /management/v1/warehouses/acme-wh': answer,
 			'GET /v1/namespace/%24/list': { namespaces: ['acme-wh', 'lance_catalog'] },
+			'GET /v1/namespace/lance_catalog/list': { namespaces: ['ns'] },
 		});
 		const dialog = await openNamed(page);
 		const inTree = page.getByRole('treeitem', { name: 'acme-wh', includeHidden: true });
@@ -435,6 +436,7 @@ test('a warehouse git declares says so in the list and on its page, which has no
 		'GET /management/v1/warehouses': { warehouses: [declared] },
 		'GET /management/v1/warehouses/acme-wh': declared,
 		'GET /v1/namespace/%24/list': { namespaces: ['acme-wh', 'lance_catalog'] },
+		'GET /v1/namespace/lance_catalog/list': { namespaces: ['ns'] },
 	});
 	await page.goto('/projects/acme/warehouses');
 
