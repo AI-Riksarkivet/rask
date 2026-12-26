@@ -337,6 +337,12 @@ test('a version was made from the tables its job read, each a link while it stan
 	await expect(panelOf(page).getByTestId('run-incomplete')).toContainText('you may not see them');
 	await expect(panelOf(page).getByRole('button', { name: `Copy ${ALICE}` })).toBeVisible();
 
+	// As narrow as a panel of the workbench may be.
+	await made.evaluate((el) => (el.style.width = '260px'));
+	const whole = (name: string) =>
+		made.getByText(name).evaluate((el) => el.scrollWidth <= el.clientWidth);
+	await expect.poll(() => whole('clean-orders')).toBe(true);
+
 	await made.getByRole('link', { name: /src/ }).click();
 	await expect(page).toHaveURL(/\/tables\/db1%24src\?tab=versions&version=7$/);
 });

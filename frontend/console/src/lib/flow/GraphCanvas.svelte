@@ -1,35 +1,35 @@
+<script lang="ts" module>
+	import type { Node } from '@xyflow/svelte';
+
+	/** A node with its size in pixels. A node made anew without it is hidden until Svelte Flow has measured it again. */
+	export type Sized<N extends Node = Node> = N & { measured: { width: number; height: number } };
+</script>
+
 <script lang="ts">
 	// A graph drawn with Svelte Flow, with zoom controls. It fills its parent, which must have a height, or nothing shows.
 	// Declare `nodeTypes` and `edgeTypes` once, because Svelte Flow needs the same object on every render.
-	import { Background, BackgroundVariant, Controls, MiniMap, SvelteFlow } from '@xyflow/svelte';
-	import type { Edge, EdgeTypes, FitViewOptions, Node, NodeTypes } from '@xyflow/svelte';
-	import type { Snippet } from 'svelte';
+	import { Background, BackgroundVariant, Controls, SvelteFlow } from '@xyflow/svelte';
+	import type { Edge, EdgeTypes, NodeTypes } from '@xyflow/svelte';
 	import FlowAutoFit from './FlowAutoFit.svelte';
 	import FlowFocus from './FlowFocus.svelte';
 	import FlowKeepInView from './FlowKeepInView.svelte';
 	import { appearance } from '@ui-kit/core/appearance';
 
 	type Props = {
-		nodes: Node[];
+		nodes: Sized[];
 		edges: Edge[];
-		nodeTypes?: NodeTypes;
-		edgeTypes?: EdgeTypes;
-		/** The graph is fitted again when this changes, so make it from the nodes' ids. Undefined turns fitting off. */
-		fitTrigger?: string | undefined;
-		fitPadding?: FitViewOptions['padding'];
-		fitMaxZoom?: number;
-		/** The smallest zoom used to fit the height; a taller graph is drawn from its top. Needs `fitTrigger`. */
-		fitFloor?: number | undefined;
-		/** With `fitFloor`, the node that a graph too large for the pane is drawn around, by its id. */
-		fitAround?: string | undefined;
+		nodeTypes: NodeTypes;
+		edgeTypes: EdgeTypes;
+		/** The graph is fitted again when this changes, so make it from the nodes' ids. */
+		fitTrigger: string;
+		/** The smallest zoom used to fit. */
+		fitFloor: number;
+		/** The node that a graph too large for the pane is drawn around, by its id. */
+		fitAround: string;
 		/** Moves one node to the middle. Pass a new object to move to the same node again. */
 		focus?: { id: string } | null;
-		minimap?: boolean;
 		/** The zoom buttons. */
 		controls?: boolean;
-		backgroundGap?: number;
-		/** Drawn over the canvas; its parts must position themselves. */
-		overlay?: Snippet;
 	};
 
 	let {
@@ -38,15 +38,10 @@
 		nodeTypes,
 		edgeTypes,
 		fitTrigger,
-		fitPadding = 0.22,
-		fitMaxZoom = 1,
-		fitFloor = undefined,
-		fitAround = undefined,
+		fitFloor,
+		fitAround,
 		focus = null,
-		minimap = false,
 		controls = true,
-		backgroundGap = 16,
-		overlay,
 		...rest
 	}: Props & Record<string, unknown> = $props();
 
@@ -56,34 +51,23 @@
 </script>
 
 <div class="relative h-full w-full" data-slot="graph-canvas">
-	<!-- With `fitFloor`, `FlowAutoFit` makes the first fit, so Svelte Flow's own is off. The Tab key would stop at every
-	     node and edge, which Svelte Flow names by their ids; a node that opens something holds its own link or button. -->
+	<!-- The Tab key would stop at every node and edge, which Svelte Flow names by their ids; a node that opens something
+	     holds its own link or button. -->
 	<SvelteFlow
 		bind:nodes
 		bind:edges
 		{nodeTypes}
 		{edgeTypes}
 		{colorMode}
-		fitView={fitFloor === undefined}
 		nodesFocusable={false}
 		edgesFocusable={false}
 		{...rest}
 	>
-		<Background variant={BackgroundVariant.Dots} gap={backgroundGap} />
+		<Background variant={BackgroundVariant.Dots} gap={16} />
 		<!-- The lock lets nodes be moved, and none of the graphs lets them. -->
 		{#if controls}<Controls showLock={false} />{/if}
-		{#if minimap}<MiniMap />{/if}
-		{#if fitTrigger !== undefined}
-			<FlowAutoFit
-				trigger={fitTrigger}
-				padding={fitPadding}
-				maxZoom={fitMaxZoom}
-				floor={fitFloor}
-				around={fitAround}
-			/>
-		{/if}
+		<FlowAutoFit trigger={fitTrigger} floor={fitFloor} around={fitAround} />
 		<FlowFocus target={focus} />
 		<FlowKeepInView />
 	</SvelteFlow>
-	{@render overlay?.()}
 </div>

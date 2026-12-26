@@ -15,8 +15,15 @@
 	// Draws the access graph and its legend. The caller composes and filters the graph.
 	import { Hourglass } from '@lucide/svelte';
 	import { MarkerType } from '@xyflow/svelte';
-	import { GraphCanvas } from '#lib/flow/index.ts';
-	import { place, type BuiltGraph, type EdgeKind, type GraphEdge, type GraphNode } from './graph';
+	import { GraphCanvas, type Sized } from '#lib/flow/index.ts';
+	import {
+		CHIP,
+		place,
+		type BuiltGraph,
+		type EdgeKind,
+		type GraphEdge,
+		type GraphNode,
+	} from './graph';
 
 	type Props = {
 		graph: BuiltGraph;
@@ -53,11 +60,12 @@
 	const placed = $derived(place(graph));
 
 	// Svelte Flow writes a drag back through the binding, and the graph's next change replaces it.
-	let nodes = $derived<AccessNodeType[]>(
+	let nodes = $derived<Sized<AccessNodeType>[]>(
 		graph.nodes.map((n) => ({
 			id: n.id,
 			type: 'access' as const,
 			position: placed.nodes.get(n.id) ?? { x: 0, y: 0 },
+			measured: CHIP,
 			data: {
 				note: null,
 				...describe(n),
@@ -129,7 +137,6 @@
 		fitTrigger={around}
 		fitAround={around}
 		fitFloor={READABLE}
-		fitMaxZoom={1}
 		nodesConnectable={false}
 		nodesDraggable={false}
 		onnodeclick={(e: { node: { id: string } }) => onopen?.(e.node.id)}

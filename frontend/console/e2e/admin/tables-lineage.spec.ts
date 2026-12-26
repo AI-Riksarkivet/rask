@@ -159,6 +159,36 @@ test('a person shows two steps of the lineage, or all of it', async ({ page }) =
 	await expect.poll(() => names(jobs(page))).toEqual(['clean-orders', 'fetch', 'load', 'publish']);
 });
 
+test('a name that comes late changes the words, and the drawing stays on view meanwhile', async ({
+	page,
+}) => {
+	const { promise: asked, resolve: tell } = Promise.withResolvers<void>();
+	await page.route('**/management/v1/principals/names', async (route) => {
+		await asked;
+		await route.fulfill({
+			json: {
+				names: [{ key: 'dex~alice', display_name: 'Alice', email: null }],
+				complete: true,
+			},
+		});
+	});
+	await seed(page, { [UPSTREAM_DOOR]: UPSTREAM, [DOWNSTREAM_DOOR]: DOWNSTREAM });
+	await page.goto(`${PAGE}?tab=lineage`);
+	const written = graph(page).getByRole('link', { name: 'v6 of t', exact: true });
+	await expect(written).toHaveAttribute('title', /by dex~alice$/);
+
+	// Svelte Flow hides a node while it does not know its size, for a frame that no look at the page would catch.
+	await graph(page).evaluate((box) => {
+		new MutationObserver(() => {
+			for (const chip of box.querySelectorAll<HTMLElement>('.svelte-flow__node'))
+				if (chip.style.visibility === 'hidden') box.dataset.hid = 'a table';
+		}).observe(box, { subtree: true, attributeFilter: ['style'] });
+	});
+	tell();
+	await expect(written).toHaveAttribute('title', /by Alice$/);
+	await expect(graph(page)).not.toHaveAttribute('data-hid');
+});
+
 test('what the reader may not see is said, a table behind it is joined through it, and a gone table has no link', async ({
 	page,
 }) => {

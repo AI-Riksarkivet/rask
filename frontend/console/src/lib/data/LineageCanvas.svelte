@@ -28,7 +28,7 @@
 	import { page } from '$app/state';
 	import { leafSegment, parentNamespace } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
-	import { arrange, GraphCanvas } from '#lib/flow/index.ts';
+	import { arrange, GraphCanvas, type Sized } from '#lib/flow/index.ts';
 	import { shortMoment } from '#lib/moment.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
 	import { scopeOf, type tableHref } from '#lib/scope.ts';
@@ -169,8 +169,8 @@
 			table.uuid === own.uuid || !table.standing ? null : hrefOf(scope, table.name, 'tab=lineage'),
 	});
 
-	// Svelte Flow writes its measurements back through the bindings, and the next drawing replaces them.
-	let nodes = $derived<LineageNodeType[]>(
+	// Svelte Flow writes back through the bindings, and the next drawing replaces what it wrote.
+	let nodes = $derived<Sized<LineageNodeType>[]>(
 		[
 			...drawing.tables.map((table) => ({ id: table.uuid, data: tableData(table) })),
 			...drawing.jobs.map((job) => ({ id: job.id, data: jobData(job) })),
@@ -178,6 +178,7 @@
 			...node,
 			type: 'lineage' as const,
 			position: placed.at.get(node.id) ?? { x: 0, y: 0 },
+			measured: { width: node.data.width, height: CHIP_HEIGHT },
 		})),
 	);
 
@@ -235,7 +236,6 @@
 		fitTrigger="{placed.down} {nodes.map(({ id }) => id).join()}"
 		fitAround={own.uuid}
 		fitFloor={READABLE}
-		fitMaxZoom={1}
 		minZoom={0.1}
 		controls={!fits}
 		panOnDrag={!fits}
