@@ -22,6 +22,8 @@ def test_mode_b_returns_server_mediated(client: TestClient, claim_described: Cal
     body = resp.json()
     assert body["mode"] == "server_mediated"
     assert "credentials" not in body
+    # The one address the catalog knows here is its own, which a client may not reach.
+    assert "storage_options" not in client.post("/v1/table/lance_catalog$db$t/describe", json={}).json()
 
 
 def test_a_vend_whose_store_does_not_answer_the_open_is_refused_unavailable(

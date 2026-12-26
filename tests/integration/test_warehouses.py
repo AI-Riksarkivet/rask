@@ -22,6 +22,7 @@ from catalog.services import warehouses as wh_svc
 from lakehouse.database import SCHEMA
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.credential import S3KeyPair
+from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.app_state import app_of
 from tests.catalog_settings import catalog_settings
@@ -250,6 +251,9 @@ class _ScopedVendor:
             encryption=encryption,
             expires_at_millis=1,
         )
+
+    def store_options(self) -> StorageOptions | None:
+        raise AssertionError("no table is described or declared here")
 
 
 @pytest.mark.parametrize(

@@ -30,7 +30,8 @@ curl -s -X POST "$CATALOG/v1/table/<warehouse>\$<namespace>\$<table>/describe" \
 ```
 
 `storage_options` carries a short-lived, table-scoped key pair, session token, region and endpoint (built by
-`lance_storage_options` in the catalog's `core/vending.py`), and the response names when it expires. Pass those values
+`lance_storage_options` in the catalog's `core/vending.py`), and the response names when it expires. A table with a
+classified column is answered with the region and the endpoint alone, so DuckDB cannot read its files. Pass those values
 into a DuckDB `TYPE LANCE` secret. The mapping from the `storage_options` keys to the secret's fields (including the
 session token) has not been exercised against the extension; check it before relying on it. Two settings are
 non-obvious for an S3-compatible store on a custom endpoint: **`ENDPOINT` must carry the scheme** (`http://…` —

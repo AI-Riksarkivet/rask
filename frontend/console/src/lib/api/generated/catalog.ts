@@ -4235,11 +4235,12 @@ export interface paths {
          * @description Reserve a name and a storage location for a table that has no data yet.
          *
          *     Requires `can_create_table` on the namespace; the caller becomes the table's owner. The catalog chooses the location and
-         *     answers it, with storage credentials to write the table there unless `vend_credentials` is false. The table exists once
-         *     its first version is committed.
+         *     answers it, with storage credentials to write the table there unless `vend_credentials` is false. Where the catalog
+         *     gives out credentials, `storage_options` name the store in every answer and hold a key only when one is vended. The
+         *     table exists once its first version is committed.
          *
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
-         *     the first response, without its credentials. The key is refused with 400 for any other request.
+         *     the first response, without its `storage_options`. The key is refused with 400 for any other request.
          *
          *     Refused with 400 when the request names a `location` or asks for a format other than Lance, 404 when the namespace
          *     does not exist or the caller cannot see it (403 where the caller sees nothing above it), 406 when it sends other
@@ -4334,7 +4335,8 @@ export interface paths {
          *     Temporary storage credentials are answered too, unless `vend_credentials` is false: the strongest the caller's
          *     permissions allow. When `vend_credentials` is true a caller who may not read the data is refused with 403, and
          *     credentials that cannot be issued fail the request; when it is not set the answer then has none. A table with a
-         *     classified column is always answered without credentials.
+         *     classified column is always answered without credentials. Where the catalog gives out credentials, `storage_options`
+         *     name the store in every answer and hold a key only when one is vended.
          *
          *     Refused with 400 when both `version` and `tag` are sent, 404 when the table, version or tag does not exist, and 406 for
          *     a branch other than main, or a tag on one.

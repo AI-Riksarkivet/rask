@@ -188,6 +188,15 @@ def _mint(location: str, *, tier: Tier, bases: VendableBases, vendor: Credential
     return {**vended.as_storage_options().in_clear(), "expires_at_millis": str(vended.expires_at_millis)}
 
 
+def _store_address(vendor: CredentialVendor) -> dict[str, str] | None:
+    """The storage options of an answer that holds no key, or `None` where the catalog gives out no credentials.
+
+    A Lance client that is not told the store asks AWS for the bucket.
+    """
+    options = vendor.store_options()
+    return None if options is None else options.in_clear()
+
+
 async def _vend_on_spec_door(
     ns: LanceNamespace,
     *,
@@ -205,8 +214,8 @@ async def _vend_on_spec_door(
     """Issue the strongest storage credential the caller's permissions on the table allow, and audit it.
 
     A Lance client given none signs with whatever its environment holds, so one is offered unasked. When it was not asked
-    for (`asked` is false), a refusal or a failure is logged and answered as no credential, so that a metadata read does
-    not fail with the object store.
+    for (`asked` is false), a refusal or a failure is logged and `None` returned, so that a metadata read does not fail
+    with the object store.
 
     Raises:
         PermissionDeniedError: The caller asked, and may not read the table's data.
@@ -254,11 +263,12 @@ async def declare_table(
     """Reserve a name and a storage location for a table that has no data yet.
 
     Requires `can_create_table` on the namespace; the caller becomes the table's owner. The catalog chooses the location and
-    answers it, with storage credentials to write the table there unless `vend_credentials` is false. The table exists once
-    its first version is committed.
+    answers it, with storage credentials to write the table there unless `vend_credentials` is false. Where the catalog
+    gives out credentials, `storage_options` name the store in every answer and hold a key only when one is vended. The
+    table exists once its first version is committed.
 
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
-    the first response, without its credentials. The key is refused with 400 for any other request.
+    the first response, without its `storage_options`. The key is refused with 400 for any other request.
 
     Refused with 400 when the request names a `location` or asks for a format other than Lance, 404 when the namespace
     does not exist or the caller cannot see it (403 where the caller sees nothing above it), 406 when it sends other
@@ -373,14 +383,14 @@ async def _vended_declaration(
     vendor: CredentialVendor,
     judge: BaseJudge,
 ) -> DeclareTableResponse:
-    """The answer to a declaration, with a credential to write the table.
+    """The answer to a declaration, with the store's address and a credential to write the table.
 
     When the credential cannot be issued the declaration is undone, since a retry would otherwise find the name taken.
     """
-    response = DeclareTableResponse(location=location)
+    response = DeclareTableResponse(location=location, storage_options=_store_address(vendor))
     if req.vend_credentials is not False and response.location:
         try:
-            response.storage_options = await _vend_on_spec_door(
+            vended = await _vend_on_spec_door(
                 ns,
                 context=context,
                 resolver=resolver,
@@ -396,6 +406,7 @@ async def _vended_declaration(
         except Exception:
             await object_grants.undo_then_take_back(context, segments=segments, uuid=table_uuid, undo=undo, reason="vend_failed")
             raise
+        response.storage_options = vended or response.storage_options
     response.managed_versioning = True
     return response
 
@@ -500,7 +511,8 @@ async def describe_table(
     Temporary storage credentials are answered too, unless `vend_credentials` is false: the strongest the caller's
     permissions allow. When `vend_credentials` is true a caller who may not read the data is refused with 403, and
     credentials that cannot be issued fail the request; when it is not set the answer then has none. A table with a
-    classified column is always answered without credentials.
+    classified column is always answered without credentials. Where the catalog gives out credentials, `storage_options`
+    name the store in every answer and hold a key only when one is vended.
 
     Refused with 400 when both `version` and `tag` are sent, 404 when the table, version or tag does not exist, and 406 for
     a branch other than main, or a tag on one.
@@ -534,11 +546,12 @@ async def describe_table(
     )
     # Makes a Lance client commit through the catalog, which judges every commit (ADR 0157).
     response.managed_versioning = True
+    response.storage_options = _store_address(vendor)
     if vend_credentials is not False and response.location:
         table_uuid = uuid_of(response.properties)
         if table_uuid is None:
             raise InternalError(f"table {segments} answers no uuid, so no credential can be vended for it")
-        response.storage_options = await _vend_on_spec_door(
+        vended = await _vend_on_spec_door(
             table.namespace,
             context=context,
             resolver=resolver,
@@ -551,6 +564,7 @@ async def describe_table(
             judge=table.judge,
             asked=vend_credentials is True,
         )
+        response.storage_options = vended or response.storage_options
     return response
 
 

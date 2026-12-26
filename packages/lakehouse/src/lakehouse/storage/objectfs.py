@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 def lance_storage_options(
     endpoint: str,
-    key_pair: S3KeyPair,
+    key_pair: S3KeyPair | None,
     region: str,
     *,
     virtual_hosted: bool = False,
@@ -39,7 +39,7 @@ def lance_storage_options(
 
     Args:
         endpoint: The store's address; empty for AWS's own.
-        key_pair: The key pair, with its session token when it is a temporary one.
+        key_pair: The key pair, with its session token when it is a temporary one. `None` names the store and signs nothing.
         region: The region requests are signed for.
         virtual_hosted: Whether the bucket goes in the host name, which RustFS refuses.
         server_side_encryption: The encryption at rest to ask for.

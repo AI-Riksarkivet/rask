@@ -20,6 +20,8 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.credential import S3KeyPair
+from lakehouse.storage.objectfs import lance_storage_options
+from lakehouse.storage.options import StorageOptions
 from tests.traces import trace_named, traceparent_named
 
 
@@ -277,6 +279,9 @@ class _StsVendor:
         return VendedSession(
             key_pair=S3KeyPair(access_key_id=f"AK-{tier}", secret_access_key=SecretStr("SK")), endpoint=None, region="us-east-1", expires_at_millis=1
         )
+
+    def store_options(self) -> StorageOptions | None:
+        return lance_storage_options("", None, "us-east-1")
 
 
 def _trail(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:

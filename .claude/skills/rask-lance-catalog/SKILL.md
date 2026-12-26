@@ -1538,7 +1538,8 @@ governing their data. The project-scoped surface is the console's project page, 
   is `LANCE_S3_VENDED_ENDPOINT` (chart `vending.endpoint`), else the catalog's own `LANCE_S3_ENDPOINT` ([[LH-489]]):
   pylance applies vended options over the client's own, so an off-cluster writer reaches only what is vended. The
   dev estate vends the RustFS fixture's node port (`DEV_VENDED_ENDPOINT`); the warehouse scope probe keeps the
-  catalog's own address. The maintain tier opens to
+  catalog's own address. Under `web_identity` both spec doors name the store in an answer that holds no key too
+  (`CredentialVendor.store_options`), since a stock client that is not told it asks AWS for the bucket. The maintain tier opens to
   `can_vend_maintain` alone ([[LH-473]], ADR 0156 C4): the model's `maintenance` relation, which the catalog writes
   for `LANCE_FGA_MAINTAINERS` on every warehouse (`cascade_tuples`, backfilled at startup; on the estate's own
   warehouse, which has no record, the declaration converge) and no grant door hands out. The list holds principals, maintenance's service-account principal

@@ -1,11 +1,13 @@
 """Describing or declaring a table answers a store credential for as much as the caller may do: write, read or nothing.
 
-A stock client opens the table with it, and would use whatever is in its environment if it got none. While the catalog
-is read-only no write credential is given, because the store would accept writes the catalog refuses.
+A stock client opens the table with it, and would use whatever is in its environment if it got none. An answer without a
+credential still names the store, or the client would ask AWS for the bucket. While the catalog is read-only no write
+credential is given, because the store would accept writes the catalog refuses.
 """
 
 import logging
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -20,11 +22,12 @@ from pydantic import SecretStr
 
 from catalog.api.dependencies import get_resolver, get_vendor, request_settings
 from catalog.core.config import get_settings
-from catalog.core.vending import VendedSession
+from catalog.core.vending import VendedSession, WebIdentityVendor
 from catalog.services import table_claims
 from lakehouse.governed import fga_reads, fga_writes
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.credential import S3KeyPair
+from lakehouse.storage.store_session import WebIdentity
 from tests.app_state import app_of
 from tests.callers import person
 from tests.catalog_settings import governed_settings
@@ -77,9 +80,21 @@ _WRITER = _READER | {"can_write_data"}
 _HEADERS = {"Authorization": "Bearer t"}
 
 
+#: An answer that holds no key. The store's address is the clients' and not the catalog's own.
+_STORE = {
+    "aws_region": "eu-north-1",
+    "allow_http": "false",
+    "aws_virtual_hosted_style_request": "false",
+    "aws_endpoint": "https://store.example.com",
+    "aws_endpoint_url_s3": "https://store.example.com",
+    "aws_s3_express": "false",
+}
+
+
 def _recording_vendor() -> MagicMock:
-    """A vendor whose credentials name the tier they were asked for."""
-    recorder = MagicMock()
+    """The catalog's vendor, whose credentials are not asked of a store and name the tier they were asked for."""
+    identity = WebIdentity(token_file=Path("projected-token"), endpoint="http://store.internal:9000", region="eu-north-1", role_arn="arn:aws:iam::0:role/r")
+    recorder = MagicMock(wraps=WebIdentityVendor(identity=identity, store_endpoint="https://store.example.com"))
     recorder.vend.side_effect = lambda **kw: VendedSession(
         key_pair=S3KeyPair(access_key_id=f"AK-{kw['tier']}", secret_access_key=SecretStr("SK")), endpoint=None, region="us-east-1", expires_at_millis=1
     )
@@ -147,6 +162,7 @@ _ASK, _DECLINE = {"vend_credentials": True}, {"vend_credentials": False}
         pytest.param("describe", ("describer",), _ASK, None, _READS, False, _TWICE, [_SEES], id="one-who-may-not-read-is-refused-its-ask"),
         pytest.param("describe", ("describer",), {}, None, None, False, _TWICE, [_SEES], id="one-who-sees-and-asks-for-none-is-refused-nothing"),
         pytest.param("declare", ("writer",), {}, "write", None, False, [[_WRITES]], ["can_create_table", _WRITES], id="a-declarer-gets-the-write-tier"),
+        pytest.param("declare", ("writer",), _DECLINE, None, None, False, [], ["can_create_table"], id="a-declarer-asking-for-none-gets-none"),
         pytest.param("describe", ("writer",), _ASK, "read", None, True, _ONCE, [_SEES, _WRITES], id="a-writer-in-a-read-only-window-gets-the-read-tier"),
     ],
 )
@@ -197,7 +213,7 @@ def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - param
         return
     assert response.status_code == 200, response.text
     if tier is None:
-        assert "storage_options" not in response.json()
+        assert response.json().get("storage_options") == _STORE
         assert not vendor.vend.called
         return
     assert vendor.vend.call_args.kwargs["tier"] == tier
@@ -211,7 +227,7 @@ def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - param
 @pytest.mark.parametrize(
     ("door", "body", "status"),
     [
-        pytest.param("describe", {}, 200, id="an-offer-that-fails-leaves-the-answer-without-one"),
+        pytest.param("describe", {}, 200, id="an-offer-that-fails-leaves-the-answer-without-a-key"),
         pytest.param("describe", {"vend_credentials": True}, 503, id="an-ask-that-fails-is-the-answer"),
         pytest.param("declare", {"vend_credentials": True}, 503, id="a-declare-whose-ask-fails-takes-the-declaration-back"),
     ],
@@ -219,7 +235,7 @@ def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - param
 def test_a_vend_that_fails_fails_only_a_caller_that_asked(
     client: TestClient, fake_ns: MagicMock, vendor: MagicMock, monkeypatch: pytest.MonkeyPatch, door: str, body: dict[str, bool], status: int
 ) -> None:
-    """A caller who only wants the metadata still gets it. A declare that fails this way leaves no table behind."""
+    """A caller who only wants the metadata still gets it, with the store's address. A declare that fails this way leaves no table behind."""
     _grants(monkeypatch, _WRITER)
     fake_ns.declare_table.return_value = DeclareTableResponse(location=fake_ns.describe_table.return_value.location)
     vendor.vend.side_effect = EndpointConnectionError(endpoint_url="http://sts.unreachable")
@@ -228,6 +244,6 @@ def test_a_vend_that_fails_fails_only_a_caller_that_asked(
 
     assert response.status_code == status, response.text
     if status == 200:
-        assert "storage_options" not in response.json()
+        assert response.json().get("storage_options") == _STORE
     if door == "declare":
         assert fake_ns.drop_table.called, "the declared table is dropped so a retry can declare it again"

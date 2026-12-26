@@ -8,6 +8,8 @@ from pydantic import SecretStr
 
 from catalog.core.vending import ReclaimScope, SessionTier, VendedSession
 from lakehouse.storage.credential import S3KeyPair
+from lakehouse.storage.objectfs import lance_storage_options
+from lakehouse.storage.options import StorageOptions
 
 
 __all__ = ["VENDED", "RecordingVendor"]
@@ -58,3 +60,7 @@ class RecordingVendor:
     def policy_characters(self, *, table_location: str, tier: SessionTier, bases: Sequence[str] = (), data_directories: Sequence[str] = ()) -> int | None:
         """Answer that no policy is sent, so no location is too long."""
         return None
+
+    def store_options(self) -> StorageOptions | None:
+        """How a client reaches the store of `VENDED`."""
+        return lance_storage_options("", None, VENDED.region)

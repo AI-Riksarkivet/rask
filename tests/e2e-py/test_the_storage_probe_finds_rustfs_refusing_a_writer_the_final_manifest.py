@@ -17,6 +17,7 @@ from catalog.core.vending import ReclaimScope, SessionTier, VendedSession, build
 from catalog.services.storage_probe import run_scope_probe
 from catalog.services.vend_probe import summarize_probe
 from lakehouse.storage.credential import S3KeyPair
+from lakehouse.storage.options import StorageOptions
 
 
 pytestmark = pytest.mark.rustfs_provisioning
@@ -58,6 +59,9 @@ class _StsVendor:
 
     def policy_characters(self, *, table_location: str, tier: SessionTier, bases: Sequence[str] = (), data_directories: Sequence[str] = ()) -> int | None:
         raise AssertionError("the storage probe registers no table")
+
+    def store_options(self) -> StorageOptions | None:
+        raise AssertionError("the storage probe answers no client")
 
 
 def test_the_probe_finds_rustfs_refusing_a_writer_the_final_manifest_and_every_ref(rustfs_store: ThrowawayStore) -> None:

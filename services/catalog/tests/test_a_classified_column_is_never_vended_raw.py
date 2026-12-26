@@ -64,18 +64,13 @@ def _bob(catalog: Any, door: str, body: dict[str, Any]) -> tuple[int, int | None
     return answered.status_code, answered.json().get("code") if answered.status_code != 200 else None
 
 
-def _vends_raw(catalog: Any) -> list[str]:  # noqa: ANN401
-    """The doors that handed bob a direct credential for the table."""
-    raw = []
+def _vended(catalog: Any) -> tuple[str | None, dict[str, str] | None]:  # noqa: ANN401
+    """What bob is given for the table: the credentials door's mode, and the storage options of describe."""
     door = catalog.client.post("/management/v1/table/lance_catalog$db$t/credentials", headers=catalog.bearer("bob"))
     assert door.status_code == 200, door.text
-    if door.json().get("mode") != "server_mediated":
-        raw.append("credentials")
     described = catalog.client.post(f"{TABLE}/describe", json={"vend_credentials": True}, headers=catalog.bearer("bob"))
     assert described.status_code == 200, described.text
-    if "aws_access_key_id" in (described.json().get("storage_options") or {}):
-        raw.append("describe")
-    return raw
+    return door.json().get("mode"), described.json().get("storage_options")
 
 
 @pytest.mark.parametrize(
@@ -164,7 +159,8 @@ def test_a_classified_table_stays_unvendable_raw_whatever_a_writer_does(
 
     answers = [_bob(catalog, door, body) for door, body in laundering]
 
-    assert (answers, _vends_raw(catalog), vendor.calls) == (refused, [], [])
+    store = {"aws_region": "us-east-1", "allow_http": "false", "aws_virtual_hosted_style_request": "false"}
+    assert (answers, _vended(catalog), vendor.calls) == (refused, ("server_mediated", store), [])
 
 
 @pytest.mark.parametrize(

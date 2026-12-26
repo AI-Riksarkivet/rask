@@ -18,6 +18,7 @@ from catalog.core.vending import ReclaimScope, VendedSession
 from catalog.services import storage_probe
 from catalog.services.vend_probe import CAS_CHECK, SCOPE_CHECK, STORE_ANSWERED, ProbeCheck
 from lakehouse.storage.credential import S3KeyPair
+from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.callers import person
 from tests.catalog_database_lifespan import opened_catalog_database
@@ -69,6 +70,9 @@ class _Vendor:
 
     def policy_characters(self, *, table_location: str, tier: str, bases: Sequence[str] = (), data_directories: Sequence[str] = ()) -> int | None:
         raise AssertionError("the scope probe registers no table")
+
+    def store_options(self) -> StorageOptions | None:
+        raise AssertionError("the scope probe answers no client")
 
 
 class _Store:

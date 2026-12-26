@@ -118,14 +118,23 @@ class VendedSession(BaseModel):
         Raises:
             ValueError: The store would ignore this combination of encryption settings.
         """
-        return lance_storage_options(
-            self.endpoint or "",
-            self.key_pair,
-            self.region,
-            server_side_encryption=self.encryption.algorithm,
-            sse_kms_key_id=self.encryption.kms_key_id,
-            sse_bucket_key_enabled=self.encryption.bucket_key_enabled,
-        )
+        return _client_options(self.endpoint, self.region, self.encryption, key_pair=self.key_pair)
+
+
+def _client_options(endpoint: str | None, region: str, encryption: EncryptionAtRest, *, key_pair: S3KeyPair | None) -> StorageOptions:
+    """The storage options that a client reaches the store with, signed by `key_pair` if there is one.
+
+    Raises:
+        ValueError: The store would ignore this combination of encryption settings.
+    """
+    return lance_storage_options(
+        endpoint or "",
+        key_pair,
+        region,
+        server_side_encryption=encryption.algorithm,
+        sse_kms_key_id=encryption.kms_key_id,
+        sse_bucket_key_enabled=encryption.bucket_key_enabled,
+    )
 
 
 def _policy_path(uri: str, what: str) -> str:
@@ -216,6 +225,10 @@ class CredentialVendor(Protocol):
 
         `vend` refuses a policy of more than `SESSION_POLICY_LIMIT` characters. Nothing is asked of the store here.
         """
+        ...
+
+    def store_options(self) -> StorageOptions | None:
+        """How a client reaches the store, without a key, or `None` where no credentials are given out."""
         ...
 
 
@@ -838,6 +851,10 @@ class ModeBVendor:
     ) -> VendedSession | None:
         return None
 
+    def store_options(self) -> StorageOptions | None:
+        """Return `None`: the catalog's own address for the store may be one that no client can reach."""
+        return None
+
 
 def _as_sent(policy: dict[str, object]) -> str:
     """The policy as text without padding, which would count towards `SESSION_POLICY_LIMIT`."""
@@ -862,6 +879,8 @@ class WebIdentityVendor:
         self._identity = identity
         # Clients outside the cluster may need another address than the one the catalog reaches STS at.
         self._store_endpoint = identity.endpoint if store_endpoint is None else store_endpoint
+        # Built here so that encryption settings the store would ignore fail the start instead of every describe.
+        self._store_options = _client_options(self._store_endpoint, identity.region, self._encryption, key_pair=None)
         self._ttl = ttl_seconds
         self._exchange = exchange
 
@@ -892,6 +911,10 @@ class WebIdentityVendor:
     def policy_characters(self, *, table_location: str, tier: SessionTier, bases: Sequence[str] = (), data_directories: Sequence[str] = ()) -> int | None:
         """Return the length of the policy that `vend` would send for the whole table."""
         return len(_as_sent(self._table_policy(table_location, tier, bases=bases, data_directories=data_directories)))
+
+    def store_options(self) -> StorageOptions | None:
+        """Return the options of every credential given out here, without the key."""
+        return self._store_options
 
     def _table_policy(
         self, table_location: str, tier: SessionTier, *, bases: Sequence[str], data_directories: Sequence[str], branch: str = ""
@@ -940,7 +963,7 @@ def make_vendor(
     """Build the vendor for a mode.
 
     Raises:
-        ValueError: The mode is `web_identity` and there is no identity.
+        ValueError: The mode is `web_identity` and there is no identity, or the store would ignore the encryption settings.
     """
     if mode == "mode_b":
         return ModeBVendor()

@@ -70,6 +70,9 @@ vend the tier the caller's grants allow, and a write credential reaches neither 
 In either mode the catalog vends no client a credential for a table with a classified column, its owner included: no store
 policy can leave a column out of a file (ADR 0148). Its rows are read and written through the catalog's endpoints.
 
+Under web identity `DescribeTable` and `DeclareTable` still name the store (its address and region) in every answer that
+holds no key. A Lance client that is not told the store asks AWS for the bucket and reports it missing.
+
 **Why STS is the right default for a *governed* lakehouse:**
 
 - **Least privilege, per table.** The session policy means a token minted for `acme$silver$features`
