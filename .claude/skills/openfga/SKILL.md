@@ -139,7 +139,12 @@ means "sees" reads `describer_effective` and one that means "lifecycle" reads `m
 warehouse, the `registrar`'s too, a rung that shows nothing, and a register asks both ([[LH-643]]). `visible_below`
 (upward visibility) reads the five bare rungs and recurses downward
 through `child` only: never define it over a twin, which sends every descendant back up to the project on each refusal
-(measured 2026-11-13 on a local OpenFGA, 234 descendants: 167 ms refused before the split, 17 ms after). A project
+(measured 2026-11-13 on a local OpenFGA, 234 descendants: 167 ms refused before the split, 17 ms after). A project's
+`can_get_metadata` reads `visible_below` from each warehouse its `child` tuples name, so whoever sees one table sees the
+project; that grants nothing on what the project holds. **Sight of a project, warehouse or namespace is asked through
+`fga_reads`**, which sends `visible_from_above`, the part no grant inside gives, and then ListObjects of what the subject
+sees: a Check that ends in no, and every ListUsers, reads everything inside the container first (ADR 0237 has the
+measurements). Split a new relation on a container that reads something from `child` the same way. A project
 `member` holds no data rung. A change to `model.fga` adds an entry to `auth/CHANGELOG.md` saying whether a store's
 tuples are rewritten or added to; a change that rewrites, removes or adds tuples also adds a `TupleMigration` to
 `auth/tuple_migrations.py` (idempotent, safe stopped half-way and beside the release before, and taking a grant only

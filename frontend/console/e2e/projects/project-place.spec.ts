@@ -81,47 +81,60 @@ test('a reader with no project is told so, shown the principal key to hand an ad
 	).toBeVisible();
 });
 
-test('`/`, the picker and the switcher read one answer: a project reached by a grant is in all three', async ({
+test('someone who only holds a grant in a project finds it, opens it, and is asked for nothing they may not read', async ({
 	page,
 }) => {
+	// The catalog leaves out who the admins are.
+	const seen = { ...PROJECT, admins: null };
 	await seed(page, {
 		'GET /management/v1/me': { ...ME_MEMBER, projects: [] },
-		'GET /management/v1/projects': { projects: [] },
-		'GET /management/v1/warehouses': {
-			warehouses: [WAREHOUSE, { ...WAREHOUSE, id: 'beta-wh', project: 'beta' }],
+		'GET /management/v1/projects': { projects: [seen] },
+		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
+		'GET /management/v1/projects/acme': seen,
+		'POST /management/v1/access/my-permissions': {
+			results: [{ kind: 'project', id: 'acme', permissions: { can_get_metadata: true } }],
 		},
 	});
-	await page.goto('/');
-	const home = page.getByTestId('home-projects');
-	await expect(home.getByRole('link', { name: 'acme', exact: true })).toHaveAttribute(
-		'href',
-		'/projects/acme',
-	);
-	await expect(home.getByRole('link', { name: 'beta', exact: true })).toHaveAttribute(
-		'href',
-		'/projects/beta',
-	);
+	const asked: string[] = [];
+	page.on('request', (req) => {
+		const { pathname } = new URL(req.url());
+		if (/\/projects\/acme\/(policies|labels|members|roles|access\/\w+)$/.test(pathname))
+			asked.push(pathname);
+	});
 	await page.goto('/projects');
-	const main = page.locator('#main-content');
-	await expect(main.getByRole('link', { name: /acme/ })).toHaveAttribute('href', '/projects/acme');
-	await expect(main.getByRole('link', { name: /beta/ })).toHaveAttribute('href', '/projects/beta');
-	await page.getByTestId('project-switcher').click();
-	await expect(page.getByRole('menuitem', { name: 'beta' })).toBeVisible();
+	await page.locator('#main-content').getByRole('link', { name: /acme/ }).click();
+	await expect(page.getByTestId('project-switcher')).toContainText('acme');
+	await expect(page.getByRole('main')).toContainText(
+		'You are not a member, so you see only what you were given access to.',
+	);
+	await expect(page.getByTestId('project-maintenance-fact')).toHaveText(
+		'Shown to the admins of this project',
+	);
+	await expect(page.getByTestId('project-labels-fact')).toHaveText(
+		'Shown to the members of this project',
+	);
+	for (const [row, says] of [
+		['Members', 'Who holds access on this project is for its security admins to see.'],
+		['Roles', 'The roles of this project are for its members to see.'],
+		['Access', 'You can see this project. Who can reach it is for'],
+	] as const) {
+		await page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: row }).click();
+		await expect(page.getByRole('main')).toContainText(says);
+	}
+	expect(asked).toEqual([]);
 });
 
-test('a listing that fails is said, with a retry, and never read as no project', async ({
+test('a listing of projects that fails is said, with a retry, and never read as no project', async ({
 	page,
 }) => {
-	const down = { status: 503, body: { detail: 'catalog unavailable' } };
 	await seed(page, {
 		'GET /management/v1/me': { ...ME_MEMBER, projects: [] },
-		'GET /management/v1/projects': down,
-		'GET /management/v1/warehouses': down,
+		'GET /management/v1/projects': { status: 503, body: { detail: 'catalog unavailable' } },
 	});
-	// The list of warehouses is held back until the page has shown that it is loading.
+	// The listing is held back until the page has shown that it is loading.
 	let release: () => void = () => {};
 	const held = new Promise<void>((resolve) => (release = resolve));
-	await page.route('**/api/catalog/management/v1/warehouses', async (route) => {
+	await page.route('**/api/catalog/management/v1/projects', async (route) => {
 		await held;
 		await route.continue();
 	});
@@ -132,11 +145,10 @@ test('a listing that fails is said, with a retry, and never read as no project',
 	await expect(failed).toContainText(
 		'The projects listing did not answer: the catalog is unavailable (HTTP 503).',
 	);
-	await expect(failed).toContainText('The warehouses listing did not answer');
 	await expect(failed.getByRole('button', { name: 'Try again' })).toBeVisible();
 	await expect(page.getByText('No project yet')).toHaveCount(0);
 	await page.getByTestId('project-switcher').click();
-	await expect(page.getByTestId('switcher-failed').first()).toContainText('HTTP 503');
+	await expect(page.getByTestId('switcher-failed')).toContainText('HTTP 503');
 	await expect(page.getByText('No project you can reach')).toHaveCount(0);
 });
 

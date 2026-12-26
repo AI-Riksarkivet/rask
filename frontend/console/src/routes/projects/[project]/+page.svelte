@@ -57,7 +57,7 @@
 				</section>
 			</div>
 
-			<div class="mt-10 border-t pt-4"><ProjectFacts {project} /></div>
+			<div class="mt-10 border-t pt-4"><ProjectFacts {detail} /></div>
 		{/snippet}
 	</ProjectGate>
 </div>

@@ -1,4 +1,4 @@
-"""A table or namespace that lost the link to its container in OpenFGA is reported by the hourly audit and linked again.
+"""A table, namespace or warehouse that lost its link to its container in OpenFGA is reported by the hourly audit and linked again.
 
 Without the link the container's readers cannot read the object, though it stands and every grant on it is in place. Only
 the link may be written back: a grant is a decision nobody made here. A rename or a drop that runs beside the repair must
@@ -85,6 +85,8 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
         "RASK_DATABASE_POOL_SIZE": "2",
         "MAINTENANCE_DRIFT_REPAIR_ENABLED": "true",
         "MAINTENANCE_DRIFT_REPAIR_DRY_RUN": "false",
+        "MAINTENANCE_TUPLE_REBUILD_ENABLED": "true",
+        "MAINTENANCE_TUPLE_REBUILD_DRY_RUN": "false",
         "MAINTENANCE_CATALOG_URL": CATALOG_URL,
     }
     with catalog_and_maintenance(moto_url, monkeypatch, env=env, openfga_store=openfga_store, dex_issuer=dex_issuer) as both:
@@ -138,6 +140,25 @@ def test_an_audit_names_what_lost_its_link_and_the_containers_reader_reads_again
     assert asked.status_code == 200, asked.text
     assert {obj: other_object in reason for obj, reason in asked.json()["refused"].items()} == {strayed: True, doubled: True}
     assert estate.store.tuples == repaired_store
+
+
+@pytest.mark.parametrize("lost", ["project", "child"])
+def test_an_audit_names_the_half_a_warehouses_link_lost_and_writes_it_back(estate: _Estate, lost: str) -> None:
+    """The project has lost its admins too. The link it still holds gives nobody a right, so it is reported all the same."""
+    warehouse, project = f"warehouse:{estate.warehouse}", f"project:{PROJECT}"
+    link = {"project": (project, "project", warehouse), "child": (warehouse, "child", project)}
+    admins = [edge for edge in estate.store.tuples if edge[1:] == ("admin", project)]
+    whole = estate.store.tuples - set(admins)
+    assert admins and set(link.values()) <= whole
+    estate.store.delete(link[lost], *admins)
+
+    with catalog_doors(estate.catalog):
+        found = audited(estate.maintenance)
+
+    assert found["untenanted_warehouses"] == [{"id": estate.warehouse, "project": PROJECT, "missing": [lost]}]
+    assert found["unreferenced_projects"] == [{"id": PROJECT}]
+    assert {(each["user"], each["relation"], each["object"]) for each in found["tuple_rebuild"]["written"]} == set(link.values())
+    assert estate.store.tuples == whole
 
 
 class _Beside:

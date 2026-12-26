@@ -16,7 +16,7 @@ def test_a_revoked_role_grant_is_denied_and_unlisted_by_the_next_reads(openfga_s
 
     async def reads(client: Any) -> tuple[bool, list[str]]:
         allowed = await fga_reads.check(client, user="dex~bob", relation="reader", obj=table)
-        listed = await fga_reads.list_objects(client, user="dex~bob", relation="reader", object_type="table", deadline_seconds=3)
+        listed = await fga_reads.list_objects(client, user="dex~bob", relation="reader", object_type="table")
         return allowed, listed.objects
 
     async def revoke_between_reads() -> tuple[tuple[bool, list[str]], tuple[bool, list[str]]]:

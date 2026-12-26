@@ -178,5 +178,5 @@ def test_list_users_returns_a_userset_as_its_objects_id() -> None:
                 ListUsersResponse,
             )
 
-    result = asyncio.run(fga_reads.list_fga_users(cast(OpenFgaClient, _Client()), relation="reader", obj="table:t", deadline_seconds=3)).users
+    result = asyncio.run(fga_reads.list_fga_users(cast(OpenFgaClient, _Client()), relation="reader", obj="table:t")).users
     assert result == ["role:stewards#assignee", "user:*", "user:alice"]

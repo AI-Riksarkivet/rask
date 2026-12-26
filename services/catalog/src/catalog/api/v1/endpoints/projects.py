@@ -8,6 +8,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
+from itertools import compress
 from typing import Annotated, Final, Protocol
 
 from fastapi import APIRouter, Depends
@@ -18,7 +19,7 @@ from lance_namespace import (
     ServiceUnavailableError,
 )
 from openfga_sdk import OpenFgaClient
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+from pydantic import BaseModel, ConfigDict, SkipValidation
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api import announcing
@@ -26,7 +27,7 @@ from catalog.api import idempotency as idem
 from catalog.api.announcing import Announcer, AnnouncerDep
 from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
-from catalog.api.declared import DECLARES_PROJECTS, Author, admit_change, admit_read, author_of, refuse_what_git_declares
+from catalog.api.declared import DECLARES_PROJECTS, Author, admit_change, author_of, declares, refuse_what_git_declares
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep
 from catalog.api.pagination import ListingTokensDep, ListLimit
 from catalog.api.security import CurrentToken, actor_of, record_actor_of
@@ -85,53 +86,55 @@ async def _admins_for(client: OpenFgaClient | None, settings: FgaSettings, proje
         return []
     try:
         async with asyncio.timeout(_ADMINS_TIMEOUT_SECONDS):
-            listing = await fga_reads.list_users(
-                client,
-                relation="can_administer",
-                obj=fga_ids.project_object(project),
-                deadline_seconds=settings.fga_list_deadline_seconds,
-                retry=fga_resilience.ONE_ATTEMPT,
-            )
+            listing = await fga_reads.list_users(client, relation="can_administer", obj=fga_ids.project_object(project), retry=fga_resilience.ONE_ATTEMPT)
     except ServiceUnavailableError, TimeoutError:
         log.warning("project_admins_unavailable", extra={"project": project})
         return None
     return None if listing.truncated else listing.users
 
 
-class Tenant(BaseModel):
-    """A project's row and the warehouses that stand in it."""
+class ReadableProject(BaseModel):
+    """A project the caller may see."""
 
     model_config = ConfigDict(frozen=True)
 
     record: ProjectRecord
-    warehouses: list[ProjectWarehouse] = Field(default_factory=list)
+    #: Whether the caller reads all of it, and not only what they may see in it.
+    whole: bool
 
-    def response(self, admins: list[str] | None) -> ProjectResponse:
-        """The project as the endpoints answer it; `admins` is `None` when OpenFGA did not answer."""
-        record = self.record
+
+async def _answered(context: AuthzContext, database: Database, projects: Sequence[ReadableProject]) -> list[ProjectResponse]:
+    """Each project for the caller: all of it, or only the warehouses they may see and nobody's name.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not say which warehouses the caller may see.
+    """
+    async with database.reading() as session:
+        held = await warehouses.warehouses_of(session, [project.record.id for project in projects])
+    in_part = [warehouse.id for project in projects if not project.whole for warehouse in held.get(project.record.id, [])]
+    authz = decisions.authorization(context)
+    listed = await visible_pages.seen_by(authz, "warehouse") if in_part else None
+    judged = [fga_ids.warehouse_object(warehouse) for warehouse in in_part]
+    seen = frozenset(compress(in_part, await visible_pages.seen_among(authz, visible_pages.LISTING_RELATION, judged, among=listed)))
+
+    async def answer(project: ReadableProject) -> ProjectResponse:
+        record, whole = project.record, project.whole
+        admins = await _admins_for(context.client, context.settings, record.id) if whole else None
         return ProjectResponse(
             project=record.id,
-            warehouses=self.warehouses,
-            admins=admins or [],
-            admins_unanswered=admins is None,
+            warehouses=[ProjectWarehouse(id=w.id, bucket=w.bucket, status=w.status) for w in held.get(record.id, []) if whole or w.id in seen],
+            admins=admins,
+            admins_unanswered=whole and admins is None,
             protected=record.protected,
-            protected_by=record.protected_by,
+            protected_by=record.protected_by if whole else None,
             managed_by=GIT if record.managed_by == GIT else "self",
         )
 
-
-async def _tenants(database: Database, records: list[ProjectRecord]) -> list[Tenant]:
-    """Each project with its warehouses, read in one query."""
-    async with database.reading() as session:
-        held = await warehouses.warehouses_of(session, [record.id for record in records])
-    return [Tenant(record=record, warehouses=[_held(w) for w in held.get(record.id, [])]) for record in records]
+    # All at once, so that a slow OpenFGA costs the request one lookup's timeout and not one for each project.
+    return await asyncio.gather(*(answer(project) for project in projects))
 
 
-def _held(record: WarehouseRecord) -> ProjectWarehouse:
-    return ProjectWarehouse(id=record.id, bucket=record.bucket, status=record.status)
-
-
-@management_router.post("", response_model_exclude_none=True)
+@management_router.post("")
 async def create_project(
     *,
     context: AuthzContextDep,
@@ -167,7 +170,8 @@ async def create_project(
     record = await establish_project(
         context.settings, context.client, announcer, database=database, project_id=project_id, admin=admin, author=author_of(context.token), claim=claim
     )
-    return Tenant(record=record).response(await _admins_for(context.client, context.settings, project_id))
+    [answer] = await _answered(context, database, [ReadableProject(record=record, whole=True)])
+    return answer
 
 
 async def establish_project(
@@ -327,16 +331,15 @@ async def _sees_every_project(context: AuthzContext) -> bool:
 async def list_projects(
     *, context: AuthzContextDep, database: DatabaseDep, tokens: ListingTokensDep, limit: ListLimit, page_token: str | None = None
 ) -> ProjectListing:
-    """List the projects the caller is a member or an admin of, oldest first, a page at a time.
+    """List the projects the caller may see (`can_get_metadata`), oldest first, a page at a time.
 
-    A caller with `can_list_all_projects` on the estate gets every project. `admins` names everyone who may administer
-    the project, through roles included. It is empty with `admins_unanswered: true` when that could not be looked up, and
-    empty when authorization is off.
+    A caller with `can_list_all_projects` on the estate gets every project. Each project is answered as its own endpoint
+    answers it: whole to a member and to that caller, and to anyone else with only the warehouses they may see.
 
     A page may be short, or empty, while more projects follow: read on while the answer has a `page_token`.
     """
     authz = None if await _sees_every_project(context) else decisions.authorization(context)
-    seen = await visible_pages.seen_by(authz, context, "project", relation="member")
+    seen = await visible_pages.seen_by(authz, "project")
     among = None if seen is None else {obj.partition(":")[2] for obj in seen}
 
     async def fetch(after: ListingKey | None, size: int) -> list[tuple[ListingKey, ProjectRecord]]:
@@ -349,23 +352,23 @@ async def list_projects(
 
     page, last = await visible_pages.judged_rows(
         authz,
-        relation="member",
+        relation=visible_pages.LISTING_RELATION,
         fetch=fetch,
         objects_of=judged_on,
+        among=seen,
         after=tokens.read(_LISTING, page_token, ListingKey),
         limit=limit,
     )
-    tenants = await _tenants(database, page)
-    # All at once, so that a slow OpenFGA costs the request one lookup's timeout and not one for each project.
-    admins = await asyncio.gather(*(_admins_for(context.client, context.settings, tenant.record.id) for tenant in tenants))
-    return ProjectListing(projects=[tenant.response(held) for tenant, held in zip(tenants, admins, strict=True)], page_token=tokens.seal(_LISTING, last))
+    members = await visible_pages.seen_among(authz, "member", await judged_on(page))
+    shown = [ReadableProject(record=record, whole=member) for record, member in zip(page, members, strict=True)]
+    return ProjectListing(projects=await _answered(context, database, shown), page_token=tokens.seal(_LISTING, last))
 
 
-async def readable_project(project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectRecord:
+async def readable_project(project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ReadableProject:
     """The project, for a caller who may see it.
 
-    That is a member or an admin of it, a caller with `can_list_all_projects` on the estate or, while git declares it, one
-    with `can_declare_projects`.
+    A member or an admin of it reads it whole, and so do a caller with `can_list_all_projects` on the estate and, while git
+    declares it, one with `can_declare_projects`. Anyone else who holds `can_get_metadata` on it reads it in part.
 
     Raises:
         InvalidInputError: The id is malformed.
@@ -374,27 +377,35 @@ async def readable_project(project_id: str, context: AuthzContextDep, database: 
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
     obj = fga_ids.project_object(project_id)
-    doors = [decisions.Right(relation="can_list_all_projects", obj=context.settings.fga_root_object), decisions.Right(relation="member", obj=obj)]
-    standing = partial(hierarchy.standing_project, database, project_id)
-    try:
-        await admit_read(context, obj=obj, doors=doors, verb=DECLARES_PROJECTS, standing=standing)
-    except PermissionDeniedError as exc:
-        raise ProjectNotFoundError(f"project not found: {project_id}") from exc
-    if (record := await standing()) is None:
+    to_all_of_it = [decisions.Right(relation="can_list_all_projects", obj=context.settings.fga_root_object), decisions.Right(relation="member", obj=obj)]
+    to_part_of_it = decisions.Right(relation=visible_pages.LISTING_RELATION, obj=obj)
+    authz = decisions.authorization(context)
+    whole = authz is None or await decisions.holds_any(authz.client, user=authz.subject, doors=to_all_of_it)
+    record = await hierarchy.standing_project(database, project_id)
+    if authz is not None and not whole:
+        whole = record is not None and record.managed_by == GIT and await declares(context, verb=DECLARES_PROJECTS)
+        if not whole and not await decisions.holds_any(authz.client, user=authz.subject, doors=[to_part_of_it]):
+            refusal = decisions.refusal_of_any(user=authz.subject, doors=[*to_all_of_it, to_part_of_it], about=obj)
+            raise ProjectNotFoundError(f"project not found: {project_id}") from refusal
+    if record is None:
         raise ProjectNotFoundError(f"project not found: {project_id}")
-    return record
+    return ReadableProject(record=record, whole=whole)
 
 
 @management_router.get("/{project_id}")
-async def get_project(*, record: Annotated[ProjectRecord, Depends(readable_project)], context: AuthzContextDep, database: DatabaseDep) -> ProjectResponse:
+async def get_project(*, project: Annotated[ReadableProject, Depends(readable_project)], context: AuthzContextDep, database: DatabaseDep) -> ProjectResponse:
     """Describe one project, with its warehouses and its admins.
 
-    Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
-    git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
-    does not exist.
+    Answered whole to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A
+    project git declares is also answered whole to a caller with `can_declare_projects`. `admins` then names everyone who may
+    administer the project, through roles included. It is null with `admins_unanswered: true` when that could not be looked
+    up, and empty when authorization is off.
+
+    Anyone else who may see something in the project (`can_get_metadata`) is answered the warehouses they may see, with
+    `admins` and `protected_by` null. A caller who sees nothing in it gets 404, as for a project that does not exist.
     """
-    (tenant,) = await _tenants(database, [record])
-    return tenant.response(await _admins_for(context.client, context.settings, record.id))
+    [answer] = await _answered(context, database, [project])
+    return answer
 
 
 async def administered_project(project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectRecord:
@@ -462,7 +473,7 @@ async def project_to_delete(project_id: str, context: AuthzContextDep, database:
     return record
 
 
-@management_router.post("/{project_id}/release", response_model_exclude_none=True)
+@management_router.post("/{project_id}/release")
 async def release_project(record: Annotated[ProjectRecord, Depends(administered_project)], context: AuthzContextDep, database: DatabaseDep) -> ProjectResponse:
     """Stop a project from being declared in git, so that its own admins manage it again.
 
@@ -487,8 +498,8 @@ async def release_project(record: Annotated[ProjectRecord, Depends(administered_
             raise ProjectNotFoundError(f"project not found: {record.id}")
         log.info("project_released", extra={"project": record.id, "by": caller_subject(context.token)})
         record = released
-    (tenant,) = await _tenants(database, [record])
-    return tenant.response(await _admins_for(context.client, context.settings, record.id))
+    [answer] = await _answered(context, database, [ReadableProject(record=record, whole=True)])
+    return answer
 
 
 @management_router.post("/{project_id}/protection", response_model_exclude_none=True)

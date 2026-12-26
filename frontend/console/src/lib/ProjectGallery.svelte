@@ -89,13 +89,11 @@
 			{estateAdmin ? 'Every project in the estate.' : 'The projects you can reach.'}
 		</PageHead>
 
-		{#if failed.length > 0}
+		{#if failed !== null}
 			<Alert.Root variant="destructive" data-testid="projects-failed">
 				<Alert.Title>
-					{#each failed as f (f.listing)}
-						The {f.listing} listing did not answer: {f.reason}.
-					{/each}
-					The projects shown may not be all you can reach.
+					The projects listing did not answer: {failed}. The projects shown may not be all you can
+					reach.
 				</Alert.Title>
 				<Alert.Description>
 					<Button size="sm" variant="secondary" onclick={() => reach?.retry()}>Try again</Button>
@@ -168,9 +166,9 @@
 			</div>
 		{:else}
 			<Empty.Root variant="outline" {@attach emptyEnter}>
-				{#if signedIn && failed.length > 0}
+				{#if signedIn && failed !== null}
 					<Empty.Description>
-						Which projects you can reach is not known while a listing does not answer.
+						Which projects you can reach is not known while the listing does not answer.
 					</Empty.Description>
 				{:else if signedIn}
 					<Empty.Description>

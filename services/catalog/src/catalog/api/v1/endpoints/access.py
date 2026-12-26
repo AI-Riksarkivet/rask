@@ -138,15 +138,14 @@ async def _access_list(context: AuthzContext, *, resolver: Resolver, fga_type: s
     try:
         # A TaskGroup cancels the siblings of a failed question, so no retry loop outlives the refused request.
         async with asyncio.TaskGroup() as group:
-            deadline = context.settings.fga_list_deadline_seconds
-            tasks = [group.create_task(fga_reads.list_users(client, relation=r, obj=obj, deadline_seconds=deadline)) for r in relations]
+            tasks = [group.create_task(fga_reads.list_users(client, relation=r, obj=obj)) for r in relations]
     except* ServiceUnavailableError as outage:
         # The gate has audited an allow already, which alone would read as a completed disclosure.
         audit(AuditAction.ACCESS_REVIEW, AuditOutcome.FAILURE, subject=subject, resource=obj, reason="authz_unavailable")
         raise outage.exceptions[0] from None
     audit(AuditAction.ACCESS_REVIEW, AuditOutcome.SUCCESS, subject=subject, resource=obj)
     grants = [
-        RelationGrants(relation=relation, users=(listing := task.result()).users, truncated=listing.truncated)
+        RelationGrants(relation=relation, users=(listing := task.result()).users, truncated=listing.truncated, also_held_beneath=listing.also_held_beneath)
         for relation, task in zip(relations, tasks, strict=True)
     ]
     if any(g.truncated for g in grants):
@@ -181,9 +180,10 @@ async def list_namespace_access(
     """List who may do what on the namespace: the subjects holding each `can_*` action.
 
     Requires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.
-    `truncated` is true where an action's list may be missing holders. Refused with 404 (code 1) for no such namespace or
-    one the caller cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is
-    off, and 503 when the authorization service does not answer.
+    `truncated` is true where an action's list may be missing holders. Whoever holds a grant on something inside the
+    namespace sees it too and is not listed, which `also_held_beneath` says on `can_get_metadata`. Refused with 404
+    (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller sees nothing above
+    it, 406 where authorization is off, and 503 when the authorization service does not answer.
     """
     return await _access_list(context, resolver=resolver, fga_type="namespace", id=id)
 
@@ -228,8 +228,9 @@ async def list_warehouse_access(
     """List who may do what on the warehouse: the subjects holding each `can_*` action.
 
     Requires `can_read_assignments`. Counts what is held through a role or through the project. `truncated` is true where
-    an action's list may be missing holders. Refused with 406 where authorization is off, and 503 when the
-    authorization service does not answer.
+    an action's list may be missing holders. Whoever holds a grant on something inside the warehouse sees it too and is
+    not listed, which `also_held_beneath` says on `can_get_metadata`. Refused with 406 where authorization is off, and
+    503 when the authorization service does not answer.
     """
     return await _access_list(context, resolver=resolver, fga_type="warehouse", id=id)
 
@@ -244,8 +245,9 @@ async def list_project_access(
     """List who may do what on the project: the subjects holding each `can_*` action.
 
     Requires `can_read_assignments`, which the project's security admins hold. Counts what is held through a role.
-    `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is
-    off, and 503 when the authorization service does not answer.
+    `truncated` is true where an action's list may be missing holders. Whoever holds a grant on something inside the
+    project sees it too and is not listed, which `also_held_beneath` says on `can_get_metadata`. Refused with 406 where
+    authorization is off, and 503 when the authorization service does not answer.
     """
     return await _access_list(context, resolver=resolver, fga_type="project", id=id)
 
@@ -287,7 +289,7 @@ _ASSIGNMENTS_READ_BY: Final[frozendict[str, str]] = frozendict(
 #: What a caller must hold on each object to be shown its own grants there. A registrar, maintainer, tagger or classifier
 #: may hold a grant on an object it cannot see, and is not told its name.
 _SEEN_BY: Final[frozendict[str, str]] = frozendict(
-    {"project": "member", "role": "can_read", "warehouse": "can_get_metadata", "namespace": "can_get_metadata", "table": "can_get_metadata"}
+    {"project": "can_get_metadata", "role": "can_read", "warehouse": "can_get_metadata", "namespace": "can_get_metadata", "table": "can_get_metadata"}
 )
 
 
@@ -386,7 +388,7 @@ async def list_project_grants(
 ) -> ScopedGrantPage:
     """List what one subject was granted on the project, its roles and warehouses, and every namespace and table in them.
 
-    The subject is the caller unless `user` names another. To ask about yourself you must be a `member` of the project,
+    The subject is the caller unless `user` names another. To ask about yourself requires `can_get_metadata` on the project,
     and you are shown your grants on the objects you can see. To ask about anybody else requires `can_read_assignments` on
     the project, and shows their grants only on objects where you hold that permission too: a security admin of the
     project does not hold it on the warehouses, namespaces and tables by that role. Refused with 400 (code 13) for a
@@ -398,8 +400,8 @@ async def list_project_grants(
         raise UnauthenticatedError("the grant listing needs an authenticated caller")
     caller = fga_ids.user_object(context.token.subject)
     subject = caller if user is None else fga_ids.grantee_object(user)
-    gate = "member" if subject == caller else "can_read_assignments"
-    await door_gates.require_relation(context, relation=gate, obj=fga_ids.project_object(id))
+    judged_by = _SEEN_BY if subject == caller else _ASSIGNMENTS_READ_BY
+    await door_gates.require_relation(context, relation=judged_by["project"], obj=fga_ids.project_object(id))
     scope = await scoped_grants.for_project(database, id)
     return await _grants_in(
         context,
@@ -412,7 +414,7 @@ async def list_project_grants(
             kind=kind,
             limit=limit,
             page_token=page_token,
-            judged_by=_SEEN_BY if subject == caller else _ASSIGNMENTS_READ_BY,
+            judged_by=judged_by,
         ),
     )
 
@@ -739,12 +741,11 @@ async def list_my_project_permissions(
 ) -> MyPermissionsResponse:
     """Tell the caller which `can_*` actions it holds on the project.
 
-    Requires `member`, so a 200 also says that the caller belongs to the project, and `can_administer` that it administers
-    it. Anybody else is refused with 403 (code 15), whether or not the project exists. Refused with 406 where
-    authorization is off, and 503 when the authorization service does not answer.
+    Requires `can_get_metadata`, which whoever may see something in the project holds. Anybody else is refused with 403
+    (code 15), whether or not the project exists. Refused with 406 where authorization is off, and 503 when the
+    authorization service does not answer.
     """
-    # A project has no `can_get_metadata`, and OpenFGA refuses a relation the type lacks, which would read as an outage.
-    await door_gates.require_relation(context, relation="member", obj=fga_ids.project_object(id))
+    await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.project_object(id))
     return await _my_permissions(context, resolver=resolver, fga_type="project", id=id)
 
 
@@ -1281,11 +1282,9 @@ async def list_my_classification_permissions(
     return await _my_permissions(context, resolver=resolver, fga_type="classification", id=id)
 
 
-#: The relation that shows each kind of object to its holder. Holding an action does not imply it: a table's maintainer
-#: holds `can_maintain` and not `can_get_metadata`.
-_VISIBLE_BY: Final[frozendict[str, str]] = frozendict(
-    {"table": "can_get_metadata", "namespace": "can_get_metadata", "warehouse": "can_get_metadata", "classification": "can_get_metadata", "project": "member"}
-)
+#: The relation that shows an object to its holder. Holding an action does not imply it: a table's maintainer holds
+#: `can_maintain` and not `can_get_metadata`.
+_VISIBLE_BY: Final = "can_get_metadata"
 
 
 def _asked_segments(item: SelfViewItem) -> list[str]:
@@ -1327,7 +1326,7 @@ async def list_my_permissions(*, context: AuthzContextDep, resolver: ResolverDep
 
     An item names a table or namespace by its name, with its `uuid` to ask about a dropped one, or a warehouse, project or
     classification label by its id, and the actions to answer: all of them when it names none. Each action is false on an
-    object you may not see (`can_get_metadata`, or `member` of a project) and on a name or uuid the catalog records no
+    object you may not see (`can_get_metadata`) and on a name or uuid the catalog records no
     object under, so the answer does not tell the two apart. An action answered true can still be refused for the state of
     the object: a deactivated warehouse refuses everything beneath it but a revoke of access.
 
@@ -1347,8 +1346,8 @@ async def list_my_permissions(*, context: AuthzContextDep, resolver: ResolverDep
         if item.uuid is not None and item.kind not in UUID_KEYED:
             raise InvalidInputError(f"a uuid names a table or a namespace, and {item.id!r} is asked as a {item.kind}")
         asked.append(tuple(item.relations) if item.relations is not None else defined)
-    # Each object's visibility is asked too, so it counts: the limit is what OpenFGA is asked in one wave of batches.
-    pairs = sum(len({*relations, _VISIBLE_BY[item.kind]}) for item, relations in zip(body.items, asked, strict=True))
+    # Each object's visibility is asked too, so it counts: the limit is the most checks one request sends at once.
+    pairs = sum(len({*relations, _VISIBLE_BY}) for relations in asked)
     if pairs > MOST_SELF_VIEW_QUESTIONS:
         raise InvalidInputError(
             f"the items ask {pairs} (relation, object) pairs, each object's visibility among them; one request asks at most {MOST_SELF_VIEW_QUESTIONS}"
@@ -1361,9 +1360,7 @@ async def list_my_permissions(*, context: AuthzContextDep, resolver: ResolverDep
     await resolver.read_settled_tables([segments for item, segments in zip(body.items, named_as, strict=True) if item.kind == "table"])
     objects = [await _asked_object(resolver, item, segments) for item, segments in zip(body.items, named_as, strict=True)]
     subject = fga_ids.user_object(context.token.subject)
-    questions = [
-        _SelfQuestion(obj=obj, relations=relations, visible_by=_VISIBLE_BY[item.kind]) for item, obj, relations in zip(body.items, objects, asked, strict=True)
-    ]
+    questions = [_SelfQuestion(obj=obj, relations=relations, visible_by=_VISIBLE_BY) for obj, relations in zip(objects, asked, strict=True)]
     verdicts = await _permissions_of(client, subject, questions)
     return MyPermissionsBatchResponse(
         results=[
@@ -1393,7 +1390,8 @@ async def _access_graph(context: AuthzContext, *, resolver: Resolver, fga_type: 
     nodes: dict[str, GraphNode] = {obj: _graph_node(obj)}
     edges: list[GraphEdge] = []
     for t in tuples:
-        if t.relation in scoped_grants.HELD_BY_NOBODY:
+        # A `child` tuple names something inside the object, which neither holds a grant on it nor contains it.
+        if t.relation in scoped_grants.HELD_BY_NOBODY or t.relation == "child":
             continue
         nodes.setdefault(t.user, _graph_node(t.user))
         # A container's tuple names the container as its user, so that edge is drawn from the object to it.

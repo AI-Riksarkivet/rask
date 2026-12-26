@@ -114,7 +114,8 @@ export interface paths {
          *
          *     Requires `can_administer_authz` on the estate. `user_type` and `user_relation` choose the kind of subject listed, such as
          *     `user`, or `role` with `assignee`. A table or namespace may be given by its name or its uuid. `truncated` is true when the
-         *     answer may be missing subjects.
+         *     answer may be missing subjects. `also_held_beneath` is true when whoever holds a grant on something inside the object
+         *     holds the relation too, and is not listed.
          *
          *     Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
          *     its name does not exist.
@@ -163,7 +164,7 @@ export interface paths {
          *
          *     An item names a table or namespace by its name, with its `uuid` to ask about a dropped one, or a warehouse, project or
          *     classification label by its id, and the actions to answer: all of them when it names none. Each action is false on an
-         *     object you may not see (`can_get_metadata`, or `member` of a project) and on a name or uuid the catalog records no
+         *     object you may not see (`can_get_metadata`) and on a name or uuid the catalog records no
          *     object under, so the answer does not tell the two apart. An action answered true can still be refused for the state of
          *     the object: a deactivated warehouse refuses everything beneath it but a revoke of access.
          *
@@ -268,8 +269,8 @@ export interface paths {
          *     Refused with 400 for a type or relation the model does not define, a `can_*` permission, which is derived and
          *     cannot be stored, a subject the relation cannot name, or a condition the relation does not take or that lacks a
          *     parameter. Refused with 400 too for a role of a project on anything that is not that project's, the estate included,
-         *     because the project's own managers decide who is in the role, for a `project` relation that moves a role or a
-         *     warehouse to another project, and for a role nested in itself or in a chain of more than 10 roles. Refused with 404 when
+         *     because the project's own managers decide who is in the role, for a `project` or `child` relation that ties a role or
+         *     a warehouse to a project it is not in, and for a role nested in itself or in a chain of more than 10 roles. Refused with 404 when
          *     the `object` does not exist, and with 400 when the `user` is a role that does not exist; with 409 when the project or
          *     warehouse is being deleted; and with 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
          *     for itself, and for the estate role `operator`, which only git may name.
@@ -629,7 +630,8 @@ export interface paths {
          * Get Grant Census
          * @description How many grants each object holds, by object type, the deployment's own root objects left out.
          *
-         *     `parents` and `named_by` are the two halves of the link between each table or namespace and its container.
+         *     `parents` and `named_by` are the two halves of the link between each table, namespace or warehouse and its container.
+         *     A project's `child` tuples give nobody a right and are left out of its count.
          *
          *     The count is whole: grants that cannot all be read within the request deadline (300 s by default) are answered 503
          *     (code 17). `enabled` is false when the catalog runs with authorization off, and nothing was counted. Asks
@@ -713,10 +715,11 @@ export interface paths {
         put?: never;
         /**
          * Rebuild Warehouse Tenancy
-         * @description Write the edge from each named warehouse to the project it belongs to, `project:<p> project warehouse:<id>`.
+         * @description Write the link between each named warehouse and the project it belongs to.
          *
-         *     A warehouse that does not exist is answered in `unjustified` with the reason. Asks `can_reconcile_grants` on the
-         *     estate root.
+         *     The link is `project:<p> project warehouse:<id>` and `warehouse:<id> child project:<p>`. Both are written, whichever
+         *     was missing. A warehouse that does not exist is answered in `unjustified` with the reason. Asks
+         *     `can_reconcile_grants` on the estate root.
          */
         post: operations["RebuildWarehouseTenancy"];
         delete?: never;
@@ -901,9 +904,10 @@ export interface paths {
          * @description List who may do what on the namespace: the subjects holding each `can_*` action.
          *
          *     Requires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.
-         *     `truncated` is true where an action's list may be missing holders. Refused with 404 (code 1) for no such namespace or
-         *     one the caller cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is
-         *     off, and 503 when the authorization service does not answer.
+         *     `truncated` is true where an action's list may be missing holders. Whoever holds a grant on something inside the
+         *     namespace sees it too and is not listed, which `also_held_beneath` says on `can_get_metadata`. Refused with 404
+         *     (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller sees nothing above
+         *     it, 406 where authorization is off, and 503 when the authorization service does not answer.
          */
         post: operations["ListNamespaceAccess"];
         delete?: never;
@@ -1274,13 +1278,17 @@ export interface paths {
         put?: never;
         /**
          * Get Principal Names
-         * @description The name and email behind each principal key, where the caller may already see that key.
+         * @description The name and email behind each principal key the caller may see.
          *
-         *     A caller may see itself, the assignees and owners of roles in a project where it holds `can_list_roles`, and the members
-         *     of a project where it holds `can_read_assignments`. An estate admin may see everybody.
+         *     A caller may see itself, the assignees and owners of roles in a project where it holds `can_list_roles`, the members
+         *     of a project where it holds `can_read_assignments`, and whoever committed to a table it may read (`can_read_data`), on
+         *     any branch. An estate admin may see everybody.
          *
          *     A key the caller may not see is answered like an unknown one, with no name and no email. A machine has neither, and a
          *     person has them only after calling `GET /management/v1/me`. A malformed key is refused with 400.
+         *
+         *     For a caller who reads more tables than OpenFGA lists, `complete` can be false because a hidden key wrote many tables,
+         *     which it never is for an unknown key.
          */
         post: operations["GetPrincipalNames"];
         delete?: never;
@@ -1396,11 +1404,10 @@ export interface paths {
         };
         /**
          * List Projects
-         * @description List the projects the caller is a member or an admin of, oldest first, a page at a time.
+         * @description List the projects the caller may see (`can_get_metadata`), oldest first, a page at a time.
          *
-         *     A caller with `can_list_all_projects` on the estate gets every project. `admins` names everyone who may administer
-         *     the project, through roles included. It is empty with `admins_unanswered: true` when that could not be looked up, and
-         *     empty when authorization is off.
+         *     A caller with `can_list_all_projects` on the estate gets every project. Each project is answered as its own endpoint
+         *     answers it: whole to a member and to that caller, and to anyone else with only the warehouses they may see.
          *
          *     A page may be short, or empty, while more projects follow: read on while the answer has a `page_token`.
          */
@@ -1544,8 +1551,9 @@ export interface paths {
          * @description List who may do what on the project: the subjects holding each `can_*` action.
          *
          *     Requires `can_read_assignments`, which the project's security admins hold. Counts what is held through a role.
-         *     `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is
-         *     off, and 503 when the authorization service does not answer.
+         *     `truncated` is true where an action's list may be missing holders. Whoever holds a grant on something inside the
+         *     project sees it too and is not listed, which `also_held_beneath` says on `can_get_metadata`. Refused with 406 where
+         *     authorization is off, and 503 when the authorization service does not answer.
          */
         post: operations["ListProjectAccess"];
         delete?: never;
@@ -1567,9 +1575,9 @@ export interface paths {
          * List My Project Permissions
          * @description Tell the caller which `can_*` actions it holds on the project.
          *
-         *     Requires `member`, so a 200 also says that the caller belongs to the project, and `can_administer` that it administers
-         *     it. Anybody else is refused with 403 (code 15), whether or not the project exists. Refused with 406 where
-         *     authorization is off, and 503 when the authorization service does not answer.
+         *     Requires `can_get_metadata`, which whoever may see something in the project holds. Anybody else is refused with 403
+         *     (code 15), whether or not the project exists. Refused with 406 where authorization is off, and 503 when the
+         *     authorization service does not answer.
          */
         post: operations["ListMyProjectPermissions"];
         delete?: never;
@@ -1615,7 +1623,7 @@ export interface paths {
          * List Project Grants
          * @description List what one subject was granted on the project, its roles and warehouses, and every namespace and table in them.
          *
-         *     The subject is the caller unless `user` names another. To ask about yourself you must be a `member` of the project,
+         *     The subject is the caller unless `user` names another. To ask about yourself requires `can_get_metadata` on the project,
          *     and you are shown your grants on the objects you can see. To ask about anybody else requires `can_read_assignments` on
          *     the project, and shows their grants only on objects where you hold that permission too: a security admin of the
          *     project does not hold it on the warehouses, namespaces and tables by that role. Refused with 400 (code 13) for a
@@ -1692,9 +1700,10 @@ export interface paths {
          * List Labelled Objects
          * @description The project's labelled tables and namespaces with their labels, a page at a time.
          *
-         *     Open to a member of the project and to whoever may list every project; anyone else is answered 404. An object is
-         *     listed when the caller holds `can_get_metadata` on it, under its current name. One in the trash is not listed. A page
-         *     may be short, or empty, while more objects follow: read on while the answer has a `page_token`.
+         *     Open to whoever may see something in the project (`can_get_metadata`) and to whoever may list every project; anyone else
+         *     is answered 404. An object is listed when the caller holds `can_get_metadata` on it, under its current name. One in the
+         *     trash is not listed. A label the project does not define answers an empty list. A page may be short, or empty, while
+         *     more objects follow: read on while the answer has a `page_token`.
          */
         get: operations["ListLabelledObjects"];
         put?: never;
@@ -1763,9 +1772,13 @@ export interface paths {
          * Get Project
          * @description Describe one project, with its warehouses and its admins.
          *
-         *     Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
-         *     git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
-         *     does not exist.
+         *     Answered whole to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A
+         *     project git declares is also answered whole to a caller with `can_declare_projects`. `admins` then names everyone who may
+         *     administer the project, through roles included. It is null with `admins_unanswered: true` when that could not be looked
+         *     up, and empty when authorization is off.
+         *
+         *     Anyone else who may see something in the project (`can_get_metadata`) is answered the warehouses they may see, with
+         *     `admins` and `protected_by` null. A caller who sees nothing in it gets 404, as for a project that does not exist.
          */
         get: operations["GetProject"];
         put?: never;
@@ -1806,8 +1819,9 @@ export interface paths {
          *
          *     Answered to the callers who may read the project; anyone else gets 404, as for a project that does not exist. A
          *     commit is listed to a caller with `can_get_metadata` on its table, those of a dropped table included until its drop is
-         *     released, which revokes every grant on it. `complete` is false when one on this page was left out. A table whose drop was
-         *     released, or that was deregistered or removed with its warehouse, is not listed and does not make a page incomplete.
+         *     released, which revokes every grant on it. `complete` is false when one on this page was left out, and always for a
+         *     caller who reads only part of the project. A table whose drop was released, or that was deregistered or removed with its
+         *     warehouse, is not listed and does not make a page incomplete.
          *
          *     A page may be short, or empty, while more commits follow: read on while the answer has a `page_token`.
          */
@@ -3219,8 +3233,9 @@ export interface paths {
          * @description List who may do what on the warehouse: the subjects holding each `can_*` action.
          *
          *     Requires `can_read_assignments`. Counts what is held through a role or through the project. `truncated` is true where
-         *     an action's list may be missing holders. Refused with 406 where authorization is off, and 503 when the
-         *     authorization service does not answer.
+         *     an action's list may be missing holders. Whoever holds a grant on something inside the warehouse sees it too and is
+         *     not listed, which `also_held_beneath` says on `can_get_metadata`. Refused with 406 where authorization is off, and
+         *     503 when the authorization service does not answer.
          */
         post: operations["ListWarehouseAccess"];
         delete?: never;
@@ -5353,9 +5368,12 @@ export interface components {
          * AccessListUsersResponse
          * @description Everyone who holds the relation, directly, through a role or through a parent object; `*` stands for everyone.
          *
-         *     `truncated` is true when there may be more than the answer lists.
+         *     `truncated` is true when there may be more than the answer lists. `also_held_beneath` is true when whoever holds a
+         *     grant on something inside the object holds the relation too, and is not listed.
          */
         AccessListUsersResponse: {
+            /** Also Held Beneath */
+            also_held_beneath: boolean;
             /** Name */
             name?: string | null;
             /** Object */
@@ -8613,8 +8631,6 @@ export interface components {
             parents?: {
                 [key: string]: string[];
             } | null;
-            /** Tenanted Warehouses */
-            tenanted_warehouses?: string[] | null;
         };
         /** @enum {string} */
         GrantKind: "project" | "role" | "warehouse" | "namespace" | "table";
@@ -9539,8 +9555,7 @@ export interface components {
          * MyPermissionsBatchRequest
          * @description The objects the caller asks its own permissions on, at most 1,000 pairs of object and action.
          *
-         *     Whether the caller may see an object counts as one more pair for it, unless the item asks that action itself
-         *     (`can_get_metadata`, or `member` on a project).
+         *     Whether the caller may see an object (`can_get_metadata`) counts as one more pair for it, unless the item asks that itself.
          */
         MyPermissionsBatchRequest: {
             /** Items */
@@ -9881,8 +9896,8 @@ export interface components {
          * PrincipalNames
          * @description An answer for each key, in the order asked.
          *
-         *     `complete` is false when the caller's projects could not all be found and checked, so a name it may see can be missing.
-         *     With fewer keys, more projects are checked.
+         *     `complete` is false when the caller's projects, or the tables the keys wrote, could not all be found and checked, so a
+         *     name it may see can be missing. With fewer keys, more of each are checked.
          */
         PrincipalNames: {
             /** Complete */
@@ -10074,11 +10089,11 @@ export interface components {
         };
         /**
          * ProjectResponse
-         * @description A project, its warehouses and its admins.
+         * @description A project, and its warehouses and admins as far as the caller may see them.
          */
         ProjectResponse: {
             /** Admins */
-            admins: string[];
+            admins: string[] | null;
             /**
              * Admins Unanswered
              * @default false
@@ -10483,6 +10498,11 @@ export interface components {
          * @description One action and every user who may perform it; `*` stands for everyone.
          */
         RelationGrants: {
+            /**
+             * Also Held Beneath
+             * @default false
+             */
+            also_held_beneath?: boolean;
             /** Relation */
             relation: string;
             /**
@@ -11072,7 +11092,7 @@ export interface components {
         };
         /**
          * TenancyRebuildRequest
-         * @description The ids of warehouses that lack the edge to their project.
+         * @description The ids of warehouses that lack the link to their project, or a half of it.
          */
         TenancyRebuildRequest: {
             /** Warehouses */
@@ -11080,7 +11100,7 @@ export interface components {
         };
         /**
          * TenancyRebuildResponse
-         * @description The edges written, each `project:<p> project warehouse:<id>`, and the warehouses whose record justifies none, with why.
+         * @description The tuples written, each `<user> <relation> <object>`, and the warehouses whose record justifies none, with why.
          */
         TenancyRebuildResponse: {
             /** Unjustified */

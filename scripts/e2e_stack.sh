@@ -303,6 +303,7 @@ forward "$RELEASE-catalog" 2333:2333 /tmp/pf-cat.log
 forward "$RELEASE-rustfs" 9900:9000 /tmp/pf-rfs.log
 forward "$RELEASE-dex" 5556:5556 /tmp/pf-dex.log
 forward "$RELEASE-openfga" 8081:8080 /tmp/pf-fga.log
+forward "$RELEASE-console" 3000:3000 /tmp/pf-console.log
 forward rask-nats 4222:4222 /tmp/pf-nats.log
 # No drill restarts the telemetry store, so a plain forward does.
 kubectl -n observability port-forward svc/greptimedb 24000:4000 >>/tmp/pf-greptime.log 2>&1 & PF_PIDS+=($!)
@@ -430,6 +431,8 @@ runs() { [ "$SESSIONS" = all ] || [ "$SESSIONS" = "$1" ]; }
 if runs lane; then
   "${PYTEST[@]}" tests/e2e-py -m "not phase1 and not nats_auth and not rustfs_provisioning and not edge and not cleanup" \
     || failed+=("the lane's suites")
+  # Two people share a table in a real browser. It needs `make install`, and once `bunx playwright install chromium`.
+  (cd frontend/console && bunx playwright test --config playwright.live.config.ts) || failed+=("the console in a browser")
 fi
 
 # Phase 1's acceptance: one run of a client's pipeline and every criterion read off it. The drills (`--chaos`) each take a

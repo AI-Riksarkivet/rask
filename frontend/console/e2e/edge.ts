@@ -3,7 +3,8 @@
 // not reliable on Bun's `node:http`.
 //
 //   PORT                 the origin the browser uses; `serve.ts` listens on PORT + 1000
-//   CATALOG_API          the mock catalog
+//   CONSOLE              a console that already runs, in place of that `serve.ts`
+//   CATALOG_API          the mock catalog, or an installed one
 //   OIDC_MOCK            the mock issuer, which reads this origin's host from `x-forwarded-host`
 //   CONSOLE_CONFIG_FILE  passed on to `serve.ts`; without it `/config.json` is a 404 and the console does not start
 
@@ -17,42 +18,49 @@ const routes: { prefix: string; target: string | undefined }[] = [
 	{ prefix: '/oidc', target: env.OIDC_MOCK },
 ];
 
-const inner = Bun.spawn(['bun', 'serve.ts'], {
-	cwd: new URL('..', import.meta.url).pathname,
-	env: { ...process.env, PORT: String(INNER) },
-	stdout: 'inherit',
-	stderr: 'inherit',
-});
-// Otherwise `serve.ts` would keep its port after a stopped run, and the next run could not start.
-process.on('exit', () => inner.kill());
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
-	process.on(signal, () => {
-		inner.kill();
-		process.exit(0);
+/** Starts `serve.ts`, and answers its address once it serves. */
+async function serveHere(): Promise<string> {
+	const inner = Bun.spawn(['bun', 'serve.ts'], {
+		cwd: new URL('..', import.meta.url).pathname,
+		env: { ...process.env, PORT: String(INNER) },
+		stdout: 'inherit',
+		stderr: 'inherit',
 	});
+	// Otherwise `serve.ts` would keep its port after a stopped run, and the next run could not start.
+	process.on('exit', () => inner.kill());
+	for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+		process.on(signal, () => {
+			inner.kill();
+			process.exit(0);
+		});
+	}
+	const address = `http://127.0.0.1:${INNER}`;
+	for (let tries = 0; tries <= 100; tries++) {
+		const up = await fetch(`${address}/`).then(
+			(r) => r.ok,
+			() => false,
+		);
+		if (up) return address;
+		await Bun.sleep(50);
+	}
+	throw new Error('serve.ts did not start');
 }
-for (let tries = 0; ; tries++) {
-	const up = await fetch(`http://127.0.0.1:${INNER}/`).then(
-		(r) => r.ok,
-		() => false,
-	);
-	if (up) break;
-	if (tries > 100) throw new Error('serve.ts did not start');
-	await Bun.sleep(50);
-}
+const served = env.CONSOLE ?? (await serveHere());
 
 /** What describes the connection to the upstream and not the answer. */
 const DROPPED = ['transfer-encoding', 'connection'];
 
 Bun.serve({
 	port: PORT,
+	// In seconds. An installed catalog may take longer to answer than the 10 that Bun allows by default.
+	idleTimeout: 120,
 	async fetch(req) {
 		const url = new URL(req.url);
 		const match = routes.find(
 			(r) => r.target && (url.pathname === r.prefix || url.pathname.startsWith(`${r.prefix}/`)),
 		);
 		const path = match ? url.pathname.slice(match.prefix.length) || '/' : url.pathname;
-		const base = match ? match.target! : `http://127.0.0.1:${INNER}`;
+		const base = match ? match.target! : served;
 		const headers = new Headers(req.headers);
 		headers.set('x-forwarded-host', url.host);
 		headers.delete('host');
@@ -75,4 +83,4 @@ Bun.serve({
 	},
 });
 
-console.log(`e2e edge on :${PORT} (console on :${INNER})`);
+console.log(`e2e edge on :${PORT} (console on ${served})`);

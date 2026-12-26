@@ -15,7 +15,7 @@
 	const reach = $derived(me === null ? null : readReachable(me));
 	const state = $derived(reach?.state ?? null);
 	const projects = $derived(state?.kind === 'read' ? state.projects.map((p) => p.project) : []);
-	const failed = $derived(state?.kind === 'read' ? state.failed : []);
+	const failed = $derived(state?.kind === 'read' ? state.failed : null);
 </script>
 
 <Sidebar.Menu>
@@ -61,16 +61,14 @@
 				{:else}
 					{#if state?.kind === 'pending'}
 						<DropdownMenu.Item disabled>Loading…</DropdownMenu.Item>
-					{:else if state !== null && failed.length === 0}
+					{:else if state !== null && failed === null}
 						<DropdownMenu.Item disabled>No project you can reach</DropdownMenu.Item>
 					{/if}
 				{/each}
-				{#each failed as f (f.listing)}
+				{#if failed !== null}
 					<DropdownMenu.Item disabled data-testid="switcher-failed">
-						The {f.listing} listing did not answer: {f.reason}.
+						The projects listing did not answer: {failed}.
 					</DropdownMenu.Item>
-				{/each}
-				{#if failed.length > 0}
 					<DropdownMenu.Item onSelect={() => reach?.retry()}>Try again</DropdownMenu.Item>
 				{/if}
 				<DropdownMenu.Separator />

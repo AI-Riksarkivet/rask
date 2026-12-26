@@ -11,8 +11,9 @@ import psycopg
 import pytest
 from psycopg import sql
 
-from catalog.core.config import get_settings
 from lakehouse.governed.audit import AUDIT_LOGGER
+from lakehouse.governed.fga_resilience import expect_list_deadline
+from tests.app_state import app_of
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.postgres_server import ROLES, PostgresDatabase
 
@@ -45,14 +46,15 @@ def _seen_long_ago(database: PostgresDatabase, principal: str) -> None:
         )
 
 
-def test_a_profile_is_written_from_the_callers_own_verified_token_at_most_once_a_quarter_hour(
+def test_a_profile_is_written_from_the_callers_own_verified_token_and_changed_at_most_once_a_quarter_hour(
     administered: tuple[Any, ControlEmitterDouble],  # noqa: ANN401 — the conftest's GovernedCatalog
     dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
     catalog_database: PostgresDatabase,
 ) -> None:
     """The name is `name`, else `given_name` and `family_name`, else `preferred_username`, and `email` counts only where
     `email_verified` is true. A claim holding a character that cannot be shown as written is left out. A client signed in
-    for itself is a machine and has no name, whatever its token says."""
+    for itself is a machine and has no name, whatever its token says. A name nobody knew yet is found at once, while the
+    email the same token changes waits, and an offboarded principal's row is not written for the name it lacks."""
     catalog, _ = administered
     signed_in = {
         "alice": {"name": "Alice Andersson"},
@@ -60,6 +62,7 @@ def test_a_profile_is_written_from_the_callers_own_verified_token_at_most_once_a
         "carol": {"preferred_username": "carol.c"},
         "dave": {"name": "Dave\u202eevil", "email": "dave\nbcc@example.com"},
         "erin": {"name": "Erin Ek", "email_verified": False},
+        "frank": {},
     }
     for user, claims in signed_in.items():
         assert catalog.client.get("/management/v1/me", headers=catalog.bearer(user, **claims)).status_code == 200
@@ -71,8 +74,24 @@ def test_a_profile_is_written_from_the_callers_own_verified_token_at_most_once_a
         "dex~carol": ("carol.c", "carol@example.com", "person"),
         "dex~dave": (None, None, "person"),
         "dex~erin": ("Erin Ek", None, "person"),
+        "dex~frank": (None, "frank@example.com", "person"),
         "dex-client~pipeline": (None, None, "machine"),
     }
+
+    # As a sign-in that began after the next one, and committed while that one waited for the profile's lock, leaves the row.
+    with psycopg.connect(catalog_database.url) as connection:
+        connection.execute(
+            "UPDATE rask.principal_profiles SET first_seen = now() + interval '1 minute', last_seen = now() + interval '1 minute' WHERE principal = 'dex~frank'"
+        )
+    named = catalog.bearer("frank", name="Frank Falk", email="frank@new.example")
+    assert catalog.client.get("/management/v1/me", headers=named).status_code == 200
+    found = catalog.client.post(PRINCIPALS, json={"search": "Frank Falk"}, headers=catalog.bearer("root"))
+    assert found.json()["principals"] == [{"principal": "dex~frank", "display_name": "Frank Falk", "email": "frank@example.com", "kind": "person"}]
+
+    assert catalog.client.delete("/management/v1/access/principals/dex~carol", headers=catalog.bearer("root")).status_code == 200
+    offboarded = _seen(catalog_database, "dex~carol")
+    assert catalog.client.get("/management/v1/me", headers=catalog.bearer("carol", name="Carol Coll")).status_code == 200
+    assert (_profiles(catalog_database)["dex~carol"], _seen(catalog_database, "dex~carol")) == ((None, None, "person"), offboarded)
 
     first, last = _seen(catalog_database, "dex~alice")
     assert catalog.client.get("/management/v1/me", headers=catalog.bearer("alice", name="Alice Renamed")).status_code == 200
@@ -190,10 +209,9 @@ def test_only_a_caller_who_may_grant_finds_a_principal_by_its_name_email_or_key(
         rungs = "can_revoke_grant@project,can_grant_describer@warehouse,can_grant_describer@namespace,can_grant_describer@table"
         assert [(r["audit.resource"], r.get("audit.any_of")) for r in denied] == [("estate:rask", f"can_administer_authz@estate:rask,{rungs}")]
     # A list cut at the deadline may still name something tom may grant on. An empty one does not show that rita may grant nowhere.
-    with monkeypatch.context() as past_the_deadline:
-        past_the_deadline.setattr(get_settings(), "fga_list_deadline_seconds", 1e-6)
-        assert search("tom", search="alice").status_code == 200
-        unproven = search("rita", search="alice")
-        assert (unproven.status_code, unproven.json().get("code")) == (503, 17)
+    expect_list_deadline(app_of(catalog.client).state.fga, 1e-6)
+    assert search("tom", search="alice").status_code == 200
+    unproven = search("rita", search="alice")
+    assert (unproven.status_code, unproven.json().get("code")) == (503, 17)
     for bad in ("ali\x00", "a" * 513):
         assert (search("root", search=bad).status_code, search("root", search=bad).json()["code"]) == (400, INVALID_INPUT)

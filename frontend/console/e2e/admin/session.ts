@@ -1,5 +1,6 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import { AUTH_ON } from './ports';
+import type { Taken } from '../mock-permissions';
+import { AUTH_ON, MOCK_CATALOG } from './ports';
 
 // Signs a test in on the origin of the tests in `e2e/admin/`.
 
@@ -42,6 +43,13 @@ export async function mockMe(page: Page, me: unknown = ME_ADMIN) {
 	await page.route('**/api/catalog/management/v1/me', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(me) }),
 	);
+}
+
+/** Takes rights from the reader, in place of what an earlier call took. */
+export async function takeRights(page: Page, token: string, taken: Taken): Promise<void> {
+	await page.request.post(`${MOCK_CATALOG}/__mock/permissions`, {
+		data: { bearer: token, ...taken },
+	});
 }
 
 /** The mock issuer will answer this browser context with `token`. A test that also calls `mockMe` must name the same

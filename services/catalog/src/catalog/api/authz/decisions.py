@@ -389,9 +389,9 @@ class Authorization(BaseModel):
         """Refuse as `require_audited` does unless the subject holds `relation` on `obj`."""
         await require_audited(self.client, user=self.subject, relation=relation, obj=obj, label=label, context=None, **recorded)
 
-    async def batch_check(self, relation: str, objects: Sequence[str]) -> dict[str, bool]:
-        """Whether the subject holds `relation` on each of `objects`."""
-        return await fga_reads.batch_check(self.client, user=self.subject, relation=relation, objects=list(objects))
+    async def batch_check(self, relation: str, objects: Sequence[str], *, lists: fga_reads.SightLists | None = None) -> dict[str, bool]:
+        """Whether the subject holds `relation` on each of `objects`; `lists` is `fga_reads.check_each`'s."""
+        return await fga_reads.batch_check(self.client, user=self.subject, relation=relation, objects=list(objects), lists=lists)
 
 
 def authorization(context: AuthzContext) -> Authorization | None:

@@ -21,10 +21,11 @@ from sqlalchemy import TextClause, text
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import Database
-from lakehouse.governed import fga_reads
+from lakehouse.governed.fga_model import container_relation
 from lakehouse.lancekit.base_refs import decoded_path, normalise
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
 from lakehouse.lancekit.manifest_ids import catalog_id
+from lakehouse.maintenance_doors import GrantCensusResponse
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records import control_prefixes, governed_objects, namespace_index, table_rows, trash
 from lakehouse.records.project_records import ProjectRecord, standing_projects
@@ -44,6 +45,9 @@ if TYPE_CHECKING:
 
 
 log = logging.getLogger(__name__)
+
+#: One of the two tuples that link an object to its container, by its relation: the object's own, or the container's `child`.
+type LinkHalf = Literal["parent", "project", "child"]
 
 
 #: A root's index of its namespaces and tables. The purge reads the same one before it deletes: from a wrong path it would
@@ -117,11 +121,17 @@ class UnreferencedProject(BaseModel):
 
 
 class UntenantedWarehouse(BaseModel):
-    """A warehouse that holds no edge to its project, so nothing granted on the project reaches it."""
+    """A warehouse that lost the link to its project in OpenFGA, or a half of it.
+
+    Without its own `project` tuple nothing granted on the project reaches it. Without the project's `child` tuple nobody
+    sees the project for holding something in the warehouse.
+    """
 
     id: str
     #: The project its row names.
     project: str
+    #: The halves of the link that are missing.
+    missing: list[LinkHalf]
 
 
 class UnreachableNamespace(BaseModel):
@@ -158,7 +168,7 @@ class UngovernedTable(BaseModel):
     #: changing the table; the repair then does not ask for its link.
     container: str | None = None
     #: The halves of the link that are missing. The container's `child` tuple may stand, as the table does not hold it.
-    missing: list[Literal["parent", "child"]] = Field(default_factory=list)
+    missing: list[LinkHalf] = Field(default_factory=list)
 
 
 class UnlinkedObject(BaseModel):
@@ -176,7 +186,7 @@ class UnlinkedObject(BaseModel):
     #: The object of the namespace or warehouse that the name says it is in.
     container: str
     #: The halves of the link that are missing.
-    missing: list[Literal["parent", "child"]]
+    missing: list[LinkHalf]
     #: Other containers that its `parent` tuples name. The repair leaves an object that has one alone.
     linked_elsewhere: list[str] = Field(default_factory=list)
 
@@ -399,16 +409,15 @@ def _unreferenced_projects(record_ids: set[str], tuple_counts: Mapping[str, int]
 
 
 def _untenanted_warehouses(sources: Sources) -> list[UntenantedWarehouse]:
-    """The warehouses that stood both before and after the census and hold no edge to a project in it.
+    """The warehouses that stood both before and after the census and lack a half of the link to their project in it.
 
-    One being deleted is left out: its delete revokes the edge before it ends the row.
+    One being deleted is left out: its delete revokes the link before it ends the row.
     """
-    tenanted = (sources.tuples.tenanted_warehouses if sources.tuples else None) or set()
     before = {record.id for record in sources.warehouses_scanned or []}
     return [
-        UntenantedWarehouse(id=record.id, project=record.project)
+        UntenantedWarehouse(id=record.id, project=record.project, missing=missing)
         for record in sources.warehouse_records or []
-        if record.id in before and record.id not in tenanted and not record.is_being_deleted
+        if record.id in before and not record.is_being_deleted and (missing := _missing_halves(sources, f"warehouse:{record.id}", f"project:{record.project}"))
     ]
 
 
@@ -471,11 +480,11 @@ def _ungoverned_tables(sources: Sources) -> list[UngovernedTable]:
     return findings
 
 
-def _missing_halves(sources: Sources, obj: str, container: str) -> list[Literal["parent", "child"]]:
+def _missing_halves(sources: Sources, obj: str, container: str) -> list[LinkHalf]:
     """The halves of the link between `obj` and `container` that OpenFGA lacks."""
-    missing: list[Literal["parent", "child"]] = []
+    missing: list[LinkHalf] = []
     if container not in sources.parents.get(obj, []):
-        missing.append("parent")
+        missing.append(container_relation(obj))
     if container not in sources.named_by.get(obj, []):
         missing.append("child")
     return missing
@@ -562,7 +571,7 @@ class Sources(BaseModel):
     """Everything the report reads. Each source holds its value, or `None` and why it failed."""
 
     #: The grants of the whole store, counted once, so every category built on them sees the same store.
-    tuples: fga_reads.GrantCensus | None = None
+    tuples: GrantCensusResponse | None = None
     tuples_error: str | None = None
     project_records: list[ProjectRecord] | None = None
     project_records_error: str | None = None
@@ -611,7 +620,7 @@ class Sources(BaseModel):
 
     @property
     def parents(self) -> dict[str, list[str]]:
-        """The containers each object's `parent` tuples name; empty where the census was not read or names none."""
+        """The containers each object names in its own tuples; empty where the census was not read or names none."""
         return (self.tuples.parents if self.tuples else None) or {}
 
     @property
@@ -634,11 +643,10 @@ class Sources(BaseModel):
 
 _FGA_ABSENT = "no grant census is wired into this process, so authz-vs-registry drift cannot be checked"
 _FGA_OFF = "authorization is off in the catalog, so authz-vs-registry drift cannot be checked"
-_EDGES_UNNAMED = "the catalog's grant census does not name the warehouses that hold their edge to a project"
-_LINKS_UNNAMED = "the catalog's grant census does not name the links of tables and namespaces"
+_LINKS_UNNAMED = "the catalog's grant census does not name the links between objects and their containers"
 
 #: Counts the grants OpenFGA holds, or answers `None` when authorization is off in the catalog. Raises when it cannot.
-type GrantCensusReader = Callable[[], fga_reads.GrantCensus | None]
+type GrantCensusReader = Callable[[], GrantCensusResponse | None]
 
 
 def _bucket_of(root_uri: str) -> str | None:
@@ -648,7 +656,7 @@ def _bucket_of(root_uri: str) -> str | None:
     return split_s3_uri(root_uri)[0] or None
 
 
-async def _fga_source(grants: GrantCensusReader | None) -> tuple[fga_reads.GrantCensus | None, str | None]:
+async def _fga_source(grants: GrantCensusReader | None) -> tuple[GrantCensusResponse | None, str | None]:
     """The grant census, or why there is none.
 
     The catalog refuses a census it could not read to the end, since a short one would report governed tables as ungoverned
@@ -924,11 +932,11 @@ def build_report(
         inputs=(*tuples_and_projects, sources.projects_before_error),
         detect=lambda: _unreferenced_projects(project_ids & (sources.projects_before or set()), _by_type(sources, "project")),
     )
-    edges_unnamed = _EDGES_UNNAMED if sources.tuples is not None and sources.tuples.tenanted_warehouses is None else None
+    links_unnamed = _LINKS_UNNAMED if sources.tuples is not None and (sources.tuples.parents is None or sources.tuples.named_by is None) else None
     report.untenanted_warehouses = _run_category(
         report,
         "untenanted_warehouses",
-        inputs=(*tuples_and_warehouses, sources.warehouses_scanned_error, edges_unnamed),
+        inputs=(*tuples_and_warehouses, sources.warehouses_scanned_error, links_unnamed),
         detect=lambda: _untenanted_warehouses(sources),
     )
 
@@ -960,7 +968,6 @@ def build_report(
         inputs=(sources.tables_error, sources.tuples_error, sources.uuids_error),
         detect=lambda: _ungoverned_tables(sources),
     )
-    links_unnamed = _LINKS_UNNAMED if sources.tuples is not None and (sources.tuples.parents is None or sources.tuples.named_by is None) else None
     report.unlinked_objects = _run_category(
         report,
         "unlinked_objects",

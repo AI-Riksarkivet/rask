@@ -43,6 +43,7 @@ __all__ = [
     "SeenTable",
     "Walk",
     "WalkedTable",
+    "authors_among",
     "commit_at",
     "commits_among",
     "declare",
@@ -56,6 +57,7 @@ __all__ = [
     "record",
     "recorded_since",
     "seen",
+    "tables_by_author",
     "walk",
 ]
 
@@ -611,3 +613,31 @@ async def recorded_among(session: AsyncSession, table: UUID, *, branch: str | No
     params = {"table": table, "ref": branch or "", "incarnation": branch_identifier or "", "versions": list(versions)}
     rows = await _execute(session, _RECORDED_AMONG, params)
     return frozenset(int(row.version) for row in rows)
+
+
+_AUTHORS_AMONG: Final = text(
+    "SELECT asked.author FROM unnest(CAST(:authors AS text[])) AS asked(author)"
+    " WHERE EXISTS (SELECT 1 FROM rask.provenance p WHERE p.author = asked.author AND p.table_uuid = ANY(CAST(:tables AS uuid[])))"
+)
+
+_TABLES_BY_AUTHOR: Final = text(
+    "SELECT asked.author, hit.table_uuid FROM unnest(CAST(:authors AS text[])) AS asked(author) CROSS JOIN LATERAL"
+    " (SELECT DISTINCT p.table_uuid FROM rask.provenance p WHERE p.author = asked.author"
+    " AND EXISTS (SELECT 1 FROM rask.governed_objects o WHERE o.object_uuid = p.table_uuid) ORDER BY p.table_uuid LIMIT :most) AS hit"
+)
+
+
+async def authors_among(session: AsyncSession, authors: Collection[str], *, tables: Collection[UUID]) -> frozenset[str]:
+    """Those of `authors` who made a recorded commit to one of `tables`, on any branch."""
+    if not authors or not tables:
+        return frozenset()
+    rows = await _execute(session, _AUTHORS_AMONG, {"authors": sorted(authors), "tables": sorted(tables)})
+    return frozenset(row.author for row in rows)
+
+
+async def tables_by_author(session: AsyncSession, authors: Collection[str], *, most: int) -> dict[str, list[UUID]]:
+    """Up to `most` of the tables each of `authors` committed to, trashed ones among them. An author of none is left out."""
+    written: dict[str, list[UUID]] = {}
+    for row in await _execute(session, _TABLES_BY_AUTHOR, {"authors": sorted(authors), "most": most}):
+        written.setdefault(row.author, []).append(row.table_uuid)
+    return written

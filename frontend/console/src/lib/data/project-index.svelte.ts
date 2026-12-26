@@ -7,8 +7,7 @@ import {
 	type VisibleProjectsState,
 } from './project-of.ts';
 
-/** The projects the caller is a member of; an estate observer sees all. A grant on a table needs no membership,
- *  so the caller may reach a project that is not here. */
+/** The projects the caller is a member of or holds a grant in; an estate observer sees all. */
 export class VisibleProjects {
 	#read = $state.raw<ReturnType<typeof fetchVisibleProjects> | null>(null);
 

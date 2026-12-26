@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mockMe, signIn, TOKEN } from './session';
+import { mockMe, signIn, takeRights, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
 import { openSettings } from '../page-settings';
@@ -39,18 +39,6 @@ const acl = (...readers: string[]): Body => ({
 	],
 });
 
-/** What the signed-in person may do. The page shows its actions from this. */
-const MY_PERMISSIONS = {
-	object: 'namespace:gold',
-	subject: 'user:alice',
-	// `can_grant_reader` allows a grant of that level alone; `can_revoke_grant` allows a revoke of every level.
-	permissions: {
-		can_get_metadata: true,
-		can_grant_reader: true,
-		can_revoke_grant: true,
-	},
-};
-
 // The page shows times in the browser's zone.
 test.use({ timezoneId: 'UTC' });
 
@@ -83,7 +71,6 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			body: { status: 'deleted', kind: 'namespace', id: 'gold' },
 		},
 		[`POST ${GOLD_ACCESS}/list`]: acl(),
-		[`POST ${GOLD_ACCESS}/my-permissions`]: MY_PERMISSIONS,
 	});
 });
 
@@ -117,12 +104,15 @@ test('renders the header, table roster, and policy chips from the mocked list + 
 test('a namespace offers only the levels the reader may give, and gives one at its own door', async ({
 	page,
 }) => {
+	// `classifier` is given together with `describer`, which this reader may not give.
+	const left = [
+		'can_get_metadata',
+		'can_review_access',
+		'can_grant_reader',
+		'can_grant_classifier',
+	];
+	await takeRights(page, token, { only: { 'namespace gold': left } });
 	await seed(page, {
-		// `classifier` is given together with `describer`, which this reader may not give.
-		[`POST ${GOLD_ACCESS}/my-permissions`]: {
-			...MY_PERMISSIONS,
-			permissions: { ...MY_PERMISSIONS.permissions, can_grant_classifier: true },
-		},
 		[`POST ${GOLD_ACCESS}/grant`]: {
 			object: 'namespace:gold',
 			user: 'user:dex~bob',
@@ -269,16 +259,7 @@ test('a settings panel asks before something typed is lost, by closing it or by 
 test('someone who may only see the namespace is told what they can do there, and is offered no change', async ({
 	page,
 }) => {
-	const refused = { status: 403, body: { detail: 'forbidden' } };
-	await seed(page, {
-		[`POST ${GOLD_ACCESS}/list`]: refused,
-		[`POST ${GOLD_ACCESS}/graph`]: refused,
-		[`POST ${GOLD_ACCESS}/my-permissions`]: {
-			object: 'namespace:gold',
-			subject: 'user:ivan',
-			permissions: { can_get_metadata: true },
-		},
-	});
+	await takeRights(page, token, { only: { 'namespace gold': ['can_get_metadata'] } });
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
 	const access = page.getByTestId('access-grants');
@@ -290,6 +271,9 @@ test('someone who may only see the namespace is told what they can do there, and
 	);
 	await expect(access.getByRole('table')).toHaveCount(0);
 	await expect(access.getByRole('button', { name: 'Give access' })).toHaveCount(0);
+	// The catalog keeps a record of each refusal, so it is not asked for what it would refuse.
+	for (const door of ['list', 'graph'])
+		expect(await callTo(page, `${GOLD_ACCESS}/${door}`)).toBeUndefined();
 });
 
 test('a namespace under managed access says that owning what is in it gives nobody the right to give access', async ({
@@ -418,7 +402,7 @@ test('a namespace, table or warehouse the catalog refuses is one the reader cann
 
 	await page.goto(`/projects/acme/tables/${encodeURIComponent('gone$t')}`);
 	await expect(page.getByTestId('table-not-visible')).toContainText(
-		'No table gone$t that you can see: it does not exist, or you hold no grant on it.',
+		'No table gone › t that you can see: it does not exist, or you hold no grant on it.',
 	);
 	await page.goto('/projects/acme/warehouses/gone-wh');
 	await expect(page.getByTestId('warehouse-not-visible')).toContainText(

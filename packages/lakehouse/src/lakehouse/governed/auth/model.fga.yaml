@@ -53,6 +53,8 @@ tuples:
   - { user: user:carol, relation: reader, object: warehouse:acme_bucket }
   - { user: namespace:acme_silver, relation: parent, object: materialized_view:acme_silver$daily_agg }
   # The inverse edges, which the catalog writes when it creates an object. Not every parent edge in this file has one.
+  - { user: warehouse:acme_bucket, relation: child, object: project:acme }
+  - { user: warehouse:beta_bucket, relation: child, object: project:beta }
   - { user: namespace:acme_bronze, relation: child, object: warehouse:acme_bucket }
   - { user: namespace:acme_silver, relation: child, object: warehouse:acme_bucket }
   - { user: namespace:acme_gold, relation: child, object: warehouse:acme_bucket }
@@ -109,6 +111,7 @@ tuples:
   # the whole warehouse and its owners too.
   - { user: 'namespace:depth_1', relation: child, object: 'warehouse:depth_probe' }
   - { user: 'project:depth_co', relation: project, object: 'warehouse:depth_probe' }
+  - { user: 'warehouse:depth_probe', relation: child, object: 'project:depth_co' }
   - { user: 'namespace:depth_2', relation: child, object: 'namespace:depth_1' }
   - { user: 'namespace:depth_1', relation: parent, object: 'namespace:depth_2' }
   - { user: 'namespace:depth_3', relation: child, object: 'namespace:depth_2' }
@@ -125,6 +128,7 @@ tuples:
   - { user: 'user:deepest', relation: reader, object: 'namespace:depth_7' }
   # A wide warehouse: 234 descendants, 18 namespaces of 12 tables each. `user:wide_stranger` holds nothing.
   - { user: 'project:wide_co', relation: project, object: 'warehouse:wide' }
+  - { user: 'warehouse:wide', relation: child, object: 'project:wide_co' }
   - { user: 'user:wide_reader', relation: reader, object: 'warehouse:wide' }
   - { user: 'user:wide_one', relation: reader, object: 'table:wide_17_11' }
   - { user: 'warehouse:wide', relation: parent, object: 'namespace:wide_0' }
@@ -933,6 +937,109 @@ tests:
         object: namespace:acme_gold
         assertions: { can_get_metadata: false }
 
+  - name: a project is seen by whoever holds a grant on it or sees something in it, and by nobody else
+    tuples:
+      - { user: user:rosa, relation: role_creator, object: project:acme }
+      - { user: user:dora, relation: describer, object: project:acme }
+      - { user: user:milo, relation: modifier, object: project:acme }
+      - { user: user:asker, relation: decider, object: project:acme }
+      # tess reaches one table of acme through a role, and nothing else.
+      - { user: user:tess, relation: assignee, object: role:gold_readers }
+      - { user: "role:gold_readers#assignee", relation: reader, object: table:acme_gold_catalog }
+      # The rungs beside the ladder show neither the object they are granted on nor anything above it.
+      - { user: user:only_maintains, relation: maintainer, object: table:acme_gold_catalog }
+      - { user: user:only_tags, relation: tagger, object: table:acme_gold_catalog }
+      - { user: user:only_classifies, relation: classifier, object: table:acme_gold_catalog }
+      - { user: user:only_registers, relation: registrar, object: warehouse:acme_bucket }
+      - user: user:contractor
+        relation: reader
+        object: table:acme_gold_catalog
+        condition:
+          name: non_expired_grant
+          context:
+            grant_time: "2026-07-29T09:00:00Z"
+            grant_duration: 4h
+    check:
+      - user: user:gina
+        object: project:acme
+        assertions: { can_get_metadata: true, visible_from_above: true, can_administer: false }
+      - user: user:alice
+        object: project:acme
+        assertions: { can_get_metadata: true }
+      - user: user:grace
+        object: project:acme
+        assertions: { can_get_metadata: true, member: false }
+      - user: user:rosa
+        object: project:acme
+        assertions: { can_get_metadata: true, visible_from_above: true, member: false }
+      - user: user:dora
+        object: project:acme
+        assertions: { can_get_metadata: true, visible_from_above: true, member: false }
+      - user: user:milo
+        object: project:acme
+        assertions: { can_get_metadata: true, visible_from_above: true, member: false }
+      - user: user:ivan
+        object: project:acme
+        assertions: { can_get_metadata: true, visible_from_above: false, member: false, can_list_roles: false, can_read_assignments: false }
+      - user: user:tess
+        object: project:acme
+        assertions: { can_get_metadata: true, visible_from_above: false, member: false }
+      - user: user:tess
+        object: warehouse:acme_bucket
+        assertions: { can_get_metadata: true, visible_from_above: false }
+      - user: user:tess
+        object: namespace:acme_gold
+        assertions: { can_get_metadata: true, visible_from_above: false }
+      - user: user:dora
+        object: namespace:acme_gold
+        assertions: { can_get_metadata: true, visible_from_above: true }
+      - user: user:contractor
+        object: project:acme
+        context: { current_time: "2026-07-29T10:30:00Z" }
+        assertions: { can_get_metadata: true }
+      - user: user:contractor
+        object: project:acme
+        context: { current_time: "2026-07-29T14:00:00Z" }
+        assertions: { can_get_metadata: false }
+      - user: user:asker
+        object: project:acme
+        assertions: { can_decide_access: true, can_get_metadata: false }
+      - user: user:only_maintains
+        object: project:acme
+        assertions: { can_get_metadata: false }
+      - user: user:only_tags
+        object: project:acme
+        assertions: { can_get_metadata: false }
+      - user: user:only_classifies
+        object: project:acme
+        assertions: { can_get_metadata: false }
+      - user: user:only_registers
+        object: project:acme
+        assertions: { can_get_metadata: false }
+      - user: user:eve
+        object: project:acme
+        assertions: { can_get_metadata: false }
+      # A grant in one project shows no other.
+      - user: user:ivan
+        object: project:beta
+        assertions: { can_get_metadata: false }
+      - user: user:pavel
+        object: project:beta
+        assertions: { can_get_metadata: true }
+      - user: user:pavel
+        object: project:acme
+        assertions: { can_get_metadata: false }
+    list_objects:
+      - user: user:ivan
+        type: project
+        assertions:
+          can_get_metadata: [project:acme]
+          member: []
+      - user: user:tess
+        type: warehouse
+        assertions:
+          can_get_metadata: [warehouse:acme_bucket]
+
   - name: notification delivery is NOT metadata visibility — the S4 split, on the very grantee C1 opened it for
     # A grant on one table shows its containers, and does not make the holder someone to tell about them.
     check:
@@ -1385,10 +1492,14 @@ tests:
     check:
       # The refusal walks the whole chain. An answer of N/A means the chain is deeper than OpenFGA resolves.
       - user: user:depth_stranger
-        object: warehouse:depth_probe
+        object: project:depth_co
         assertions:
           can_get_metadata: false
-      # A grant at the bottom shows the warehouse, so the chain is connected end to end.
+      # A grant at the bottom shows the project, so the chain is connected end to end.
+      - user: user:deepest
+        object: project:depth_co
+        assertions:
+          can_get_metadata: true
       - user: user:deepest
         object: warehouse:depth_probe
         assertions:
@@ -1405,6 +1516,9 @@ tests:
         assertions:
           can_get_metadata: false
           visible_below: false
+      - user: user:wide_stranger
+        object: project:wide_co
+        assertions: { can_get_metadata: false }
       - user: user:wide_one
         object: warehouse:wide
         assertions: { can_get_metadata: true, visible_below: true, reader_effective: false }

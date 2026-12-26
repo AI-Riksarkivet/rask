@@ -74,7 +74,14 @@ class BootFailure(StrEnum):
 
 
 def _pinned_client(settings: FgaSettings, store_id: str, model_id: str) -> OpenFgaClient:
-    return fga_provision.make_client(settings.fga_api_url, store_id, model_id, token_file=settings.fga_token_file, timeout_seconds=settings.fga_timeout_seconds)
+    return fga_provision.make_client(
+        settings.fga_api_url,
+        store_id,
+        model_id,
+        token_file=settings.fga_token_file,
+        timeout_seconds=settings.fga_timeout_seconds,
+        list_deadline_seconds=settings.fga_list_deadline_seconds,
+    )
 
 
 async def _published(settings: FgaSettings, *, service: str, threads: ThreadSet, publisher: Publisher) -> OpenFgaClient:

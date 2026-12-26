@@ -1,12 +1,13 @@
 /**
  * What the signed-in person may do on the objects a page shows: `gatesFor` for one object, `judge` and `gateOf` for the
  * rows of a list. Show a write control only when its gate is `allowed`. Each question is asked once and its answer kept
- * until the page is loaded again, so a grant made meanwhile does not show. An answer tells the reader's rights and not
- * the object's state: the catalog can still refuse the write, as it does in a deactivated warehouse.
+ * until the page is loaded again, so a grant made meanwhile does not show; `fetchRights` asks again. An answer tells the
+ * reader's rights and not the object's state: the catalog can still refuse the write, as it does in a deactivated
+ * warehouse.
  */
 import * as v from 'valibot';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-import type { ApiResult } from '#lib/api/client.ts';
+import type { ApiFailure, ApiResult } from '#lib/api/client.ts';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
 import { catalogJSON, parsed } from '#lib/doors.ts';
@@ -30,23 +31,30 @@ const BatchSchema = mirrors<Wire['MyPermissionsBatchResponse']>()(
 	}),
 );
 
-/** Whether the reader may make a write. `unanswered` means that the call failed: `OutOfDate.svelte` says so and asks
+/** Whether the reader holds an action. `unanswered` means that the call failed: `OutOfDate.svelte` says so and asks
  *  again. */
 export type Gate = 'pending' | 'allowed' | 'refused' | 'unanswered';
 
 /** `uuid` names a dropped object, whose name another one may have by now. */
 type Named = Pick<PermissionItem, 'kind' | 'id' | 'uuid'>;
 
+/** An object asked about without `relations` is answered every action of its kind. */
+type Asked = Named & Partial<Pick<PermissionItem, 'relations'>>;
+
 const objectKey = ({ kind, id, uuid }: Named): string => [kind, id, uuid ?? ''].join('\u0000');
 const pairKey = (object: Named, relation: string): string =>
 	`${objectKey(object)}\u0000${relation}`;
 
-/** What the reader may do, by object. */
-type Rights = ReadonlyMap<string, Readonly<Record<string, boolean>>>;
+/** What the reader may do on each object asked about; an action that was not asked is absent. */
+export type Rights = ReadonlyMap<string, Readonly<Record<string, boolean>>>;
 
-const fetchRights = query(
+export const rightsOn = (rights: Rights, object: Named): Readonly<Record<string, boolean>> =>
+	rights.get(objectKey(object)) ?? {};
+
+/** One request, which must keep to the limits of `planCalls`. */
+export const fetchRights = query(
 	'unchecked',
-	async (items: readonly PermissionItem[]): Promise<ApiResult<Rights>> => {
+	async (items: readonly Asked[]): Promise<ApiResult<Rights>> => {
 		const result = parsed(
 			await catalogJSON('/management/v1/access/my-permissions', {
 				method: 'POST',
@@ -117,6 +125,12 @@ export function gateOf(object: Named, relation: string): Gate {
 	return question.current.data.get(objectKey(object))?.[relation] ? 'allowed' : 'refused';
 }
 
+/** Stands for the answer of a door that would refuse the reader. It is not asked, because the catalog keeps a record of
+ *  each refusal. */
+export const REFUSED: ApiFailure = { ok: false, status: 403, detail: '' };
+
+type Read<T> = { readonly current: ApiResult<T> | undefined; refresh: () => Promise<unknown> };
+
 /** The reader's gates on one object, asked for by an effect, so call it while a component is set up. `object` answers null
  *  while there is nothing to ask. */
 export function gatesFor<const R extends string>(
@@ -131,5 +145,21 @@ export function gatesFor<const R extends string>(
 		const named = object();
 		return named === null ? 'pending' : gateOf(named, relation);
 	};
-	return { of, may: (relation: R): boolean => of(relation) === 'allowed' };
+	return {
+		of,
+		may: (relation: R): boolean => of(relation) === 'allowed',
+		/** A read that needs the right, sent only where the reader has it. Where the rights could not be read, the door
+		 *  answers for itself. */
+		read: <T>(relation: R, start: () => Read<T> | null) => {
+			const gate = $derived(of(relation));
+			const sent = $derived(gate === 'allowed' || gate === 'unanswered' ? start() : null);
+			const answer = $derived(gate === 'refused' ? REFUSED : sent?.current);
+			return {
+				get current(): ApiResult<T> | undefined {
+					return answer;
+				},
+				refresh: async (): Promise<void> => void (await sent?.refresh()),
+			};
+		},
+	};
 }

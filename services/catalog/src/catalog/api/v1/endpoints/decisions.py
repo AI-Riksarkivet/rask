@@ -207,7 +207,7 @@ async def check_decision(
 
 
 @management_router.post("/list-users", dependencies=[Depends(require_can_expand_members)])
-async def list_decision_users(*, client: WiredFgaClient, settings: SettingsDep, token: CurrentToken, body: DecisionListUsers) -> DecisionListUsersResult:
+async def list_decision_users(*, client: WiredFgaClient, token: CurrentToken, body: DecisionListUsers) -> DecisionListUsersResult:
     """List the people in a role or a project.
 
     Requires `can_expand_members` on the estate. The object is `role:<id>` with the relation `assignee`, or `project:<id>`
@@ -220,7 +220,7 @@ async def list_decision_users(*, client: WiredFgaClient, settings: SettingsDep, 
     if not (sep and obj_id and fga_ids.is_object_id(body.object)) or (obj_type, body.relation) not in _EXPANDABLE_USERSETS:
         raise _refused(caller, f"{body.object}#{body.relation} is not a membership userset a decision may expand", **asked)
     try:
-        listing = await fga_reads.list_users(client, relation=body.relation, obj=body.object, deadline_seconds=settings.fga_list_deadline_seconds)
+        listing = await fga_reads.list_users(client, relation=body.relation, obj=body.object)
     except ServiceUnavailableError:
         audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=caller, reason="authz_unavailable", **asked)
         raise

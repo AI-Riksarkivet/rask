@@ -51,7 +51,7 @@ _REFUSED: Final[frozendict[str, str]] = frozendict(
             "and the resolution is a decision about where it belongs"
         ),
         "unreferenced_projects": "a real project record holding no tuples — it needs an admin grant, which is a decision a person makes (see `rebuild.py`)",
-        "untenanted_warehouses": "a real warehouse that lost its edge to its project — the edge is written back, not revoked (see `rebuild.py`)",
+        "untenanted_warehouses": "a real warehouse that lost the link to its project — the link is written back, not revoked (see `rebuild.py`)",
         "orphan_buckets": "storage nothing claims — deleting bytes needs a listing, a floor and an age this pass does not gather",
         "orphaned_trash": "a trash record naming an unmaintained root — it is the only remaining POINTER to those bytes, so dropping it strands them silently",
     }

@@ -1,7 +1,7 @@
 """The grants one principal holds in a project, and every grant under a warehouse or a namespace.
 
 Asking about somebody else needs `can_read_assignments` on the project, and shows only objects whose assignments the
-caller may read. Asking about oneself needs membership.
+caller may read. Asking about oneself needs sight of the project.
 """
 
 import logging
@@ -38,7 +38,7 @@ def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the catalog confte
     catalog.ok("/management/v1/projects", "alice", json={"id": PROJECT})
     catalog.store.write((catalog.person("sam"), "security_admin", f"project:{PROJECT}"))
     catalog.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
-    catalog.store.write((f"project:{PROJECT}", "project", f"warehouse:{WAREHOUSE}"))
+    catalog.store.write((f"project:{PROJECT}", "project", f"warehouse:{WAREHOUSE}"), (f"warehouse:{WAREHOUSE}", "child", f"project:{PROJECT}"))
     for namespace in (LAKE, DEEP):
         catalog.ok(f"/v1/namespace/{namespace}/create", "alice", json={})
     for table in (TABLE, DEEP_TABLE):
@@ -75,7 +75,7 @@ _IN_PROJECT, _IN_WAREHOUSE, _IN_LAKE = f"projects/{PROJECT}", f"warehouses/{WARE
         pytest.param(
             _IN_PROJECT, "sam", {"user": "dex~bob", "limit": "1"}, 200, {("project", PROJECT, "member")}, id="whose-page-tokens-name-only-what-it-is-shown"
         ),
-        pytest.param(_IN_PROJECT, "carol", {}, 403, None, id="nor-a-non-member-about-herself"),
+        pytest.param(_IN_PROJECT, "mallory", {}, 403, None, id="nor-somebody-who-sees-nothing-in-it-about-themselves"),
         pytest.param(_IN_PROJECT, "bob", {"relation": "reeder"}, 400, None, id="a-relation-the-model-lacks-is-no-empty-list"),
         pytest.param(_IN_PROJECT, "bob", {"relation": "reader", "kind": "role"}, 400, None, id="nor-is-one-the-kind-lacks"),
         pytest.param(_IN_PROJECT, "bob", {"relation": "parent"}, 400, None, id="nor-is-one-that-is-no-grant"),
@@ -154,7 +154,7 @@ def test_every_grant_under_a_warehouse_or_a_namespace_is_listed_in_pages(estate:
     assert set(beneath_lake) == {("namespace", DEEP, alice, "owner"), ("table", DEEP_TABLE, alice, "owner"), ("table", DEEP_TABLE, bob, "writer")}
     assert set(readers) == {("namespace", LAKE, bob, "reader"), ("table", TABLE, carol, "reader")}
     assert carols == [("table", TABLE, carol, "reader")]
-    assert sorted(edge["relation"] for edge in drawn["edges"]) == ["child", "owner", "parent"], drawn
+    assert sorted(edge["relation"] for edge in drawn["edges"]) == ["owner", "parent"], drawn
 
 
 def test_a_namespaces_grants_leave_out_a_sibling_whose_name_begins_or_matches_as_its_own(estate: Any) -> None:  # noqa: ANN401 — the GovernedCatalog above

@@ -24,6 +24,31 @@ To check an estate, read the catalog's log and the root's `tuple_migration` tupl
 - `openfga_tuple_migration_step_skipped`: a migration lacked an input. `waiting` lists the ones held back behind it.
 - `openfga_tuple_migrations_current`: logged at each boot.
 
+## 2026-12-26: a project is seen by whoever sees something in it
+
+```text
+MODIFIES_TUPLES: FALSE
+ADDS_TUPLES:     TRUE
+```
+
+- **Added:** `child` on `project`, the inverse of a warehouse's `project` tuple, and `can_get_metadata` on `project`. A
+  member, `role_creator`, `modifier` or `describer` of the project holds it, and so does whoever sees an object in one of
+  its warehouses. It confers nothing on what the project holds.
+- **Added:** `visible_from_above` on `project`, `warehouse` and `namespace`, the part of `can_get_metadata` that no grant
+  beneath the object gives. It is computed, so no tuple names it, and who holds `can_get_metadata` is unchanged by it.
+- **Why:** somebody who may read one table could not open the page of the project it is in. And to refuse
+  `can_get_metadata` on a container, OpenFGA read everything beneath it, so the services ask `visible_from_above`, and
+  then for the containers the caller sees.
+- **Tuples:** `2026-12-26-a-project-names-its-warehouses` writes `warehouse:<id> child project:<p>` for each
+  `project:<p> project warehouse:<id>` that lacks it. It took 4.5 s on a store of 100,000 tuples.
+- **To do:** while the new release rolls out, a pod of the release before it can still make a warehouse without the
+  `child` tuple. The project is then not shown to whoever holds something in that warehouse alone. The next drift report
+  lists it under `untenanted_warehouses`, and `POST /management/v1/grants/tenancy/rebuild` writes it, which the audit asks
+  for itself where `maintenance.tupleRebuild` is on and `maintenance.tupleRebuildDryRun` off. A warehouse deleted by such a
+  pod, or while the migration runs, can leave its `child` tuple on the project, which no report names. It shows nobody
+  anything unless another project makes a warehouse with the same id: whoever sees something in that one is then shown
+  this project too. `DELETE /management/v1/access/tuples` takes it back, and so does the project's own delete.
+
 ## 2026-12-25: a rung asks its parent once
 
 ```text

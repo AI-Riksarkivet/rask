@@ -8,11 +8,9 @@
 	import { CopyButton } from '@ui-kit/core/copy-button';
 	import { SearchInput } from '@ui-kit/core/search-input';
 	import * as Table from '@ui-kit/core/table';
-	import { leafSegment } from '#lib/api/identifiers.ts';
 	import { capitalised } from '#lib/capitalised.ts';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
 	import type { GrantKind } from '#lib/data/namespace.ts';
-	import Fold from '#lib/Fold.svelte';
 	import Link, { TEXT_LINK } from '#lib/Link.svelte';
 	import { roleIdOf } from '#lib/remote/people.api.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
@@ -21,7 +19,6 @@
 	import OneWay from './OneWay.svelte';
 	import OpeningRow from './OpeningRow.svelte';
 	import { machineDescription, machineOf } from './principal-names.ts';
-	import { principalKey } from './principal.ts';
 	import type { Reach } from './reach.api.ts';
 	import { rungNoun, takenBackHere } from './rungs.ts';
 	import {
@@ -29,6 +26,7 @@
 		doInWords,
 		holdsWords,
 		idleWords,
+		insideWords,
 		ownName,
 		pathOf,
 		reasonWords,
@@ -90,30 +88,11 @@
 	const facts = $derived(reach.facts);
 	const nameOf = (key: string): string => principalLabel(key).text;
 
-	/** What a person sees the object through, where that is a grant on something in it. */
-	const inside = $derived(
-		new Map(
-			reach.inside.map((g) => [
-				principalKey(g.user),
-				`${rungNoun(g.relation)} of ${g.kind} ${leafSegment(g.name)}`,
-			]),
-		),
-	);
-	/** Whether a grant on something in the container is all that shows it to them. */
-	const seesItOnly = (person: Person): boolean =>
-		(kind === 'warehouse' || kind === 'namespace') &&
-		person.ways.length === 0 &&
-		person.can.size === 1 &&
-		person.can.has('see') &&
-		(inside.has(person.key) || reach.unread.length === 0);
-
 	const sorted = $derived(
 		[...people].sort(
 			(a, b) => b.can.size - a.can.size || nameOf(a.key).localeCompare(nameOf(b.key)),
 		),
 	);
-	const passing = $derived(sorted.filter(seesItOnly));
-	const reaching = $derived(sorted.filter((person) => !seesItOnly(person)));
 	const idle = $derived(idleGrants(facts, people));
 
 	let wanted = $state('');
@@ -121,8 +100,8 @@
 	const found = $derived.by(() => {
 		const text = wanted.trim().toLowerCase();
 		return text === ''
-			? reaching
-			: reaching.filter((p) => `${nameOf(p.key)} ${p.key}`.toLowerCase().includes(text));
+			? sorted
+			: sorted.filter((p) => `${nameOf(p.key)} ${p.key}`.toLowerCase().includes(text));
 	});
 	const shown = $derived(all ? found : found.slice(0, SHOWN_AT_FIRST));
 
@@ -132,16 +111,13 @@
 	const elsewhere = $derived(
 		reach.unread.length > 0
 			? 'a grant that is not visible to you'
-			: kind === 'warehouse' || kind === 'namespace'
-				? 'a grant on something in it'
-				: 'a grant that is not shown here',
+			: 'a grant that is not shown here',
 	);
 	const hidden = (person: Person): string | null => {
 		const missing = unexplained(person, facts);
-		if (missing.length === 0) return null;
-		const below = missing.every((power) => power === 'see') ? inside.get(person.key) : undefined;
-		const by = below === undefined ? elsewhere : `their grant as ${below}`;
-		return `What lets them ${doInWords(missing, 'it')} is ${by}.`;
+		return missing.length === 0
+			? null
+			: `What lets them ${doInWords(missing, 'it')} is ${elsewhere}.`;
 	};
 	const through = (person: Person): string => {
 		const [first] = person.ways;
@@ -217,13 +193,13 @@
 
 <div class="flex flex-wrap items-center justify-between gap-3">
 	<p class="m-0">
-		{reach.truncated ? 'At least ' : ''}{reaching.length} can reach this {kind}. Open a row to see
+		{reach.truncated ? 'At least ' : ''}{people.length} can reach this {kind}. Open a row to see
 		why.
 	</p>
 	{@render action()}
 </div>
 
-{#if reaching.length >= FIND_FROM}
+{#if people.length >= FIND_FROM}
 	<SearchInput bind:value={wanted} label="Find a person" />
 {/if}
 
@@ -327,22 +303,6 @@
 	</p>
 {/each}
 
-{#if passing.length > 0}
-	<Fold
-		label="{passing.length} more only {passing.length === 1
-			? 'sees'
-			: 'see'} this {kind}, through a grant on something in it"
-	>
-		<ul class="m-0 mt-1.5 flex list-none flex-col gap-1 p-0 pl-[1.125rem]">
-			{#each passing as person (person.key)}
-				{@const label = principalLabel(person.key)}
-				<li>
-					<span title={label.title ?? person.key}>{label.text}</span>
-					{#if inside.has(person.key)}
-						<span class="text-muted-foreground">{inside.get(person.key)}</span>
-					{/if}
-				</li>
-			{/each}
-		</ul>
-	</Fold>
+{#if reach.seenFromInside}
+	<p class="text-muted-foreground m-0">{insideWords(kind)}</p>
 {/if}

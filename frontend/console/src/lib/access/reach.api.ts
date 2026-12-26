@@ -6,31 +6,17 @@ import {
 	fetchAccessGraph,
 	fetchDeclaredGrants,
 	fetchManagedAccess,
-	fetchMyPermissions,
-	fetchScopedGrants,
 	hasDeclaredGrants,
 } from '#lib/data/remote/access-objects.api.ts';
-import type {
-	AccessGraph,
-	AccessList,
-	GrantKind,
-	MyPermissions,
-	ScopedGrant,
-} from '#lib/data/namespace.ts';
+import type { AccessGraph, AccessList, GrantKind } from '#lib/data/namespace.ts';
 import { fetchWarehouse } from '#lib/data/remote/warehouses.api.ts';
+import { fetchRights, REFUSED, rightsOn } from '#lib/remote/my-permissions.svelte.ts';
 import { fetchProjectRole, roleIdOf } from '#lib/remote/people.api.ts';
 import { CONTAINED_BY } from '../access.ts';
 import { levelName, levelsOf, refusalReason, type Level } from './levels.ts';
 import { isGrantee, principalKey } from './principal.ts';
 import { roleIdInShort } from './way-words.ts';
-import {
-	peopleOf,
-	unexplained,
-	type AccessFacts,
-	type Listed,
-	type RoleFacts,
-	type StoredGrant,
-} from './ways.ts';
+import type { AccessFacts, Listed, RoleFacts, StoredGrant } from './ways.ts';
 
 /** Something that could not be read, and why. */
 export type Unread = { what: string; why: string };
@@ -44,17 +30,34 @@ export type Reach = {
 	holders: ApiResult<ReadonlyMap<string, Listed>>;
 	/** The catalog cut one of those lists short, so there may be more people. */
 	truncated: boolean;
-	mine: ApiResult<MyPermissions>;
+	/** Whoever has access to something in the object sees the object too, and is not among `holders`. */
+	seenFromInside: boolean;
+	/** What the reader may do on the object, by the action's name. */
+	mine: ApiResult<Readonly<Record<string, boolean>>>;
 	/** What could hide a reason why someone can reach the object. */
 	unread: readonly Unread[];
 	/** The requests behind this that failed, for the data layer, which looks for one that got no answer. */
 	failed: readonly ApiFailure[];
-	/** The first page of the grants made on what is in the object, read only when someone sees the object through one. */
-	inside: readonly ScopedGrant[];
 };
 
 /** A role can hold a role, and the catalog refuses a longer chain. */
 export const MOST_NESTED = 10;
+
+/** The right that a kind's `access/list` and `access/graph` ask. */
+const REVIEWS = {
+	table: 'can_review_access',
+	namespace: 'can_review_access',
+	warehouse: 'can_read_assignments',
+	project: 'can_read_assignments',
+} as const satisfies Record<GrantKind, string>;
+
+/** The rights that `readLevel` asks for on a container. */
+const ABOVE: Readonly<Record<GrantKind, readonly string[]>> = {
+	table: [],
+	namespace: ['can_get_metadata', 'can_review_access', 'can_read_assignments'],
+	warehouse: ['can_get_metadata', 'can_read_assignments'],
+	project: ['can_read_assignments'],
+};
 
 function grantsIn(graph: AccessGraph, at: number, declared: ReadonlySet<string>): StoredGrant[] {
 	return graph.edges
@@ -83,14 +86,23 @@ type Note = (answer: ApiResult<unknown> | null) => void;
 
 type LevelRead = { grants: StoredGrant[]; managed: boolean; unread: Unread[] };
 
-async function readLevel(level: Level, at: number, note: Note): Promise<LevelRead> {
+/** Whether to ask a door that wants the right on the object. */
+type May = (level: Level, right: string) => boolean;
+
+async function readLevel(level: Level, at: number, may: May, note: Note): Promise<LevelRead> {
 	const where = at === 0 ? `this ${level.kind}` : `${level.kind} ${levelName(level)}`;
 	const { kind, id } = level;
 	const [graph, switched, git] = await Promise.all([
-		fetchAccessGraph(level),
-		kind === 'namespace' || kind === 'warehouse' ? fetchManagedAccess({ kind, id }) : null,
+		may(level, REVIEWS[kind]) ? fetchAccessGraph(level) : REFUSED,
+		kind !== 'namespace' && kind !== 'warehouse'
+			? null
+			: may(level, 'can_get_metadata')
+				? fetchManagedAccess({ kind, id })
+				: REFUSED,
 		// A reader who may not read the declaration sees a declared grant as any other.
-		hasDeclaredGrants(kind) ? fetchDeclaredGrants({ kind, id }) : null,
+		hasDeclaredGrants(kind) && may(level, 'can_read_assignments')
+			? fetchDeclaredGrants({ kind, id })
+			: null,
 	]);
 	for (const answer of [graph, switched, git]) note(answer);
 	const declared = new Set(
@@ -154,13 +166,9 @@ const holdersIn = (list: AccessList): Map<string, Listed> =>
 
 type ProjectRead = { project: string | null; unread: Unread[] };
 
-async function readProject(
-	kind: GrantKind,
-	id: string,
-	chain: Level[],
-	note: Note,
-): Promise<ProjectRead> {
-	if (kind === 'project') return { project: id, unread: [] };
+async function readProject(chain: readonly Level[], note: Note): Promise<ProjectRead> {
+	const [object] = chain;
+	if (object?.kind === 'project') return { project: object.id, unread: [] };
 	// Only the warehouse's record names the project.
 	const warehouse = chain.find((level) => level.kind === 'warehouse');
 	if (warehouse === undefined) return { project: null, unread: [] };
@@ -187,25 +195,20 @@ export const fetchReach = query(
 			if (answer?.ok === false) failed.push(answer);
 		};
 		const chain = levelsOf(kind, id);
-		const inProject = readProject(kind, id, chain, note).then(async (read) => {
-			const above = kind !== 'project' && read.project !== null;
-			return {
-				...read,
-				levels: above ? [{ kind: 'project' as const, id: read.project ?? '' }] : [],
-				reads: above
-					? [await readLevel({ kind: 'project', id: read.project ?? '' }, chain.length, note)]
-					: [],
-			};
-		});
-		const [list, mine, onChain, owner] = await Promise.all([
-			fetchAccess({ kind, id }),
-			fetchMyPermissions({ kind, id }),
-			Promise.all(chain.map((level, at) => readLevel(level, at, note))),
-			inProject,
+		const { project, unread: unreadProject } = await readProject(chain, note);
+		const levels: Level[] =
+			project === null || kind === 'project' ? chain : [...chain, { kind: 'project', id: project }];
+		const rights = await fetchRights(
+			levels.map((level, at) => (at === 0 ? level : { ...level, relations: ABOVE[level.kind] })),
+		);
+		note(rights);
+		// Where the rights could not be read, each door answers for itself.
+		const may: May = (level, right) => !rights.ok || rightsOn(rights.data, level)[right] === true;
+		const [list, reads] = await Promise.all([
+			may({ kind, id }, REVIEWS[kind]) ? fetchAccess({ kind, id }) : REFUSED,
+			Promise.all(levels.map((level, at) => readLevel(level, at, may, note))),
 		]);
-		const reads = [...onChain, ...owner.reads];
 		const grants = reads.flatMap((read) => read.grants);
-		const { project } = owner;
 		const unreadRoles: Unread[] = [];
 		const roles = await rolesBehind(
 			grants.map((g) => g.subject),
@@ -225,31 +228,20 @@ export const fetchReach = query(
 			},
 		);
 		const facts: AccessFacts = {
-			levels: [...chain, ...owner.levels],
+			levels,
 			grants,
 			roles,
 			managed: reads.map((read) => read.managed),
 		};
-		const holders: Reach['holders'] = list.ok ? { ok: true, data: holdersIn(list.data) } : list;
-		const seesUnexplained =
-			holders.ok &&
-			peopleOf(kind, holders.data, facts, Date.now()).some((person) =>
-				unexplained(person, facts).includes('see'),
-			);
-		const inside =
-			seesUnexplained && (kind === 'warehouse' || kind === 'namespace')
-				? await fetchScopedGrants({ kind, id })
-				: null;
-		note(inside);
 		return {
 			project,
 			facts,
-			holders,
+			holders: list.ok ? { ok: true, data: holdersIn(list.data) } : list,
 			truncated: list.ok && list.data.truncated === true,
-			mine,
-			unread: [...reads.flatMap((read) => read.unread), ...owner.unread, ...unreadRoles],
+			seenFromInside: list.ok && list.data.grants.some((g) => g.also_held_beneath === true),
+			mine: rights.ok ? { ok: true, data: rightsOn(rights.data, { kind, id }) } : rights,
+			unread: [...reads.flatMap((read) => read.unread), ...unreadProject, ...unreadRoles],
 			failed,
-			inside: inside?.ok ? inside.data.grants : [],
 		};
 	},
 );

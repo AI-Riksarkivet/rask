@@ -121,6 +121,17 @@ test('a question about one person is answered in a sentence, with the path of ea
 	await expect(answer.getByRole('img', { name: 'No' })).toBeVisible();
 	await expect(answer).toContainText('What they hold does not give it:');
 	await expect(answer).toContainText('bob is a reader of this table.');
+
+	// A level that lets nobody see the namespace is not why bob sees it.
+	await addTuple(page, { user: 'user:bob', relation: 'tagger', object: 'namespace:acme$gold' });
+	await open(
+		page,
+		asked({ q: 'why', user: 'bob', relation: 'can_get_metadata', object: 'namespace:acme$gold' }),
+	);
+	await expect(page.getByTestId('answer')).toHaveText('bob can see namespace acme › gold');
+	await expect(answer).toContainText(
+		'A grant on something in the namespace lets them see it. None on the namespace itself, or on what contains it, does.',
+	);
 });
 
 test('who can do something is a row for each person, which opens to say why', async ({ page }) => {
@@ -145,21 +156,21 @@ test('who can do something is a row for each person, which opens to say why', as
 	);
 	expect((await accessState(page)).listUsersBodies[0]).toMatchObject(READS);
 
-	// A level that lets nobody see the namespace is not why Bob sees it.
-	await addTuple(page, { user: 'user:bob', relation: 'tagger', object: 'namespace:acme$gold' });
+	// Alice and Bob see the namespace too, by what they hold on the table in it.
 	await addTuple(page, { user: 'user:dana', relation: 'reader', object: 'namespace:acme$gold' });
 	await ask(page, 'Who can?', {
 		'What they do': 'can_get_metadata',
 		Object: 'namespace:acme$gold',
 	});
 	await expect(page.getByTestId('answer')).toHaveText(
-		'3 people and accounts can see namespace acme › gold',
+		'1 person or account can see namespace acme › gold',
 	);
-	await expect(people.locator('tr[data-key]')).toHaveText([
-		/alice\s+A grant on something in it/,
-		/bob\s+A grant on something in it/,
-		/dana\s+Reader of this namespace/,
-	]);
+	await expect(people.locator('tr[data-key]')).toHaveText([/dana\s+Reader of this namespace/]);
+	await expect(
+		page.getByText(
+			'Whoever has access to something in this namespace sees the namespace too, and is not in this list.',
+		),
+	).toBeVisible();
 });
 
 test('what someone can do something to is a list of objects, each with its why', async ({

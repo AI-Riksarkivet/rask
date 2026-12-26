@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mockMe, signIn, TOKEN } from './session';
+import { mockMe, signIn, takeRights, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { pasteSubject } from '../principal-field';
 
@@ -51,12 +51,6 @@ let token: string;
 
 const seed = async (page: Page, routes: Record<string, unknown>): Promise<void> => {
 	await page.request.post(`${MOCK_CATALOG}/__mock/seed`, { data: { bearer: token, routes } });
-};
-
-const deny = async (page: Page, actions: string[]): Promise<void> => {
-	await page.request.post(`${MOCK_CATALOG}/__mock/permissions`, {
-		data: { bearer: token, deny: actions },
-	});
 };
 
 const callsTo = async (page: Page, path: string): Promise<Body[]> => {
@@ -154,7 +148,13 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 		.filter((c) => !JSON.stringify(c.body).includes('can_administer'));
 	expect(judged).toHaveLength(1);
 	expect(judged[0]?.body).toEqual({
-		items: [{ kind: 'project', id: 'acme', relations: ['can_grant_admin', 'can_grant_member'] }],
+		items: [
+			{
+				kind: 'project',
+				id: 'acme',
+				relations: ['can_read_assignments', 'can_grant_admin', 'can_grant_member'],
+			},
+		],
 	});
 
 	// Search by name in the directory.
@@ -400,23 +400,20 @@ test('Roles lists, fills, empties and deletes through the role doors, and a role
 	).toHaveLength(2);
 });
 
-test('a reader the self-view refuses sees the people and no write control, and fills only a role they own', async ({
+test('a plain member is told that the list of members is not for them, and fills only a role they own', async ({
 	page,
 }) => {
-	await deny(page, [
-		'can_grant_admin',
-		'can_grant_member',
-		'can_create_role',
-		'can_read_assignments',
-	]);
+	await takeRights(page, token, {
+		deny: ['can_grant_admin', 'can_grant_member', 'can_create_role', 'can_read_assignments'],
+	});
 	// The catalog tells a plain member the names of people who hold a role, as Gina does.
 	await page.request.post(`${MOCK_CATALOG}/__mock/names`, {
 		data: { bearer: token, names: { [GINA]: { display_name: 'Gina Ek', email: null } } },
 	});
 	await page.goto('/projects/acme/members');
-	await expect(page.getByTestId('member-row').filter({ hasText: 'Gina Ek' })).toBeVisible();
-	await expect(page.getByTestId('member-row').filter({ hasText: 'rask-operator' })).toBeVisible();
-	await expect(page.getByRole('button', { name: /^(Make|Remove) / })).toHaveCount(0);
+	await expect(page.getByRole('main')).toContainText(
+		'Who holds access on this project is for its security admins to see.',
+	);
 	await expect(page.getByLabel('Member to add')).toHaveCount(0);
 	await expect(page.getByTestId('out-of-date')).toHaveCount(0);
 
@@ -475,7 +472,7 @@ test('an unanswered self-view offers no write control, says so, and offers them 
 	await expect(page.getByRole('button', { name: /^(Make|Remove) / })).toHaveCount(0);
 	await expect(page.getByLabel('Member to add')).toHaveCount(0);
 
-	const permissions = { can_grant_admin: true, can_grant_member: true };
+	const permissions = { can_read_assignments: true, can_grant_admin: true, can_grant_member: true };
 	await seed(page, { [door]: { results: [{ kind: 'project', id: 'acme', permissions }] } });
 	await page.clock.fastForward('00:10');
 	await expect(page.getByLabel('Member to add')).toBeVisible();

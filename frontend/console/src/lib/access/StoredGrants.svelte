@@ -1,31 +1,26 @@
 <script lang="ts">
-	// The grants on an object as the catalog stores them, those made on what is in it, and who may do each action by the
-	// catalog's own name for it. It reads on mounting, so mount it when it is asked for.
+	// The grants on an object and above it as the catalog stores them, and who may do each action by the catalog's own name
+	// for it.
 	import { page } from '$app/state';
 	import { Button } from '@ui-kit/core/button';
 	import * as Table from '@ui-kit/core/table';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
 	import type { GrantKind } from '#lib/data/namespace.ts';
 	import Link from '#lib/Link.svelte';
-	import { fetchProjectRoles, roleIdOf } from '#lib/remote/people.api.ts';
 	import { accessHref, scopeOf } from '#lib/scope.ts';
-	import GrantsInside from './GrantsInside.svelte';
-	import { Subject } from './identity/index.ts';
+	import GrantHolder from './GrantHolder.svelte';
 	import { endsInWords, levelName, type Place } from './levels.ts';
 	import type { Reach } from './reach.api.ts';
 	import { takenBackHere } from './rungs.ts';
 	import Since from './Since.svelte';
-	import { roleWords } from './way-words.ts';
 	import type { StoredGrant } from './ways.ts';
 
 	let {
 		kind,
-		id,
 		reach,
 		ontakeback,
 	}: {
 		kind: GrantKind;
-		id: string;
 		reach: Reach;
 		/** Asks whether to take a grant on this object back; `null` when the reader may not. */
 		ontakeback: ((grant: StoredGrant) => void) | null;
@@ -38,22 +33,8 @@
 			? [...reach.holders.data].filter(([, { people, cut }]) => people.size > 0 || cut)
 			: [],
 	);
-	// A role that only a grant inside names is not among those read for this object.
-	const rolesRead = $derived(reach.project === null ? null : fetchProjectRoles(reach.project));
-	const roles = $derived.by(() => {
-		const answer = rolesRead?.current;
-		const named = (answer?.ok ? answer.data : []).map(
-			(role) => [role.id, { name: role.name, members: null }] as const,
-		);
-		return new Map([...named, ...reach.facts.roles]);
-	});
+	const roles = $derived(reach.facts.roles);
 </script>
-
-{#snippet who(subject: string)}
-	{@const role = roleIdOf(subject)}
-	{#if role !== null}<span class="mr-1">role {roleWords(role, roles)}</span>{/if}
-	<Subject value={subject} class="bg-muted border-border mr-1 mb-[3px] rounded-sm border px-1.5" />
-{/snippet}
 
 {#snippet place(level: Place | undefined, at: number)}
 	{@const href = level && accessHref(scopeOf(page.params), level.kind, level.id)}
@@ -88,7 +69,7 @@
 						<Table.Row class="hover:bg-transparent">
 							<Table.Cell class="pl-0 align-baseline whitespace-normal">
 								<div class="flex flex-wrap items-baseline gap-1">
-									{@render who(grant.subject)}
+									<GrantHolder subject={grant.subject} {roles} />
 								</div>
 							</Table.Cell>
 							<Table.Cell class="text-muted-foreground align-baseline font-mono whitespace-normal">
@@ -126,13 +107,6 @@
 		{/if}
 	</section>
 
-	{#if kind === 'warehouse' || kind === 'namespace'}
-		<section class="flex flex-col gap-1.5" data-testid="grants-within">
-			<h3 class={HEADING}>Grants inside this {kind}</h3>
-			<GrantsInside {kind} {id} mayTakeBack={ontakeback !== null} {who} />
-		</section>
-	{/if}
-
 	{#if held.length > 0}
 		<section class="flex flex-col gap-1.5" data-testid="grants-effective">
 			<h3 class={HEADING}>Who may do each action</h3>
@@ -151,7 +125,7 @@
 							</Table.Cell>
 							<Table.Cell class="align-baseline whitespace-normal">
 								<div class="flex flex-wrap items-baseline gap-1">
-									{#each people as user (user)}{@render who(user)}{/each}
+									{#each people as user (user)}<GrantHolder subject={user} {roles} />{/each}
 									{#if cut}and more{/if}
 								</div>
 							</Table.Cell>

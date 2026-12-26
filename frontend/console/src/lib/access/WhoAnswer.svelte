@@ -16,7 +16,7 @@
 	import { machineOf } from './principal-names.ts';
 	import { graphHref, personHref, type Question } from './question.ts';
 	import Reasons from './Reasons.svelte';
-	import { throughWords } from './way-words.ts';
+	import { insideWords, throughWords } from './way-words.ts';
 
 	let { question }: { question: Extract<Question, { ask: 'who' }> } = $props();
 
@@ -79,6 +79,9 @@
 		<p class="text-muted-foreground m-0">
 			The store reached its limit or ran out of time, so there may be more.
 		</p>
+	{/if}
+	{#if who.seenFromInside}
+		<p class="text-muted-foreground m-0">{insideWords(kind)}</p>
 	{/if}
 	{#if who.unread !== null}
 		<p class="m-0">What lets them could not be read: {who.unread}.</p>

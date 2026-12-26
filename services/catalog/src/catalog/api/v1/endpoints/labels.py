@@ -6,7 +6,7 @@ project endpoint checks its caller itself.
 
 import logging
 from collections.abc import Sequence
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query
@@ -264,14 +264,14 @@ async def _registered(database: Database, project: str) -> str:
     return project
 
 
-async def _readable_project(id: str, context: AuthzContextDep, database: DatabaseDep) -> str:
-    """The project's id, for a member of it or an estate admin.
+async def _project_opened_by(id: str, context: AuthzContextDep, database: DatabaseDep, *, relation: Literal["member", "can_get_metadata"]) -> str:
+    """The project's id, for whoever holds `relation` on it and for an estate admin.
 
     Anyone else is answered 404 as for a missing project, so the answer does not say that the project exists.
     """
     project = _project(id)
     obj = fga_ids.project_object(project)
-    doors = [decisions.Right(relation="can_list_all_projects", obj=context.settings.fga_root_object), decisions.Right(relation="member", obj=obj)]
+    doors = [decisions.Right(relation="can_list_all_projects", obj=context.settings.fga_root_object), decisions.Right(relation=relation, obj=obj)]
     try:
         await door_gates.require_any_relation(context, doors=doors, about=obj)
     except PermissionDeniedError as exc:
@@ -292,7 +292,7 @@ async def list_label_definitions(*, id: str, context: AuthzContextDep, database:
 
     Open to a member of the project and to whoever may list every project; anyone else is answered 404.
     """
-    project = await _readable_project(id, context, database)
+    project = await _project_opened_by(id, context, database, relation="member")
     async with database.reading() as session:
         return await object_labels.definitions(session, project)
 
@@ -378,11 +378,12 @@ async def list_labelled_objects(
 ) -> LabelledObjectsResponse:
     """The project's labelled tables and namespaces with their labels, a page at a time.
 
-    Open to a member of the project and to whoever may list every project; anyone else is answered 404. An object is
-    listed when the caller holds `can_get_metadata` on it, under its current name. One in the trash is not listed. A page
-    may be short, or empty, while more objects follow: read on while the answer has a `page_token`.
+    Open to whoever may see something in the project (`can_get_metadata`) and to whoever may list every project; anyone else
+    is answered 404. An object is listed when the caller holds `can_get_metadata` on it, under its current name. One in the
+    trash is not listed. A label the project does not define answers an empty list. A page may be short, or empty, while
+    more objects follow: read on while the answer has a `page_token`.
     """
-    project = await _readable_project(id, context, database)
+    project = await _project_opened_by(id, context, database, relation="can_get_metadata")
 
     async def fetch(after: str | None, size: int) -> list[tuple[str, ObjectLabelsResponse]]:
         async with database.reading() as session:

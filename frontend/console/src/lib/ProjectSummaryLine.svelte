@@ -1,7 +1,7 @@
 <script lang="ts">
 	// What a project holds and who runs it, in one line under its name.
 	import { principalKey } from '#lib/access/principal.ts';
-	import type { ProjectSummary } from '#lib/catalog.ts';
+	import { seesAsMember, type ProjectSummary } from '#lib/catalog.ts';
 	import type { TablePlaces } from '#lib/data/table-places.ts';
 	import { countOf, figure } from '#lib/plural.ts';
 	import { warehousesInWords } from '#lib/projects.ts';
@@ -35,7 +35,9 @@
 		];
 	});
 	const runBy = $derived.by((): Piece[] => {
-		if (detail.admins_unanswered) return [' Who runs it could not be read.'];
+		if (!seesAsMember(detail))
+			return [' You are not a member, so you see only what you were given access to.'];
+		if (admins === null) return [' Who runs it could not be read.'];
 		if (admins.length === 0) return [' Nobody is its admin.'];
 		const named = admins.slice(0, NAMED).map((admin): Piece => {
 			const { text, title } = principalLabel(principalKey(admin));

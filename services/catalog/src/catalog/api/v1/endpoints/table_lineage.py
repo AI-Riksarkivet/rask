@@ -20,7 +20,7 @@ from catalog.api.authz import decisions, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import DatabaseDep, ResolvedTableDep
 from catalog.api.pagination import ListingTokensDep, ListLimit
-from catalog.api.v1.endpoints.projects import readable_project
+from catalog.api.v1.endpoints.projects import ReadableProject, readable_project
 from catalog.core import version_retention
 from catalog.core.storable import MAX_INTEGER
 from catalog.services import provenance, table_claims
@@ -29,7 +29,6 @@ from catalog.services.provenance import CommitKey, ProjectCommit
 from catalog.services.tables import versions
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
-from lakehouse.records.project_records import ProjectRecord
 
 
 management_router = APIRouter(prefix="/management/v1/table", tags=["lineage"])
@@ -378,7 +377,7 @@ async def get_version_provenance(
 @projects_router.get("/{project_id}/commits")
 async def list_project_commits(
     *,
-    project: Annotated[ProjectRecord, Depends(readable_project)],
+    readable: Annotated[ReadableProject, Depends(readable_project)],
     context: AuthzContextDep,
     database: DatabaseDep,
     tokens: ListingTokensDep,
@@ -389,14 +388,16 @@ async def list_project_commits(
 
     Answered to the callers who may read the project; anyone else gets 404, as for a project that does not exist. A
     commit is listed to a caller with `can_get_metadata` on its table, those of a dropped table included until its drop is
-    released, which revokes every grant on it. `complete` is false when one on this page was left out. A table whose drop was
-    released, or that was deregistered or removed with its warehouse, is not listed and does not make a page incomplete.
+    released, which revokes every grant on it. `complete` is false when one on this page was left out, and always for a
+    caller who reads only part of the project. A table whose drop was released, or that was deregistered or removed with its
+    warehouse, is not listed and does not make a page incomplete.
 
     A page may be short, or empty, while more commits follow: read on while the answer has a `page_token`.
     """
     authz = decisions.authorization(context)
-    held = await visible_pages.seen_by(authz, context, "table")
+    held = await visible_pages.seen_by(authz, "table")
     among = None if held is None else {UUID(found) for obj in held if (found := minted_uuid(obj)) is not None}
+    project = readable.record
     listing = f"commits of {project.id}"
     after = tokens.read(listing, page_token, CommitKey)
     judged: list[ProjectCommit] = []
@@ -411,7 +412,8 @@ async def list_project_commits(
         return [fga_ids.table_object(str(commit.table.uuid)) for commit in commits]
 
     page, last = await visible_pages.judged_rows(authz, relation=visible_pages.LISTING_RELATION, fetch=fetch, objects_of=judged_on, after=after, limit=limit)
-    left_out = len(page) < sum(last is None or not last.newer_than(commit.key) for commit in judged)
+    # A complete page would tell someone who is no member when another table of the project is written.
+    left_out = not readable.whole or len(page) < sum(last is None or not last.newer_than(commit.key) for commit in judged)
     if among is not None and not left_out:
         async with database.reading() as session:
             unread = await provenance.project_commits(session, project.id, after=after, limit=1, outside=among)

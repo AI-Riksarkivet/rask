@@ -41,7 +41,13 @@ export const accessGraph = (object: string, edges: Edge[]) => ({
 export async function takeBack(
 	page: Page,
 	people: Locator,
-	{ who, level, on, says }: { who: string; level: string; on: string; says: string },
+	{
+		who,
+		shown = who,
+		level,
+		on,
+		says,
+	}: { who: string; shown?: string; level: string; on: string; says: string },
 ): Promise<void> {
 	await people.locator(`tr[data-key="${who}"]`).click();
 	await page
@@ -49,7 +55,7 @@ export async function takeBack(
 		.getByRole('button', { name: `Take back ${level}` })
 		.click();
 	const question = page.getByRole('alertdialog', {
-		name: `Take back ${level} on ${on} from ${who}?`,
+		name: `Take back ${level} on ${on} from ${shown}?`,
 	});
 	await expect(question).toContainText(says);
 	await question.getByRole('button', { name: 'Take back' }).click();

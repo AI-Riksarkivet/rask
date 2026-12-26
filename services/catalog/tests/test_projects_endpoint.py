@@ -1,6 +1,6 @@
 """Reading projects, one or all: their warehouses and their administrators.
 
-When OpenFGA cannot name the administrators, `admins` is empty and `admins_unanswered` is true.
+When OpenFGA cannot name the administrators, `admins` is null and `admins_unanswered` is true.
 """
 
 import asyncio
@@ -71,8 +71,8 @@ def _get(project_id: str, settings: Any, *, token: Any = None, client: Any = Non
     async def _got() -> ep.ProjectResponse:
         async with opened_catalog_database() as database:
             context = AuthzContext(client=client, settings=settings, token=token)
-            record = await ep.readable_project(project_id, context, database)
-            return await ep.get_project(record=record, context=context, database=database)
+            project = await ep.readable_project(project_id, context, database)
+            return await ep.get_project(project=project, context=context, database=database)
 
     return asyncio.run(_got())
 
@@ -117,13 +117,13 @@ def _an_estate_observer(monkeypatch: pytest.MonkeyPatch) -> None:
     ("deadline_seconds", "admins"),
     [
         pytest.param(3.0, [("acme", ["dex~alice", "dex~carol"], False), ("globex", [], False)], id="answered-in-time"),
-        pytest.param(1e-6, [("acme", [], True), ("globex", [], True)], id="past-the-servers-deadline"),
+        pytest.param(1e-6, [("acme", None, True), ("globex", None, True)], id="past-the-servers-deadline"),
     ],
 )
 def test_admins_are_the_projects_effective_administrators(
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
     deadline_seconds: float,
-    admins: list[tuple[str, list[str], bool]],
+    admins: list[tuple[str, list[str] | None, bool]],
 ) -> None:
     """An administrator may hold the rung directly or through a role. A member is not one.
 
@@ -135,15 +135,16 @@ def test_admins_are_the_projects_effective_administrators(
         ("user:dex~carol", "assignee", "role:leads"),
         ("user:dex~dave", "member", "project:globex"),
     )
-    settings = _settings(fga_enabled=True).model_copy(update={"fga_list_deadline_seconds": deadline_seconds})
 
     async def _as_bob() -> list[ep.ProjectResponse]:
-        async with fga_provision.make_client(openfga_store.url, openfga_store.store_id, openfga_store.model_id, token_file=None) as client:
-            return await _listed(AuthzContext(client=client, settings=settings, token=_BOB))
+        async with fga_provision.make_client(
+            openfga_store.url, openfga_store.store_id, openfga_store.model_id, token_file=None, list_deadline_seconds=deadline_seconds
+        ) as client:
+            return await _listed(AuthzContext(client=client, settings=_settings(fga_enabled=True), token=_BOB))
 
     result = asyncio.run(_as_bob())
 
-    assert [(p.project, sorted(p.admins), p.admins_unanswered) for p in result] == admins
+    assert [(p.project, None if p.admins is None else sorted(p.admins), p.admins_unanswered) for p in result] == admins
 
 
 @pytest.mark.usefixtures("tenants")
@@ -156,7 +157,7 @@ def test_admins_degrade_on_fga_outage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ep.fga_reads, "list_users", _outage)
     result = _list(_settings(fga_enabled=True), token=_BOB, client=_client())
     assert [p.project for p in result] == ["acme", "globex"]
-    assert [(p.admins, p.admins_unanswered) for p in result] == [([], True), ([], True)]
+    assert [(p.admins, p.admins_unanswered) for p in result] == [(None, True), (None, True)]
 
 
 @pytest.mark.usefixtures("tenants")
@@ -171,4 +172,4 @@ def test_admins_degrade_on_a_slow_fga(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ep.fga_reads, "list_users", _slow)
     result = _list(_settings(fga_enabled=True), token=_BOB, client=_client())
     # Without the flag, this would read as a project nobody administers.
-    assert [(p.project, p.admins, p.admins_unanswered) for p in result] == [("acme", [], True), ("globex", [], True)]
+    assert [(p.project, p.admins, p.admins_unanswered) for p in result] == [("acme", None, True), ("globex", None, True)]

@@ -1,6 +1,6 @@
 """A table with no authorization tuple refuses everybody, its creator included, so the drift report names it."""
 
-from lakehouse.governed.fga_reads import GrantCensus
+from lakehouse.maintenance_doors import GrantCensusResponse
 from maintenance.services import reconcile
 
 
@@ -16,7 +16,7 @@ def test_only_a_table_with_no_tuples_is_reported() -> None:
             settled_tables={uuid: table for table, uuid in names.items()},
             namespaces_after={silver: "lakehouse$silver"},
             # The container still names the table, which is no tuple of the table's own.
-            tuples=GrantCensus(counts_by_type={"table": {held: 2}}, named_by={f"table:{bare}": [f"namespace:{silver}"]}),
+            tuples=GrantCensusResponse(enabled=True, counts_by_type={"table": {held: 2}}, named_by={f"table:{bare}": [f"namespace:{silver}"]}),
         )
     )
 

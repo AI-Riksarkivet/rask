@@ -118,6 +118,8 @@ export const ListUsersResultSchema = mirrors<Wire['AccessListUsersResponse']>()(
 		user_relation: v.optional(v.nullable(v.string()), null),
 		/** `users` may be missing some: the store reached its limit or ran out of time. */
 		truncated: v.boolean(),
+		/** Whoever holds a grant on something in the object holds the relation too, and is not in `users`. */
+		also_held_beneath: v.optional(v.boolean(), false),
 	}),
 );
 export type ListUsersResult = v.InferOutput<typeof ListUsersResultSchema>;

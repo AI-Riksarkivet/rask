@@ -222,8 +222,28 @@ jobs:
       - name: Runner disk headroom
         run: df -h / | tail -1
 
+      # The lane's sessions end with the console in a browser.
+      - uses: oven-sh/setup-bun@4bc047ad259df6fc24a6c9b0f9a0cb08cf17fbe5 # v2
+        if: matrix.sessions == 'lane'
+        with:
+          bun-version-file: frontend/package.json
+      - name: Install the console's browser test
+        if: matrix.sessions == 'lane'
+        run: |
+          (cd frontend && bun install --frozen-lockfile)
+          (cd frontend/console && bunx playwright install --with-deps chromium)
+
       - name: Live e2e — governed kind stack, the ${{ matrix.sessions }} sessions
         run: E2E_SESSIONS=${{ matrix.sessions }} make e2e-ci
+
+      - name: Upload the browser test's picture on failure
+        if: failure() && matrix.sessions == 'lane'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: console-in-a-browser
+          path: frontend/console/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The one check a branch rule names: green only when both session groups were.
   e2e-stack:

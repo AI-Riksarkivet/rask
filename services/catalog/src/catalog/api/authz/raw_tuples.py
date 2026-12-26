@@ -24,6 +24,8 @@ __all__ = ["refuse_a_write"]
 
 #: The relation that says which project a role or a warehouse belongs to.
 _PROJECT = "project"
+#: The relation through which a project names its warehouses.
+_CHILD = "child"
 #: What belongs to no project.
 _NO_PROJECT: frozenset[str | None] = frozenset({None})
 #: Where a label's curator lets a project's role use the label.
@@ -37,8 +39,8 @@ async def refuse_a_write(client: OpenFgaClient, resolver: Resolver, tup: ClientT
     and for one given by its uuid.
 
     Raises:
-        InvalidInputError: The subject is a project's role and the object is not that project's, the tuple moves a role or a
-            warehouse to another project, the object is an estate other than the one there is, or the tuple nests a role past
+        InvalidInputError: The subject is a project's role and the object is not that project's, the tuple ties a role or a
+            warehouse to a project it is not in, the object is an estate other than the one there is, or the tuple nests a role past
             `project_admins.MAX_ROLE_CHAIN` or in a ring.
         ProjectNotFoundError: No such project.
         WarehouseNotFoundError: No such warehouse.
@@ -49,7 +51,9 @@ async def refuse_a_write(client: OpenFgaClient, resolver: Resolver, tup: ClientT
     """
     held_by = frozenset({await resolver.project_of(named[0])}) if named is not None else await _projects_of(client, resolver, tup.object)
     if tup.relation == _PROJECT:
-        await _refuse_another_project(resolver, tup)
+        await _refuse_another_project(resolver, tup.object, project=tup.user)
+    elif tup.relation == _CHILD and tup.object.startswith("project:"):
+        await _refuse_another_project(resolver, tup.user, project=tup.object)
     if tup.user.startswith("role:"):
         instead = _LABEL_DOOR if tup.object.startswith("classification:") else ""
         await grant_authority.refuse_a_role_of_another_project(client, resolver, tup.user, named=tup.object, held_by=held_by, instead=instead)
@@ -126,17 +130,18 @@ async def _named_by_one(client: OpenFgaClient, containers: set[str], obj: str) -
     return False
 
 
-async def _refuse_another_project(resolver: Resolver, tup: ClientTuple) -> None:
-    """Refuse a `project` edge that names another project than the row of the role or warehouse does.
+async def _refuse_another_project(resolver: Resolver, obj: str, *, project: str) -> None:
+    """Refuse an edge between the role or warehouse `obj` and another project than its row names.
 
-    Whoever manages the project an edge names manages the role, or administers the warehouse. A role known by name has no
-    row, and the estate's own warehouse has no project, so neither is given one.
+    Whoever manages the project an edge names manages the role, or administers the warehouse, and a project's own edge
+    shows it to whoever sees something in the warehouse. A role known by name has no row, and the estate's own warehouse
+    has no project, so neither is given one.
     """
-    kind, _, object_id = tup.object.partition(":")
+    kind, _, object_id = obj.partition(":")
     if kind == "role":
         recorded = await resolver.role_project(object_id) if is_spelled_as_a_uuid(object_id) else None
     else:
         recorded = await resolver.project_of(object_id)
-    if recorded is None or tup.user != f"project:{recorded}":
+    if recorded is None or project != f"project:{recorded}":
         belongs = f"project {recorded!r}" if recorded is not None else "no project"
-        raise InvalidInputError(f"{tup.object} belongs to {belongs} and cannot be given to {tup.user}")
+        raise InvalidInputError(f"{obj} belongs to {belongs} and cannot be given to {project}")

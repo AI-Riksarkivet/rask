@@ -20,10 +20,14 @@ from openfga_sdk.models.list_objects_response import ListObjectsResponse
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed.audit import AUDIT_LOGGER
+from lakehouse.governed.fga_resilience import expect_list_deadline
 from tests import seeding
+from tests.app_state import app_of
 from tests.postgres_server import PostgresDatabase
 
 
+#: The spec's ServiceUnavailable.
+SERVICE_UNAVAILABLE = 17
 _ROWS = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
 
 
@@ -117,21 +121,19 @@ async def _unanswered(*_args: Any, **_kwargs: Any) -> ListObjectsResponse:  # no
 
 
 @pytest.mark.parametrize("listing", [pytest.param(_cut_at_the_deadline, id="cut-at-the-deadline"), pytest.param(_unanswered, id="unanswered")])
-def test_the_root_judges_every_warehouse_when_openfgas_list_is_not_whole(
+def test_the_root_is_unanswered_and_not_short_when_openfgas_list_is_not_whole(
     estate: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
     catalog_database: PostgresDatabase,
     monkeypatch: pytest.MonkeyPatch,
     listing: Callable[..., Awaitable[ListObjectsResponse]],
 ) -> None:
-    """OpenFGA's ListObjects (v1.18.3) answers what it found once its deadline passes, with no sign that it stopped. So a list
-    that took the deadline, like one that never came, is not trusted and the root judges every warehouse."""
+    """OpenFGA's ListObjects (v1.18.3) answers what it found once its deadline passes, with no sign that it stopped. dave
+    reads one warehouse, and without a whole list nothing says that they see nothing in the other."""
     seeding.put_warehouse(catalog_database.url, {"id": "acme-wh", "project": "acme"})
     estate.store.write((estate.person("dave"), "reader", "warehouse:acme-wh"))
-    from catalog.core.config import get_settings
-
-    monkeypatch.setattr(get_settings(), "fga_list_deadline_seconds", 0.05)
+    expect_list_deadline(app_of(estate.client).state.fga, 0.05)
     monkeypatch.setattr(OpenFgaClient, "list_objects", listing)
 
-    listed = _ok(estate, "/v1/namespace/$/list", caller="dave")
+    listed = estate.client.get("/v1/namespace/$/list", headers=estate.bearer("dave"))
 
-    assert listed["namespaces"] == ["acme-wh"]
+    assert (listed.status_code, listed.json().get("code"), listed.json().get("namespaces")) == (503, SERVICE_UNAVAILABLE, None), listed.text

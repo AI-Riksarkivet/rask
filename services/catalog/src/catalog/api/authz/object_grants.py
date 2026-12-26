@@ -7,6 +7,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Coroutine, Sequence
 from functools import partial
+from itertools import batched
 from typing import Any, Literal
 
 import anyio.from_thread
@@ -810,12 +811,14 @@ async def write_registry_edges(
     """Write structural tuples rebuilt from a registry record. Does nothing when OpenFGA is off.
 
     Raises:
-        ServiceUnavailableError: OpenFGA is on but not connected, or did not answer.
+        ServiceUnavailableError: OpenFGA is on but not connected, or did not answer. Some of the tuples may be written;
+            the same call again writes the rest.
     """
-    if (client := wired(context.settings, context.client)) is None or not edges:
+    if (client := wired(context.settings, context.client)) is None:
         return
     actor = caller_subject(context.token)
-    await fga_writes.write_tuples(client, edges, actor=actor, origin="registry_rebuild")  # noqa: TID251
+    for batch in batched(edges, fga_writes.TUPLES_PER_WRITE, strict=False):
+        await fga_writes.write_tuples(client, list(batch), actor=actor, origin="registry_rebuild")  # noqa: TID251
 
 
 async def revoke_expired_object(

@@ -50,18 +50,11 @@ async def _estate_standing(client: OpenFgaClient, settings: FgaSettings, sub: st
         return None
 
 
-async def _project_ids(client: OpenFgaClient, settings: FgaSettings, sub: str, *, relation: str) -> list[str] | None:
+async def _project_ids(client: OpenFgaClient, sub: str, *, relation: str) -> list[str] | None:
     """The ids of the projects the caller holds `relation` on, sorted; `None` when OpenFGA does not finish in time."""
     try:
         async with asyncio.timeout(_LOOKUP_BUDGET_SECONDS):
-            listing = await fga_reads.list_objects(
-                client,
-                user=sub,
-                relation=relation,
-                object_type="project",
-                deadline_seconds=settings.fga_list_deadline_seconds,
-                retry=fga_resilience.ONE_ATTEMPT,
-            )
+            listing = await fga_reads.list_objects(client, user=sub, relation=relation, object_type="project", retry=fga_resilience.ONE_ATTEMPT)
     except ServiceUnavailableError, TimeoutError:
         log.warning("me_projects_unavailable", extra={"relation": relation})
         return None
@@ -118,8 +111,8 @@ async def get_me(context: AuthzContextDep, database: DatabaseDep) -> MeResponse:
     estate_admin, can_create_project, admin_ids, member_ids = await asyncio.gather(
         _estate_standing(client, context.settings, caller.subject, relation="can_administer_estate"),
         _estate_standing(client, context.settings, caller.subject, relation="can_create_project"),
-        _project_ids(client, context.settings, caller.subject, relation="can_administer"),
-        _project_ids(client, context.settings, caller.subject, relation="member"),
+        _project_ids(client, caller.subject, relation="can_administer"),
+        _project_ids(client, caller.subject, relation="member"),
     )
     looked_up: dict[MeLookup, object] = {
         "estate_admin": estate_admin,

@@ -31,6 +31,7 @@ in production, no OpenFGA:
   `OPENFGA_LIST_OBJECTS_MAX_RESULTS` at 1,000 (its default) or above: the catalog reads a ListObjects answer of 1,000
   objects as possibly cut (`fga_reads.LIST_OBJECTS_SERVER_CAP`) and every shorter one as whole, so under a lower cap a
   caller holding more objects than it is shown fewer tables, warehouses, projects and roles than it may see, and nothing says so.
+  A list that stops at the deadline is answered 503 wherever it would decide what a caller sees of a project, warehouse or namespace.
   Run v1.23.1, the version the chart pins, or a later one: on v1.18.3 one question that took every datastore connection
   locked the server up, so that it answered nobody for the minute it was watched and did not stop on SIGTERM.
 
@@ -379,6 +380,11 @@ other than `ghost_namespaces`, `unlinked_objects` and `untenanted_warehouses` is
 grants, which change neither the bytes the purge deletes nor the live tables it checks them against. No alert fires on
 it: read those log lines. The bound moves with the chart's `catalog.requestDeadlineSeconds`, which sets the catalog's
 deadline and, with a few seconds' margin, maintenance's wait for the answer.
+
+**A warehouse that lost its link to its project** is named under `untenanted_warehouses`: OpenFGA lacks its `project`
+tuple, so the project's rungs do not reach it, or the project's `child` tuple that names it, so whoever sees only
+something in the warehouse does not see the project. `POST /management/v1/grants/tenancy/rebuild` writes what is
+missing.
 
 **A table or namespace that lost its link to its container** is named under `unlinked_objects`: OpenFGA lacks its
 `parent` tuple, or the container's `child` tuple that names it, so the container's readers cannot read it. With

@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from catalog.services import warehouses as wh_svc
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.governed import fga_reads
+from lakehouse.maintenance_doors import GrantCensusResponse
 from lakehouse.naming import UUID_PROPERTY
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import reconcile as mod
@@ -68,19 +69,18 @@ class _FakeGrants:
         self.tuples = tuples or {}
         self.error = error
 
-    def census(self) -> fga_reads.GrantCensus:
+    def census(self) -> GrantCensusResponse:
         if self.error is not None:
             raise self.error
-        tenanted = {name.partition(":")[2] for name, pairs in self.tuples.items() if name.startswith("warehouse:") and "project" in dict(pairs).values()}
         parents: dict[str, list[str]] = {}
         named_by: dict[str, list[str]] = {}
         for name, pairs in self.tuples.items():
             for user, relation in pairs:
-                if relation == "parent":
+                if relation in ("parent", "project"):
                     parents.setdefault(name, []).append(user)
                 if relation == "child":
                     named_by.setdefault(user, []).append(name)
-        counted = fga_reads.GrantCensus(tenanted_warehouses=tenanted, parents=parents, named_by=named_by)
+        counted = GrantCensusResponse(enabled=True, parents=parents, named_by=named_by)
         for name, pairs in sorted(self.tuples.items()):
             kind, _, key = name.partition(":")
             for _user, relation in pairs:
@@ -158,7 +158,7 @@ class _Estate:
         warehouse.create_namespace(CreateNamespaceRequest(id=["wh-a", "team_ns"], properties={UUID_PROPERTY: team}))
         self.fga = _FakeGrants(
             {
-                "project:acme": [("user:alice", "admin")],
+                "project:acme": [("user:alice", "admin"), ("warehouse:wh-a", "child")],
                 "warehouse:wh-a": [("user:alice", "owner"), ("project:acme", "project"), (f"namespace:{team}", "child")],
                 f"namespace:{team}": [("warehouse:wh-a", "parent")],
             }
@@ -242,12 +242,12 @@ def test_unreferenced_projects_fires_on_a_record_with_no_tuples(stores: _Stores,
 @pytest.mark.parametrize(
     ("names_the_edges", "found", "unavailable"),
     [
-        pytest.param(True, [("wh-a", "acme")], [], id="the-census-names-the-edges"),
-        pytest.param(False, [], ["untenanted_warehouses"], id="a-catalog-whose-census-does-not-name-them"),
+        pytest.param(True, [("wh-a", "acme", ["project"])], [], id="the-census-names-the-edges"),
+        pytest.param(False, [], ["untenanted_warehouses", "unlinked_objects"], id="a-catalog-whose-census-does-not-name-them"),
     ],
 )
 def test_a_warehouse_that_lost_only_its_edge_to_its_project_is_named_and_stops_no_purge(
-    names_the_edges: bool, found: list[tuple[str, str]], unavailable: list[str], stores: _Stores, tmp_path: Path
+    names_the_edges: bool, found: list[tuple[str, str, list[str]]], unavailable: list[str], stores: _Stores, tmp_path: Path
 ) -> None:
     """The warehouse keeps its owner and its project its admin, so it is no ghost and the project is not unreferenced.
 
@@ -258,14 +258,14 @@ def test_a_warehouse_that_lost_only_its_edge_to_its_project_is_named_and_stops_n
     estate.fga.tuples["warehouse:wh-ending"] = [("user:alice", "owner")]
     estate.warehouse("wh-ending", deleting_by="alice")
 
-    def census() -> fga_reads.GrantCensus:
+    def census() -> GrantCensusResponse:
         counted = estate.fga.census()
         estate.warehouse("wh-made")
-        return counted if names_the_edges else counted.model_copy(update={"tenanted_warehouses": None})
+        return counted if names_the_edges else counted.model_copy(update={"named_by": None})
 
     report = estate.run(census)
 
-    assert [(w.id, w.project) for w in report.untenanted_warehouses] == found
+    assert [(w.id, w.project, w.missing) for w in report.untenanted_warehouses] == found
     assert ([u.category for u in report.unavailable], report.total) == (unavailable, 0)
     assert "walked no storage" in (report_is_clean(report) or ""), "the purge waits only for the daily scan's walk"
 
@@ -611,26 +611,26 @@ class _MidSweep:
             connection.close()
 
 
-def _a_project_whose_row_commits_after_its_grant_is_read(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
-    def census() -> fga_reads.GrantCensus:
+def _a_project_whose_row_commits_after_its_grant_is_read(sweep: _MidSweep) -> Callable[[], GrantCensusResponse]:
+    def census() -> GrantCensusResponse:
         sweep.commit_once_the_report_waits(sweep.project_being_created("late"))
         return sweep.estate.fga.census()
 
     return census
 
 
-def _a_create_that_outlives_the_wait(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+def _a_create_that_outlives_the_wait(sweep: _MidSweep) -> Callable[[], GrantCensusResponse]:
     sweep.estate.settings = sweep.estate.settings.model_copy(update={"catalog_request_deadline_s": 0.3})
 
-    def census() -> fga_reads.GrantCensus:
+    def census() -> GrantCensusResponse:
         sweep.project_being_created("late")
         return sweep.estate.fga.census()
 
     return census
 
 
-def _a_project_created_after_the_census(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
-    def census() -> fga_reads.GrantCensus:
+def _a_project_created_after_the_census(sweep: _MidSweep) -> Callable[[], GrantCensusResponse]:
+    def census() -> GrantCensusResponse:
         counted = sweep.estate.fga.census()
         seeding.put_project(sweep.estate.stores.database_url, {"id": "fresh", "created_by": "bob"})
         return counted
@@ -638,14 +638,14 @@ def _a_project_created_after_the_census(sweep: _MidSweep) -> Callable[[], fga_re
     return census
 
 
-def _a_table_granted_before_its_manifest_names_it(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+def _a_table_granted_before_its_manifest_names_it(sweep: _MidSweep) -> Callable[[], GrantCensusResponse]:
     table_uuid = sweep.table_row("wh-a$team_ns$arriving", f"{sweep.estate.warehouse_root}/arriving")
     sweep.estate.fga.tuples[f"table:{table_uuid}"] = [("user:bob", "owner")]
     return sweep.estate.fga.census
 
 
-def _a_table_created_after_the_census(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
-    def census() -> fga_reads.GrantCensus:
+def _a_table_created_after_the_census(sweep: _MidSweep) -> Callable[[], GrantCensusResponse]:
+    def census() -> GrantCensusResponse:
         counted = sweep.estate.fga.census()
         made = sweep.estate.catalog(sweep.estate.warehouse_root).create_table(
             CreateTableRequest(id=["wh-a", "team_ns", "fresh"]), encode_arrow_stream(pa.table({"a": pa.array([1])}))
@@ -656,15 +656,15 @@ def _a_table_created_after_the_census(sweep: _MidSweep) -> Callable[[], fga_read
     return census
 
 
-def _a_bucket_provisioned_before_its_warehouse_row(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+def _a_bucket_provisioned_before_its_warehouse_row(sweep: _MidSweep) -> Callable[[], GrantCensusResponse]:
     sweep.estate.s3 = _FakeS3([_PRIMARY_BUCKET, sweep.estate.bucket, "bkt-provisioned"], made_now=frozenset({"bkt-provisioned"}))
     return sweep.estate.fga.census
 
 
-def _a_warehouse_removed_after_its_root_was_read(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+def _a_warehouse_removed_after_its_root_was_read(sweep: _MidSweep) -> Callable[[], GrantCensusResponse]:
     sweep.estate.s3 = _FakeS3([_PRIMARY_BUCKET])
 
-    def census() -> fga_reads.GrantCensus:
+    def census() -> GrantCensusResponse:
         with psycopg.connect(sweep.estate.stores.database_url, autocommit=True) as superuser:
             superuser.execute("DELETE FROM rask.warehouses WHERE id = 'wh-a'")
         return sweep.estate.fga.census()
@@ -672,7 +672,7 @@ def _a_warehouse_removed_after_its_root_was_read(sweep: _MidSweep) -> Callable[[
     return census
 
 
-def _a_bucket_made_for_a_warehouse_whose_row_stands(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+def _a_bucket_made_for_a_warehouse_whose_row_stands(sweep: _MidSweep) -> Callable[[], GrantCensusResponse]:
     sweep.estate.s3 = _FakeS3([_PRIMARY_BUCKET, sweep.estate.bucket], made_now=frozenset({sweep.estate.bucket}))
     return sweep.estate.fga.census
 
@@ -734,7 +734,7 @@ _NOTHING: dict[str, list[str]] = {
     ],
 )
 def test_a_record_written_during_a_sweep_is_never_treated_as_missing(
-    stage: Callable[[_MidSweep], Callable[[], fga_reads.GrantCensus]], expected: dict[str, list[str]], stores: _Stores, tmp_path: Path
+    stage: Callable[[_MidSweep], Callable[[], GrantCensusResponse]], expected: dict[str, list[str]], stores: _Stores, tmp_path: Path
 ) -> None:
     """The report reads one store after another, so it can see half of what a create or a delete is writing.
 

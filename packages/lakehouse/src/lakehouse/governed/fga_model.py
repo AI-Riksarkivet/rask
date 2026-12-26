@@ -6,7 +6,7 @@
 import functools
 import json
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from openfga_sdk.client.models import ClientTuple
 
@@ -16,16 +16,24 @@ _MODEL_DSL_PATH = _MODEL_PATH.with_name("model.fga")
 
 
 # The types that declare a `child` relation. Adding `child` to a type in `model.fga` means adding the type here too.
-CHILD_EDGE_PARENT_TYPES: Final = frozenset({"warehouse", "namespace"})
+CHILD_EDGE_PARENT_TYPES: Final = frozenset({"project", "warehouse", "namespace"})
+
+
+def container_relation(obj: str) -> Literal["parent", "project"]:
+    """The relation through which `obj` names its container: `project` on a warehouse, `parent` on every other type.
+
+    A role names its project by `project` too, but a role is not contained: nothing granted on it shows the project.
+    """
+    return "project" if obj.startswith("warehouse:") else "parent"
 
 
 def hierarchy_edge_tuples(*, child_object: str, parent_object: str) -> list[ClientTuple]:
-    """Both directions of one parent-child link. Always write a link through this.
+    """Both directions of one parent-child link, the one on the child first. Always write a link through this.
 
-    OpenFGA cannot follow a tuple backwards. With the `parent` edge alone, someone who may read a table cannot see the
-    namespace and warehouse that hold it, and nothing reports the missing `child` edge.
+    OpenFGA cannot follow a tuple backwards. With the edge on the child alone, someone who may read a table cannot see
+    the namespace, warehouse and project that hold it.
     """
-    tuples = [ClientTuple(user=parent_object, relation="parent", object=child_object)]
+    tuples = [ClientTuple(user=parent_object, relation=container_relation(child_object), object=child_object)]
     if parent_object.split(":", 1)[0] in CHILD_EDGE_PARENT_TYPES:
         tuples.append(ClientTuple(user=child_object, relation="child", object=parent_object))
     return tuples

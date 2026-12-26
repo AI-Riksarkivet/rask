@@ -38,7 +38,16 @@
 
 	let { project }: { project: string } = $props();
 
-	const read = $derived(fetchProjectMembers(project));
+	/** The permission that both giving and removing a rung need. */
+	const GRANT_RELATION = {
+		admin: 'can_grant_admin',
+		member: 'can_grant_member',
+	} as const satisfies Record<Rung, string>;
+	const gates = gatesFor(
+		() => ({ kind: 'project', id: project }),
+		['can_read_assignments', ...RUNGS.map((rung) => GRANT_RELATION[rung])],
+	);
+	const read = gates.read('can_read_assignments', () => fetchProjectMembers(project));
 	const answer = $derived(read.current);
 	const members = $derived(
 		answer?.ok
@@ -47,21 +56,13 @@
 				)
 			: [],
 	);
-	const rolesRead = $derived(fetchProjectRoles(project));
+	// Whoever may read the members may read the roles.
+	const rolesRead = gates.read('can_read_assignments', () => fetchProjectRoles(project));
 	const roleNames = $derived.by(() => {
 		const roles = rolesRead.current;
 		return new Map(roles?.ok ? roles.data.map((r) => [r.id, r.name]) : []);
 	});
 
-	/** The permission that both giving and removing a rung need. */
-	const GRANT_RELATION = {
-		admin: 'can_grant_admin',
-		member: 'can_grant_member',
-	} as const satisfies Record<Rung, string>;
-	const gates = gatesFor(
-		() => ({ kind: 'project', id: project }),
-		RUNGS.map((rung) => GRANT_RELATION[rung]),
-	);
 	const may = (rung: Rung): boolean => gates.may(GRANT_RELATION[rung]);
 	const grantable = $derived(RUNGS.filter(may));
 

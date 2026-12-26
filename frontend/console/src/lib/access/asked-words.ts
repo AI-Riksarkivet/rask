@@ -40,7 +40,8 @@ function actionWords(relation: string): string | null {
 }
 
 /** A relation that only other relations of the model read. */
-const isHelper = (relation: string): boolean => /_effective$|_inheritance$|_below$/.test(relation);
+const isHelper = (relation: string): boolean =>
+	/_effective$|_inheritance$|_below$|_above$/.test(relation);
 
 /** What holds of someone and what they were asked about: `can read`, `cannot read`, `is an owner of`. */
 export function claimWords(relation: string, holds: boolean): string {

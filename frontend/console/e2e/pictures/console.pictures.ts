@@ -38,7 +38,6 @@ const ANSWERED_ELSEWHERE = [
 	/^GET \/management\/v1\/events$/,
 	/^POST \/management\/v1\/principals\/names$/,
 	/^POST \/management\/v1\/access\/my-permissions$/,
-	/^POST \/management\/v1\/\w+\/[^/]+\/access\/my-permissions$/,
 	/^POST \/management\/v1\/table\/[^/]+\/labels\/describe$/,
 	/^GET \/management\/v1\/projects\/[^/]+\/labels(\/objects)?$/,
 ];

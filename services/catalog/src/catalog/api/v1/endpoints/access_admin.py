@@ -483,8 +483,8 @@ async def write_access_tuple(
     Refused with 400 for a type or relation the model does not define, a `can_*` permission, which is derived and
     cannot be stored, a subject the relation cannot name, or a condition the relation does not take or that lacks a
     parameter. Refused with 400 too for a role of a project on anything that is not that project's, the estate included,
-    because the project's own managers decide who is in the role, for a `project` relation that moves a role or a
-    warehouse to another project, and for a role nested in itself or in a chain of more than 10 roles. Refused with 404 when
+    because the project's own managers decide who is in the role, for a `project` or `child` relation that ties a role or
+    a warehouse to a project it is not in, and for a role nested in itself or in a chain of more than 10 roles. Refused with 404 when
     the `object` does not exist, and with 400 when the `user` is a role that does not exist; with 409 when the project or
     warehouse is being deleted; and with 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
     for itself, and for the estate role `operator`, which only git may name.
@@ -603,7 +603,6 @@ async def list_access_objects(
             fga_user=asked,
             relation=relation,
             object_type=body.type,
-            deadline_seconds=settings.fga_list_deadline_seconds,
             contextual_tuples=membership,
         )
     except ServiceUnavailableError:
@@ -632,7 +631,8 @@ async def list_access_users(
 
     Requires `can_administer_authz` on the estate. `user_type` and `user_relation` choose the kind of subject listed, such as
     `user`, or `role` with `assignee`. A table or namespace may be given by its name or its uuid. `truncated` is true when the
-    answer may be missing subjects.
+    answer may be missing subjects. `also_held_beneath` is true when whoever holds a grant on something inside the object
+    holds the relation too, and is not listed.
 
     Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
     its name does not exist.
@@ -651,7 +651,6 @@ async def list_access_users(
             client,
             relation=relation,
             obj=obj,
-            deadline_seconds=settings.fga_list_deadline_seconds,
             user_type=body.user_type,
             user_relation=body.user_relation,
         )
@@ -668,6 +667,7 @@ async def list_access_users(
         user_type=body.user_type,
         user_relation=body.user_relation,
         truncated=listed.truncated,
+        also_held_beneath=listed.also_held_beneath,
     )
 
 

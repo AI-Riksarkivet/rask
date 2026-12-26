@@ -32,6 +32,7 @@ from catalog.schemas import (
 )
 from catalog.services.owed_control import NoControl
 from lakehouse.governed import fga_model, fga_provision, fga_reads
+from lakehouse.governed.fga_resilience import DEFAULT_LIST_DEADLINE_SECONDS
 from tests.callers import person
 from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import governed_settings
@@ -73,10 +74,6 @@ def _settings() -> Settings:
 
 #: A listing deadline every real answer outlasts.
 _PASSED_DEADLINE = 1e-6
-
-
-def _settings_past_the_deadline() -> Settings:
-    return governed_settings().model_copy(update={"fga_list_deadline_seconds": _PASSED_DEADLINE})
 
 
 def _fga_client(stub: Any = None) -> Any:  # noqa: ANN401 — a door's injected OpenFgaClient, or a leg's own double
@@ -305,11 +302,11 @@ def test_model_returns_the_checked_in_dsl_and_the_id_the_catalog_checks_against(
     assert response.dsl == fga_model.load_model_dsl() and "type table" in response.dsl
 
 
-def _on(store: Any, call: Callable[[Any], Awaitable[Any]]) -> Any:  # noqa: ANN401 — the root conftest's OpenFgaStore and the door's answer
-    """Run `call` with an OpenFGA client on `store`."""
+def _on(store: Any, call: Callable[[Any], Awaitable[Any]], *, deadline: float = DEFAULT_LIST_DEADLINE_SECONDS) -> Any:  # noqa: ANN401 — the root conftest's OpenFgaStore and the door's answer
+    """Run `call` with a client on `store`, whose OpenFGA stops a listing at `deadline` seconds."""
 
     async def _run() -> Any:  # noqa: ANN401 — the door's answer
-        async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None) as client:
+        async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None, list_deadline_seconds=deadline) as client:
             return await call(client)
 
     return asyncio.run(_run())
@@ -363,18 +360,18 @@ def test_check_rejects_a_phantom_relation(rec: _AuditRecorder) -> None:
 
 
 @pytest.mark.parametrize(
-    ("granted", "settings", "cut"),
+    ("granted", "deadline", "cut"),
     [
-        pytest.param(2, _settings, False, id="a-whole-answer"),
-        pytest.param(fga_reads.LIST_OBJECTS_SERVER_CAP + 1, _settings, True, id="past-the-servers-ceiling"),
-        pytest.param(2, _settings_past_the_deadline, True, id="past-the-servers-deadline"),
+        pytest.param(2, DEFAULT_LIST_DEADLINE_SECONDS, False, id="a-whole-answer"),
+        pytest.param(fga_reads.LIST_OBJECTS_SERVER_CAP + 1, DEFAULT_LIST_DEADLINE_SECONDS, True, id="past-the-servers-ceiling"),
+        pytest.param(2, _PASSED_DEADLINE, True, id="past-the-servers-deadline"),
     ],
 )
 def test_list_objects_qualifies_a_bare_subject_and_says_when_openfga_cut_the_answer(
     rec: _AuditRecorder,
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
     granted: int,
-    settings: Callable[[], Settings],
+    deadline: float,
     cut: bool,
 ) -> None:
     """An answer the server cut at its ListObjects ceiling or deadline says so, so a review does not read it as whole."""
@@ -382,7 +379,11 @@ def test_list_objects_qualifies_a_bare_subject_and_says_when_openfga_cut_the_ans
     openfga_store.write(*[("user:dex~alice", "reader", table) for table in tables])
     body = AccessListObjectsRequest(user="dex~alice", relation="can_read_data", type="table")
 
-    response = _on(openfga_store, lambda client: _door(ep.list_access_objects)(settings=settings(), client=client, token=person("root_admin"), body=body))
+    response = _on(
+        openfga_store,
+        lambda client: _door(ep.list_access_objects)(settings=_settings(), client=client, token=person("root_admin"), body=body),
+        deadline=deadline,
+    )
 
     assert (response.user, response.type, response.truncated) == ("user:dex~alice", "table", cut)
     assert len(response.objects) == min(granted, fga_reads.LIST_OBJECTS_SERVER_CAP)
@@ -424,12 +425,12 @@ def test_list_objects_outage_audits_failure_and_raises(rec: _AuditRecorder, monk
 
 
 @pytest.mark.parametrize(
-    ("held", "asked", "settings", "answered", "cut"),
+    ("held", "asked", "deadline", "answered", "cut"),
     [
         pytest.param(
             [("user:dex~alice", "reader", TABLE)],
             AccessListUsersRequest(object=TABLE, relation="can_read_data"),
-            _settings,
+            DEFAULT_LIST_DEADLINE_SECONDS,
             ["user:dex~alice"],
             False,
             id="a-whole-answer",
@@ -437,7 +438,7 @@ def test_list_objects_outage_audits_failure_and_raises(rec: _AuditRecorder, monk
         pytest.param(
             [(f"user:dex~u{index:05d}", "reader", TABLE) for index in range(fga_reads.LIST_USERS_SERVER_CAP + 1)],
             AccessListUsersRequest(object=TABLE, relation="can_read_data"),
-            _settings,
+            DEFAULT_LIST_DEADLINE_SECONDS,
             None,
             True,
             id="past-the-servers-ceiling",
@@ -445,7 +446,7 @@ def test_list_objects_outage_audits_failure_and_raises(rec: _AuditRecorder, monk
         pytest.param(
             [("user:dex~alice", "reader", TABLE)],
             AccessListUsersRequest(object=TABLE, relation="can_read_data"),
-            _settings_past_the_deadline,
+            _PASSED_DEADLINE,
             ["user:dex~alice"],
             True,
             id="past-the-servers-deadline",
@@ -453,7 +454,7 @@ def test_list_objects_outage_audits_failure_and_raises(rec: _AuditRecorder, monk
         pytest.param(
             [("role:stewards#assignee", "classifier", NAMESPACE), ("user:dex~alice", "classifier", NAMESPACE)],
             AccessListUsersRequest(object=NAMESPACE, relation="classifier", user_type="role", user_relation="assignee"),
-            _settings,
+            DEFAULT_LIST_DEADLINE_SECONDS,
             ["role:stewards#assignee"],
             False,
             id="a-userset-filter",
@@ -465,7 +466,7 @@ def test_list_users_answers_the_subjects_the_filter_names_and_says_when_openfga_
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
     held: list[tuple[str, str, str]],
     asked: AccessListUsersRequest,
-    settings: Callable[[], Settings],
+    deadline: float,
     answered: list[str] | None,
     cut: bool,
 ) -> None:
@@ -474,7 +475,8 @@ def test_list_users_answers_the_subjects_the_filter_names_and_says_when_openfga_
 
     response = _on(
         openfga_store,
-        lambda client: _door(ep.list_access_users)(resolver=_RESOLVER, settings=settings(), client=client, token=person("root_admin"), body=asked),
+        lambda client: _door(ep.list_access_users)(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=asked),
+        deadline=deadline,
     )
 
     assert response.truncated is cut

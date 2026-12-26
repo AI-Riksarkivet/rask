@@ -26,6 +26,7 @@ from catalog.services.announcement_intents import Filed, NamespaceCreated
 from catalog.services.events_owed import FiledEvent
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_writes
+from lakehouse.governed.fga_model import hierarchy_edge_tuples  # noqa: TID251 — a warehouse's link to its project
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.lancekit.lance_session import fresh_session
 from lakehouse.problems.ns_errors import TransactionRolledBackError
@@ -246,8 +247,8 @@ def _create_filed(filings: Sequence[FiledEvent]) -> str | None:
     return None
 
 
-def tenancy_edge(record: WarehouseRecord | None, warehouse_id: str) -> fga_writes.ClientTuple | str:
-    """The grant that ties a warehouse to the project its record names, or why there is none."""
+def tenancy_link(record: WarehouseRecord | None, warehouse_id: str) -> list[fga_writes.ClientTuple] | str:
+    """The two tuples that link a warehouse to the project its record names, or why there are none."""
     if record is None:
         return f"no warehouse {warehouse_id!r} stands"
-    return fga_writes.ClientTuple(user=fga_ids.project_object(record.project), relation="project", object=fga_ids.warehouse_object(warehouse_id))
+    return hierarchy_edge_tuples(child_object=fga_ids.warehouse_object(warehouse_id), parent_object=fga_ids.project_object(record.project))

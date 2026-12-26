@@ -24,6 +24,7 @@ from erasure_rig import PREDICATE, SUBJECT, erasure_doors, rows
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from lance_namespace import CreateNamespaceRequest, LanceNamespace
+from openfga_sdk import OpenFgaClient
 from openfga_sdk.models import FgaObject, ListUsersResponse, User
 from tables_by_name import open_by_name
 
@@ -40,6 +41,7 @@ from catalog.services import erasure_release, table_claims
 from catalog.services.request_lease import LEASE
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
+from lakehouse.governed.fga_resilience import expect_list_deadline
 from lakehouse.governed.signing_key import SIGNING_STATE
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
@@ -463,8 +465,9 @@ class _CutAtTheDeadline:
 def _plant_owners_cut(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     del monkeypatch
     assert isinstance(client.app, FastAPI)
-    settings = governed_settings().model_copy(update={"fga_list_deadline_seconds": 1e-6})
-    client.app.dependency_overrides[door.get_table_owners] = lambda: door.get_table_owners(cast(Any, _CutAtTheDeadline()), settings)
+    openfga = cast(OpenFgaClient, _CutAtTheDeadline())
+    expect_list_deadline(openfga, 1e-6)
+    client.app.dependency_overrides[door.get_table_owners] = lambda: door.get_table_owners(openfga, governed_settings())
 
 
 def _plant_table_unopened(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -35,7 +35,8 @@ management_router = APIRouter(prefix="/management/v1/grants", tags=["grant-recon
 async def get_grant_census(settings: SettingsDep, client: FgaClientDep) -> GrantCensusResponse:
     """How many grants each object holds, by object type, the deployment's own root objects left out.
 
-    `parents` and `named_by` are the two halves of the link between each table or namespace and its container.
+    `parents` and `named_by` are the two halves of the link between each table, namespace or warehouse and its container.
+    A project's `child` tuples give nobody a right and are left out of its count.
 
     The count is whole: grants that cannot all be read within the request deadline (300 s by default) are answered 503
     (code 17). `enabled` is false when the catalog runs with authorization off, and nothing was counted. Asks
@@ -47,7 +48,6 @@ async def get_grant_census(settings: SettingsDep, client: FgaClientDep) -> Grant
     return GrantCensusResponse(
         enabled=True,
         counts_by_type=counted.counts_by_type,
-        tenanted_warehouses=sorted(counted.tenanted_warehouses or ()),
         parents=counted.parents,
         named_by=counted.named_by,
     )
@@ -84,10 +84,11 @@ async def revoke_ghost_grants(*, body: GhostRevokeRequest, context: AuthzContext
 
 @management_router.post("/tenancy/rebuild")
 async def rebuild_warehouse_tenancy(*, body: TenancyRebuildRequest, context: AuthzContextDep, database: DatabaseDep) -> TenancyRebuildResponse:
-    """Write the edge from each named warehouse to the project it belongs to, `project:<p> project warehouse:<id>`.
+    """Write the link between each named warehouse and the project it belongs to.
 
-    A warehouse that does not exist is answered in `unjustified` with the reason. Asks `can_reconcile_grants` on the
-    estate root.
+    The link is `project:<p> project warehouse:<id>` and `warehouse:<id> child project:<p>`. Both are written, whichever
+    was missing. A warehouse that does not exist is answered in `unjustified` with the reason. Asks
+    `can_reconcile_grants` on the estate root.
     """
     answer = TenancyRebuildResponse()
     edges: list[fga_writes.ClientTuple] = []
@@ -95,11 +96,11 @@ async def rebuild_warehouse_tenancy(*, body: TenancyRebuildRequest, context: Aut
     async with database.reading() as session:
         standing = {warehouse_id: await warehouse_records.get_warehouse(session, warehouse_id) for warehouse_id in asked}
     for warehouse_id in asked:
-        match grant_reconcile.tenancy_edge(standing[warehouse_id], warehouse_id):
+        match grant_reconcile.tenancy_link(standing[warehouse_id], warehouse_id):
             case str() as reason:
                 answer.unjustified[warehouse_id] = reason
-            case edge:
-                edges.append(edge)
+            case link:
+                edges.extend(link)
     await object_grants.write_registry_edges(context, edges)
     answer.written = [f"{edge.user} {edge.relation} {edge.object}" for edge in edges]
     return answer

@@ -73,6 +73,16 @@ describe('powersOf', () => {
 			facts([grant(1, 'dex~bob', 'member')], { on: 'warehouse' }),
 			[],
 		],
+		[
+			'a role creator on a project',
+			facts([grant(0, 'dex~bob', 'role_creator')], { on: 'project' }),
+			['see', 'make_roles'],
+		],
+		[
+			'a role creator on the project of a warehouse',
+			facts([grant(1, 'dex~bob', 'role_creator')], { on: 'warehouse' }),
+			[],
+		],
 		['a tagger', facts([grant(0, 'dex~bob', 'tagger')]), ['tag']],
 	])('%s', (_, all, expected) => {
 		expect(can('dex~bob', all)).toEqual(expected);

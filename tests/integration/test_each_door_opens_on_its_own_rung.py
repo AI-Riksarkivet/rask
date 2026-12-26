@@ -247,19 +247,30 @@ def test_a_door_opens_on_its_own_rung_and_refuses_the_rung_below_leaving_everyth
     assert _state(estate) == before, "a refused door changed a grant or the table"
 
 
-def test_an_owners_review_lists_who_holds_each_action(estate: Estate) -> None:
-    """The review names, for every action on the object, the people who may do it."""
-    estate.grant("owner", TABLE)
+@pytest.mark.parametrize(
+    ("kind", "name", "sees", "beneath"),
+    [
+        pytest.param("table", TABLE, ["dex~alice", "dex~bob", "dex~carol"], [], id="the-table"),
+        pytest.param("namespace", NS, ["dex~alice", "dex~bob"], ["can_get_metadata"], id="the-namespace-above-it"),
+    ],
+)
+def test_an_owners_review_lists_who_holds_each_action(estate: Estate, kind: str, name: str, sees: list[str], beneath: list[str]) -> None:
+    """The review names, for every action on the object, the people who may do it.
+
+    carol reads one table. The review of the namespace does not name them, and says that somebody may see it from beneath.
+    """
+    estate.grant("owner", name)
     estate.catalog.store.write((estate.catalog.person("carol"), "reader", estate.objects[TABLE]))
 
-    answered = estate.catalog.client.post(f"/management/v1/table/{TABLE}/access/list", headers=estate.catalog.bearer("alice"))
+    answered = estate.catalog.client.post(f"/management/v1/{kind}/{name}/access/list", headers=estate.catalog.bearer("alice"))
 
     assert answered.status_code == 200, answered.text
     body = answered.json()
-    assert (body["object"], body["name"]) == (estate.objects[TABLE], TABLE)
+    assert (body["object"], body["name"]) == (estate.objects[name], name)
     grants = {g["relation"]: sorted(g["users"]) for g in body["grants"]}
-    assert set(grants) == set(_model_can_relations("table"))
-    assert (grants["can_get_metadata"], grants["can_drop"]) == (["dex~alice", "dex~bob", "dex~carol"], ["dex~alice", "dex~bob"])
+    assert set(grants) == set(_model_can_relations(kind))
+    assert (grants["can_get_metadata"], grants["can_review_access"]) == (sees, ["dex~alice", "dex~bob"])
+    assert [g["relation"] for g in body["grants"] if g["also_held_beneath"]] == beneath
     assert (body["truncated"], [g["relation"] for g in body["grants"] if g["truncated"]]) == (False, []), "a complete review was flagged truncated"
 
 

@@ -43,6 +43,11 @@ _ACME = {"id": "acme", "created_at": "2026-08-07T06:48:27.0329", "created_by": "
 _ACME_WH = {"id": "acme-bucket", "bucket": "acme-bucket", "root_uri": "s3://acme-bucket", "project": "acme", "status": "active"}
 
 
+def _link(warehouse: str) -> list[tuple[str, str, str]]:
+    """The two tuples that link a warehouse of `acme` to it."""
+    return [("project:acme", "project", f"warehouse:{warehouse}"), (f"warehouse:{warehouse}", "child", "project:acme")]
+
+
 def test_a_stranded_project_is_reported_not_re_granted() -> None:
     """The project needs an admin, but its creator may have been removed as admin on purpose. So a person must decide."""
     planned, unjustified = plan_rebuild(_report("acme"), _sources(projects=[_ACME]))
@@ -60,13 +65,11 @@ def test_a_record_with_no_creator_says_so_rather_than_going_quiet() -> None:
 
 
 def test_under_a_healthy_tenant_only_the_warehouse_that_lost_its_edge_is_planned() -> None:
-    report = _report().model_copy(update={"untenanted_warehouses": [UntenantedWarehouse(id="acme-second", project="acme")]})
+    report = _report().model_copy(update={"untenanted_warehouses": [UntenantedWarehouse(id="acme-second", project="acme", missing=["child"])]})
 
     planned, _ = plan_rebuild(report, _sources(projects=[_ACME], warehouses=[_ACME_WH, {"id": "acme-second", "project": "acme"}]))
 
-    assert [(t.user, t.relation, t.object, t.justified_by) for t in planned] == [
-        ("project:acme", "project", "warehouse:acme-second", "rask.warehouses/acme-second")
-    ]
+    assert [record.id for record in planned] == ["acme-second"]
 
 
 @pytest.fixture
@@ -82,7 +85,8 @@ def _writing(door: respx.MockRouter) -> respx.Route:
 
     def _answer(request: httpx.Request) -> httpx.Response:
         asked = json.loads(request.content)["warehouses"]
-        return httpx.Response(200, json={"written": [f"project:acme project warehouse:{w}" for w in asked if w != "acme-second"], "unjustified": {}})
+        written = [" ".join(edge) for w in asked if w != "acme-second" for edge in _link(w)]
+        return httpx.Response(200, json={"written": written, "unjustified": {}})
 
     return door.post(_DOOR).mock(side_effect=_answer)
 
@@ -103,7 +107,7 @@ async def test_a_disabled_pass_asks_nothing(door: respx.MockRouter) -> None:
 async def test_a_dry_run_reports_the_plan_and_asks_nothing(door: respx.MockRouter) -> None:
     report = await _run(_settings(MAINTENANCE_TUPLE_REBUILD_DRY_RUN=True))
 
-    assert [(t.user, t.relation, t.object) for t in report.written] == [("project:acme", "project", "warehouse:acme-bucket")]
+    assert [(t.user, t.relation, t.object) for t in report.written] == _link("acme-bucket")
 
 
 @pytest.mark.asyncio
@@ -113,7 +117,7 @@ async def test_the_catalog_writes_the_planned_edges_and_the_pass_reports_what_it
     report = await _run(_settings())
 
     assert json.loads(asked.calls.last.request.content) == {"warehouses": ["acme-bucket"]}
-    assert [(t.user, t.relation, t.object) for t in report.written] == [("project:acme", "project", "warehouse:acme-bucket")]
+    assert [(t.user, t.relation, t.object, t.justified_by) for t in report.written] == [(*edge, "rask.warehouses/acme-bucket") for edge in _link("acme-bucket")]
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,4 @@
-"""How every OpenFGA call retries a transient failure and then fails closed, and each client's circuit over OpenFGA.
+"""How every OpenFGA call retries a transient failure and then fails closed, with each client's circuit and list deadline.
 
 Every call goes through `guarded`. When its retries run out it raises `ServiceUnavailableError` (503): an outage is
 never answered as an allow or a deny. The SDK's own retries are off (`fga_provision.make_client`).
@@ -142,6 +142,23 @@ def _circuit_of(client: OpenFgaClient) -> _Circuit:
     return _CIRCUITS.setdefault(client, _Circuit())
 
 
+#: OpenFGA's own default for `listObjectsDeadline` and `listUsersDeadline`.
+DEFAULT_LIST_DEADLINE_SECONDS: Final = 3.0
+
+#: The deadline OpenFGA runs each client's listings with. The keys are weak, so a closed client's goes with it.
+_LIST_DEADLINES: Final[weakref.WeakKeyDictionary[OpenFgaClient, float]] = weakref.WeakKeyDictionary()
+
+
+def expect_list_deadline(client: OpenFgaClient, seconds: float) -> None:
+    """Record the deadline, in seconds, that `client`'s OpenFGA runs its listings with."""
+    _LIST_DEADLINES[client] = seconds
+
+
+def list_deadline_of(client: OpenFgaClient) -> float:
+    """The deadline, in seconds, that `client`'s OpenFGA runs its listings with. A listing that took as long may be cut."""
+    return _LIST_DEADLINES.get(client, DEFAULT_LIST_DEADLINE_SECONDS)
+
+
 def _log_retry(retry_state: RetryCallState) -> None:
     exc = retry_state.outcome.exception() if retry_state.outcome else None
     log.warning(
@@ -206,11 +223,14 @@ async def guarded[T](
 __all__ = [
     "BREAKER_RESET_SECONDS",
     "BREAKER_THRESHOLD",
+    "DEFAULT_LIST_DEADLINE_SECONDS",
     "DEFAULT_RETRY",
     "FAIL_CLOSED",
     "ONE_ATTEMPT",
     "RetryPolicy",
     "UnansweredBatchItemsError",
+    "expect_list_deadline",
     "guarded",
+    "list_deadline_of",
     "retrying",
 ]

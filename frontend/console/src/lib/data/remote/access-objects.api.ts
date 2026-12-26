@@ -6,7 +6,6 @@ import {
 	AccessGraphSchema,
 	AccessListSchema,
 	ManagedAccessSchema,
-	MyPermissionsSchema,
 	ScopedGrantPageSchema,
 	ACCESS_SEGMENT,
 	type AccessGrant,
@@ -14,7 +13,6 @@ import {
 	type AccessList,
 	type GrantKind,
 	type ManagedAccess,
-	type MyPermissions,
 	type ScopedGrantPage,
 } from '../namespace';
 
@@ -69,16 +67,6 @@ export const fetchManagedAccess = query(
 				method: 'POST',
 			}),
 			ManagedAccessSchema,
-		),
-);
-
-/** What the signed-in caller may do on this object. Needs only `can_get_metadata`. */
-export const fetchMyPermissions = query(
-	GrantTargetSchema,
-	async ({ kind, id }): Promise<ApiResult<MyPermissions>> =>
-		parsed(
-			await catalogJSON(accessPath(kind, id, 'my-permissions'), { method: 'POST' }),
-			MyPermissionsSchema,
 		),
 );
 

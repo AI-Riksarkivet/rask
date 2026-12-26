@@ -824,7 +824,7 @@
                     "minimum": 1
                 },
                 "tupleRebuild": {
-                    "description": "Write again the OpenFGA tuple that ties a warehouse to its project, where the drift report finds it missing. Grants nobody anything and deletes nothing.",
+                    "description": "Write again the OpenFGA link between a warehouse and its project, where the drift report finds a half of it missing. Grants nobody anything and deletes nothing.",
                     "type": "boolean"
                 },
                 "tupleRebuildDryRun": {
@@ -832,7 +832,7 @@
                     "type": "boolean"
                 },
                 "tupleRebuildMaxPerTick": {
-                    "description": "Most tuples one audit writes; the rest are reported as capped and wait for the next.",
+                    "description": "Most warehouses one audit links to their project again; the rest are reported as capped and wait for the next.",
                     "type": "integer",
                     "maximum": 500,
                     "minimum": 1

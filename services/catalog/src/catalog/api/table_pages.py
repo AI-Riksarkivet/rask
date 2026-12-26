@@ -54,7 +54,7 @@ async def visible_tables(
         written_in: The options the tables' storage is read with, to leave out those that hold no committed version.
     """
     authz = decisions.authorization(context)
-    among = await _seen_by(authz, context)
+    among = await _seen_by(authz)
 
     async def fetch(cursor: SearchKey | None, size: int) -> list[tuple[SearchKey, FoundTable]]:
         async with database.reading() as session:
@@ -109,15 +109,15 @@ async def _told(table: FoundTable, asked: Awaitable[bool]) -> bool:
         return table.settled
 
 
-async def _seen_by(authz: decisions.Authorization | None, context: AuthzContext) -> Among:
+async def _seen_by(authz: decisions.Authorization | None) -> Among:
     """The caller's own tables, or its warehouses where the tables are too many for OpenFGA to list whole.
 
     A caller sees a warehouse whenever it sees a table in it, so neither leaves out a table it may see, except that the
     warehouses do while a new namespace's `child` edge, through which it is seen, is still to be written. A grant can be
     written on an id that is no uuid; no table has one, so it is passed over.
     """
-    if (tables := await visible_pages.seen_by(authz, context, "table")) is not None:
+    if (tables := await visible_pages.seen_by(authz, "table")) is not None:
         return Among(uuids=frozenset(UUID(found) for obj in tables if (found := minted_uuid(obj)) is not None))
-    if (warehouses := await visible_pages.seen_by(authz, context, "warehouse")) is not None:
+    if (warehouses := await visible_pages.seen_by(authz, "warehouse")) is not None:
         return Among(warehouses=frozenset(fga_ids.warehouse_id(obj) for obj in warehouses))
     return Among()

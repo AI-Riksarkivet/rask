@@ -7,7 +7,7 @@ under `banned-api` in `pyproject.toml`.
 import logging
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from http import HTTPStatus
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, cast
 
 from lance_namespace import ServiceUnavailableError
 from openfga_sdk import OpenFgaClient
@@ -24,12 +24,18 @@ from openfga_sdk.models.relationship_condition import RelationshipCondition
 from lakehouse.governed import fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.fga_ids import user_object
-from lakehouse.governed.fga_model import CHILD_EDGE_PARENT_TYPES, hierarchy_edge_tuples  # noqa: TID251 — the writes seed and move the edges
+from lakehouse.governed.fga_model import (
+    CHILD_EDGE_PARENT_TYPES,
+    container_relation,
+    hierarchy_edge_tuples,  # noqa: TID251 — the writes seed and move the edges
+)
 from lakehouse.governed.fga_resilience import DEFAULT_RETRY, FAIL_CLOSED, RetryPolicy, guarded, retrying
 
 
 log = logging.getLogger(__name__)
 
+#: OpenFGA's default `maxTuplesPerWrite`, which counts writes and deletes together.
+TUPLES_PER_WRITE: Final = 100
 
 #: Why a tuple was written or deleted. It is in the audit row, so that an auditor can tell a person's decision from a
 #: grant that came with a create, a repair or a deletion.
@@ -410,8 +416,8 @@ async def revoke_object_tuples(
     The caller names the principals who lost access from what is returned. Objects beneath this one keep their tuples.
 
     The order matters where a failure stops the call. The `child` edge goes first, because through it any grant left on
-    the object still shows the parent to its holder. The `parent` edge goes last, because a retry finds the `child` edge
-    by it. Where the parent is itself being removed, the `child` edge goes after the grants, because the removal of the
+    the object still shows the parent to its holder. The object's edge to its parent goes last, because a retry finds the
+    `child` edge by it. Where the parent is itself being removed, the `child` edge goes after the grants, because the removal of the
     parent finds the object again by that edge.
 
     Args:
@@ -428,9 +434,10 @@ async def revoke_object_tuples(
     tuples = await fga_reads.read_object_tuples(client, obj, retry=retry)
     if not tuples:
         return []
-    parents = [t for t in tuples if t.relation == "parent"]
+    containing = container_relation(obj)
+    parents = [t for t in tuples if t.relation == containing]
     parent, reach = _reach_of(obj, parents)
-    rungs = [t for t in tuples if t.relation != "parent"]
+    rungs = [t for t in tuples if t.relation != containing]
     return await delete_tuples(
         client,
         [*rungs, *reach, *parents] if parent in ending else [*reach, *rungs, *parents],
@@ -457,7 +464,8 @@ async def cut_reach(
     Raises:
         RevokeInterruptedError: OpenFGA did not answer, and the edge may still be there.
     """
-    parent, reach = _reach_of(obj, [t for t in await fga_reads.read_object_tuples(client, obj, retry=retry) if t.relation == "parent"])
+    containing = container_relation(obj)
+    parent, reach = _reach_of(obj, [t for t in await fga_reads.read_object_tuples(client, obj, retry=retry) if t.relation == containing])
     if parent in ending:
         return []
     return await delete_tuples(client, reach, actor=actor, origin=origin, retry=retry)
@@ -470,6 +478,7 @@ def _reach_of(obj: str, parents: Sequence[ClientTuple]) -> tuple[str | None, lis
 
 
 __all__ = [
+    "TUPLES_PER_WRITE",
     "ClientTuple",
     "RelationshipCondition",
     "RevokeInterruptedError",

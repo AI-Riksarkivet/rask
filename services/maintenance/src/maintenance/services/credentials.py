@@ -15,7 +15,6 @@ import httpx
 from lance_namespace.errors import ErrorCode
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from lakehouse.governed import fga_reads
 from lakehouse.governed.machine_identity import IdentityTokenUnavailableError, identity_bearer
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.maintenance_doors import (
@@ -440,7 +439,7 @@ def _past_the_catalogs_deadline(settings: MaintenanceCatalogDoor) -> float:
     return settings.catalog_request_deadline_s + _PAST_THE_CATALOGS_DEADLINE_S
 
 
-def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | None:
+def grant_census(settings: MaintenanceCatalogDoor) -> GrantCensusResponse | None:
     """The estate's grants counted by object; `None` with authorization off.
 
     Raises:
@@ -450,10 +449,7 @@ def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | No
     """
     door = _grants_door(settings, act="/census", answer="a grant census", method="GET", wait_s=_past_the_catalogs_deadline(settings))
     answer = _parsed(_answered(settings, door), GrantCensusResponse, asked_for=door.asked_for)
-    if not answer.enabled:
-        return None
-    tenanted = None if answer.tenanted_warehouses is None else set(answer.tenanted_warehouses)
-    return fga_reads.GrantCensus(counts_by_type=answer.counts_by_type, tenanted_warehouses=tenanted, parents=answer.parents, named_by=answer.named_by)
+    return answer if answer.enabled else None
 
 
 def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str], *, limit: int) -> GhostRevokeResponse:
@@ -467,7 +463,7 @@ def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str], *, limit
 
 
 def rebuild_tenancy(settings: MaintenanceCatalogDoor, warehouses: list[str]) -> TenancyRebuildResponse:
-    """Have the catalog write the missing grant that places each of `warehouses` in the project its record names."""
+    """Have the catalog link each of `warehouses` to the project its record names."""
     request = partial(TenancyRebuildRequest, warehouses=warehouses)
     return _changed_grants(settings, request, TenancyRebuildResponse, act="/tenancy/rebuild", answer="a tenancy rebuild", wait_s=_TIMEOUT_SECONDS)
 

@@ -3,7 +3,7 @@
 
 import { contractDoor } from '../mock-contracts';
 import { labelDoor } from '../mock-labels';
-import { mayDo, SELF_VIEW_PATH, selfViewDoor } from '../mock-permissions';
+import { SELF_VIEW_PATH, selfViewDoor, type Taken } from '../mock-permissions';
 import { TABLES_PATH, tablesDoor } from '../mock-tables';
 import { ME_ADMIN, ME_MEMBER, TOKEN } from './session';
 import { MOCK_CATALOG_PORT } from './ports';
@@ -70,9 +70,8 @@ const callsOf = (bearer: string): Body[] => {
 /** The people's names set through `/__mock/names`. */
 type Name = { display_name: string | null; email: string | null };
 const namesByBearer = new Map<string, Map<string, Name>>();
-/** The actions refused through `/__mock/permissions`: a relation, or `<kind> <id> <relation>`. An admin's bearer may do
- *  everything else, a member's nothing. */
-const deniedByBearer = new Map<string, Set<string>>();
+/** What `/__mock/permissions` took from an admin's bearer. */
+const takenByBearer = new Map<string, Taken>();
 
 const json = (data: unknown, status = 200): Response =>
 	new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
@@ -87,6 +86,18 @@ Bun.serve({
 		const url = new URL(req.url);
 
 		const bearer = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
+
+		const ofTheMock = url.pathname.startsWith('/__mock/');
+		const body =
+			ofTheMock || req.method === 'GET'
+				? null
+				: ((await req
+						.clone()
+						.json()
+						.catch(() => null)) as Body | null);
+		// Every request is recorded: some tests check that one was not made.
+		if (!ofTheMock)
+			callsOf(bearer).push({ method: req.method, path: url.pathname + url.search, body });
 
 		if (url.pathname === '/management/v1/me') {
 			const me = identityOf(bearer);
@@ -109,16 +120,12 @@ Bun.serve({
 		}
 
 		// An answer that a test set wins over every default below.
-		if (!url.pathname.startsWith('/__mock/')) {
+		if (!ofTheMock) {
 			const seeded = seededOf(bearer);
 			const hit =
 				seeded.get(`${req.method} ${url.pathname}${url.search}`) ??
 				seeded.get(`${req.method} ${url.pathname}`);
 			if (hit !== undefined) {
-				// Reads are recorded too: some tests check that a read was not made.
-				const body =
-					req.method === 'GET' ? null : ((await req.json().catch(() => null)) as Body | null);
-				callsOf(bearer).push({ method: req.method, path: url.pathname + url.search, body });
 				const h = hit as { status?: unknown; body?: unknown };
 				// Only a number is an HTTP status: some of the catalog's bodies have a `status` text of their own.
 				return h && typeof h === 'object' && typeof h.status === 'number'
@@ -129,8 +136,6 @@ Bun.serve({
 
 		// In the order asked. The catalog answers `null` for a name that the reader may not see.
 		if (url.pathname === '/management/v1/principals/names' && req.method === 'POST') {
-			const body = (await req.json().catch(() => null)) as { keys?: unknown } | null;
-			callsOf(bearer).push({ method: req.method, path: url.pathname, body });
 			const keys = Array.isArray(body?.keys) ? body.keys.map(String) : [];
 			if (keys.length > 100) return json({ detail: 'at most 100 keys' }, 400);
 			const directory = namesByBearer.get(bearer) ?? new Map<string, Name>();
@@ -144,48 +149,7 @@ Bun.serve({
 			});
 		}
 		if (url.pathname === SELF_VIEW_PATH && req.method === 'POST') {
-			const body: unknown = await req.json().catch(() => null);
-			callsOf(bearer).push({ method: req.method, path: url.pathname, body });
-			return selfViewDoor(body, bearer, deniedByBearer.get(bearer));
-		}
-
-		// What the reader may do on one object. It lists only the grant and revoke actions.
-		const own =
-			/^\/management\/v1\/(table|namespace|warehouse|projects)\/([^/]+)\/access\/my-permissions$/.exec(
-				url.pathname,
-			);
-		if (own && req.method === 'POST') {
-			const kind = own[1] === 'projects' ? 'project' : (own[1] ?? '');
-			const id = decodeURIComponent(own[2] ?? '');
-			const denied = deniedByBearer.get(bearer) ?? new Set<string>();
-			const relations = [
-				'can_get_metadata',
-				'can_revoke_grant',
-				...[
-					'owner',
-					'modifier',
-					'writer',
-					'reader',
-					'describer',
-					'creator',
-					'registrar',
-					'maintainer',
-					'classifier',
-					'tagger',
-					'security_admin',
-					'role_creator',
-					'decider',
-					'manage_grants',
-					'pass_grants',
-				].map((r) => `can_grant_${r}`),
-			];
-			return json({
-				object: `${kind}:${id}`,
-				subject: 'user:e2e',
-				permissions: Object.fromEntries(
-					relations.map((relation) => [relation, mayDo(bearer, denied, { kind, id, relation })]),
-				),
-			});
+			return selfViewDoor(body, bearer, takenByBearer.get(bearer));
 		}
 
 		const labelled = await labelDoor(req, url, bearer);
@@ -208,9 +172,7 @@ Bun.serve({
 
 		// Every table has five rows, and every condition matches two of them.
 		if (/^\/v1\/table\/[^/]+\/count_rows$/.test(url.pathname) && req.method === 'POST') {
-			const body = (await req.json().catch(() => null)) as Body | null;
-			callsOf(bearer).push({ method: req.method, path: url.pathname, body });
-			return json(body?.predicate === undefined ? 5 : 2);
+			return json(body?.['predicate'] === undefined ? 5 : 2);
 		}
 
 		// The catalog's 404 for a name that was not dropped, or that the reader may not see.
@@ -335,8 +297,8 @@ Bun.serve({
 			return json({ ok: true });
 		}
 		if (url.pathname === '/__mock/permissions' && req.method === 'POST') {
-			const body = (await req.json()) as { bearer: string; deny: string[] };
-			deniedByBearer.set(body.bearer, new Set(body.deny));
+			const { bearer: of, ...taken } = (await req.json()) as Taken & { bearer: string };
+			takenByBearer.set(of, taken);
 			return json({ ok: true });
 		}
 		if (url.pathname === '/__mock/calls' && req.method === 'GET') {

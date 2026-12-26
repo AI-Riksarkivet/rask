@@ -7,7 +7,7 @@ the catalog:
 | ---------------------------- | -------------------------- | --------------------------------------------------------------------- |
 | `estate_admin`               | `boolean`                  | `can_administer_estate` on the FGA root object: the estate owner.      |
 | `can_create_project`         | `boolean`                  | The caller may create a project (ADR 0143).                            |
-| `projects[].role`            | `'admin' \| 'member'`      | Per-project membership, one row per project the caller can see.        |
+| `projects[].role`            | `'admin' \| 'member'`      | Per-project membership, one row per project the caller is a member of.       |
 
 A lookup OpenFGA does not answer within the request's budget is answered as granting nothing (`false`, no project)
 and named in `unanswered` (`estate_admin`, `can_create_project`, `admin_projects`, `member_projects`), so a page says

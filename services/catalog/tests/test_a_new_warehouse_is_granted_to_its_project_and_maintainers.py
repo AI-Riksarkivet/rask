@@ -1,6 +1,7 @@
 """A new warehouse is granted to its project and its maintainers at create, and a repair writes the same set."""
 
 import asyncio
+from secrets import token_hex
 from typing import Any
 
 import pytest
@@ -12,6 +13,8 @@ from lakehouse.governed.idp_identity import PersonPrincipal
 from lakehouse.governed.machine_identity import ServicePrincipal
 from tests.callers import person
 from tests.catalog_settings import governed_settings
+from tests.control_emitter_double import ControlEmitterDouble
+from tests.governed_catalog import GovernedCatalog
 
 
 def test_a_repair_converges_a_warehouse_to_the_grants_the_release_declares(openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
@@ -34,6 +37,7 @@ def test_a_repair_converges_a_warehouse_to_the_grants_the_release_declares(openf
 
     assert openfga_store.tuples() == {
         ("project:acme", "project", "warehouse:wh1"),
+        ("warehouse:wh1", "child", "project:acme"),
         (declared, "maintenance", "warehouse:wh1"),
         (dropped, "reader", "warehouse:wh1"),
         (client, "maintenance", "warehouse:wh1"),
@@ -71,5 +75,21 @@ def test_creating_a_warehouse_grants_it(
 
     assert openfga_store.tuples() == owners | {
         ("project:acme", "project", "warehouse:wh1"),
+        ("warehouse:wh1", "child", "project:acme"),
         ("user:kubernetes~system%3Aserviceaccount%3Arask%3Arask-sa-maintenance", "maintenance", "warehouse:wh1"),
     }
+
+
+def test_deleting_a_warehouse_removes_its_projects_link_to_it(administered: tuple[GovernedCatalog, ControlEmitterDouble]) -> None:
+    """A read of the warehouse's tuples does not return the one on its project, so the delete has to find that one itself."""
+    catalog, _ = administered
+    assert catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=catalog.bearer("root")).status_code == 200
+    before = catalog.store.tuples()
+    body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
+    assert catalog.client.post("/management/v1/warehouses", json=body, headers=catalog.bearer("root")).status_code == 200
+    link = {("project:acme", "project", "warehouse:acme-wh"), ("warehouse:acme-wh", "child", "project:acme")}
+    assert link <= catalog.store.tuples()
+
+    deleted = catalog.client.delete("/management/v1/warehouses/acme-wh", headers=catalog.bearer("root"))
+
+    assert (deleted.status_code, catalog.store.tuples()) == (200, before), deleted.text

@@ -32,6 +32,7 @@
 	import ScopeCheck from '#lib/pages/ScopeCheck.svelte';
 	import ExistingAncestors from '#lib/pages/ExistingAncestors.svelte';
 	import { markMissing } from '#lib/pages/missing-object.svelte.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { workbenchHref, type Scope } from '#lib/scope.ts';
 	import DeclaredTable from './table-detail/DeclaredTable.svelte';
 	import InTheTrash from './table-detail/InTheTrash.svelte';
@@ -116,7 +117,7 @@
 {#snippet notVisible()}
 	<Empty.Root size="sm" align="start" data-testid="table-not-visible">
 		<Empty.Title
-			>No table {table} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
+			>No table {catalogPath(table)} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
 		>
 	</Empty.Root>
 {/snippet}

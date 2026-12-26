@@ -6,7 +6,6 @@ import { mirrors } from '#lib/api/mirrors.ts';
 export type AccessList = components['schemas']['AccessListResponse'];
 export type AccessGrant = components['schemas']['AccessGrantResponse'];
 export type AccessGraph = components['schemas']['AccessGraphResponse'];
-export type MyPermissions = components['schemas']['MyPermissionsResponse'];
 export type ManagedAccess = components['schemas']['ManagedAccessResponse'];
 /** The kinds of object with access doors. */
 export type GrantKind = 'table' | 'namespace' | 'warehouse' | 'project';
@@ -31,18 +30,13 @@ export const AccessListSchema = mirrors<components['schemas']['AccessListRespons
 				relation: v.string(),
 				users: v.array(v.string()),
 				truncated: v.optional(v.boolean(), false),
+				/** Whoever holds a grant on something in the object holds the relation too, and is not in `users`. */
+				also_held_beneath: v.optional(v.boolean(), false),
 			}),
 		),
 	}),
 );
-/** The caller's own verdict for every `can_*` the model defines on the object. */
-export const MyPermissionsSchema = mirrors<components['schemas']['MyPermissionsResponse']>()(
-	v.object({
-		object: v.string(),
-		subject: v.string(),
-		permissions: v.record(v.string(), v.boolean()),
-	}),
-);
+
 /** Whether `managed_access` takes the right to grant away from the owners in this container. */
 export const ManagedAccessSchema = mirrors<components['schemas']['ManagedAccessResponse']>()(
 	v.object({

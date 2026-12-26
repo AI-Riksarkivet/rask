@@ -32,16 +32,16 @@
 
 	let { project }: { project: string } = $props();
 
-	const read = $derived(fetchProjectRoles(project));
+	const gates = gatesFor(
+		() => ({ kind: 'project', id: project }),
+		['can_list_roles', 'can_create_role', 'can_read_assignments'],
+	);
+	const read = gates.read('can_list_roles', () => fetchProjectRoles(project));
 	const answer = $derived(read.current);
 	const roles = $derived(
 		answer?.ok ? [...answer.data].sort((a, b) => a.name.localeCompare(b.name)) : [],
 	);
 
-	const gates = gatesFor(
-		() => ({ kind: 'project', id: project }),
-		['can_create_role', 'can_read_assignments'],
-	);
 	/** Whether the reader is a security admin of the project, who holds every action on its roles. The catalog's
 	 *  `my-permissions` answers nothing about a role itself. */
 	const manageGate = $derived(gates.of('can_read_assignments'));

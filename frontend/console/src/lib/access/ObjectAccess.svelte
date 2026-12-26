@@ -12,6 +12,7 @@
 	import { roleIdOf } from '#lib/remote/people.api.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
 	import GiveAccess from './GiveAccess.svelte';
+	import GrantsInside from './GrantsInside.svelte';
 	import { levelName, notDone, refusalReason } from './levels.ts';
 	import PeopleWithAccess from './PeopleWithAccess.svelte';
 	import { fetchReach, type Reach } from './reach.api.ts';
@@ -27,7 +28,7 @@
 	const people = $derived(
 		reach?.holders.ok ? peopleOf(kind, reach.holders.data, reach.facts, Date.now()) : [],
 	);
-	const permissions = $derived(reach?.mine.ok ? reach.mine.data.permissions : null);
+	const permissions = $derived(reach?.mine.ok ? reach.mine.data : null);
 	const offers = $derived(
 		OFFERS[kind].filter((offer) =>
 			offer.rungs.every((rung) => permissions?.[`can_grant_${rung}`] === true),
@@ -192,10 +193,20 @@
 			</p>
 		{/if}
 		{#if reach.facts.grants.length > 0 || reach.holders.ok}
+			{#if kind === 'warehouse' || kind === 'namespace'}
+				<Fold label="Access to what is in it">
+					<GrantsInside
+						{kind}
+						{id}
+						{mayTakeBack}
+						project={reach.project}
+						known={reach.facts.roles}
+					/>
+				</Fold>
+			{/if}
 			<Fold label="As the catalog stores it: every grant, and who may do each action">
 				<StoredGrants
 					{kind}
-					{id}
 					{reach}
 					ontakeback={mayTakeBack ? (grant) => (leaving = grant) : null}
 				/>

@@ -288,32 +288,18 @@ test('a project’s Access page says who can do what on it, and gives and takes 
 	const ACCESS = '/management/v1/projects/acme/access';
 	const ADMIN = { source: 'user:dex~alice', target: 'project:acme', relation: 'admin' };
 	const change = { object: 'project:acme', user: 'user:dex~bob', relation: 'describer' };
+	const seenBy = (...users: string[]) => ({
+		object: 'project:acme',
+		grants: [
+			{ relation: 'can_get_metadata', users },
+			{ relation: 'can_administer', users: ['user:dex~alice'] },
+			{ relation: 'can_grant_describer', users: ['user:dex~alice'] },
+		],
+	});
 	await seed(page, {
 		'GET /management/v1/projects/acme': DETAIL,
-		[`POST ${ACCESS}/list`]: {
-			object: 'project:acme',
-			grants: ['can_list_roles', 'can_administer', 'can_grant_describer'].map((relation) => ({
-				relation,
-				users: ['user:dex~alice'],
-			})),
-		},
+		[`POST ${ACCESS}/list`]: seenBy('user:dex~alice'),
 		[`POST ${ACCESS}/graph`]: accessGraph('project:acme', [ADMIN]),
-		[`POST ${ACCESS}/my-permissions`]: {
-			object: 'project:acme',
-			subject: 'user:dex~alice',
-			permissions: Object.fromEntries(
-				[
-					'can_grant_admin',
-					'can_grant_member',
-					'can_grant_describer',
-					'can_grant_modifier',
-					'can_grant_security_admin',
-					'can_grant_role_creator',
-					'can_grant_decider',
-					'can_revoke_grant',
-				].map((action) => [action, true]),
-			),
-		},
 		[`POST ${ACCESS}/grant`]: { ...change, granted: true, changed: true },
 		[`POST ${ACCESS}/revoke`]: { ...change, granted: false, changed: true },
 	});
@@ -339,6 +325,7 @@ test('a project’s Access page says who can do what on it, and gives and takes 
 	await expect(dialog).toHaveCount(0);
 
 	await seed(page, {
+		[`POST ${ACCESS}/list`]: seenBy('user:dex~alice', 'user:dex~bob'),
 		[`POST ${ACCESS}/graph`]: accessGraph('project:acme', [
 			ADMIN,
 			{ source: 'user:dex~bob', target: 'project:acme', relation: 'describer' },
@@ -354,7 +341,7 @@ test('a project’s Access page says who can do what on it, and gives and takes 
 		who: 'dex~bob',
 		level: 'describer',
 		on: 'project acme',
-		says: 'They can no longer see this project. What they hold on something in it stays.',
+		says: 'They can no longer see this project. What they hold on something in it stays, and may still show it to them.',
 	});
 	await expect(page.getByTestId('access-outcome')).toHaveText(
 		'dex~bob is no longer a describer of this project.',

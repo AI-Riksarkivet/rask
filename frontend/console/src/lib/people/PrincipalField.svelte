@@ -13,6 +13,7 @@
 	} from '#lib/remote/people.api.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { principalKey } from '#lib/access/principal.ts';
+	import { gatesFor } from '#lib/remote/my-permissions.svelte.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
 
 	let {
@@ -39,10 +40,18 @@
 		class?: ClassValue;
 	} = $props();
 
-	const membersRead = $derived(project ? fetchProjectMembers(project) : null);
-	const rolesRead = $derived(project ? fetchProjectRoles(project) : null);
-	const members = $derived(membersRead?.current);
-	const roles = $derived(rolesRead?.current);
+	const gates = gatesFor(
+		() => (project ? { kind: 'project', id: project } : null),
+		['can_read_assignments', 'can_list_roles'],
+	);
+	const membersRead = gates.read('can_read_assignments', () =>
+		project ? fetchProjectMembers(project) : null,
+	);
+	const rolesRead = gates.read('can_list_roles', () =>
+		project ? fetchProjectRoles(project) : null,
+	);
+	const members = $derived(membersRead.current);
+	const roles = $derived(rolesRead.current);
 
 	/** The project's roles, then its members, each once. */
 	const people = $derived.by((): PickRow[] => {

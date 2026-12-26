@@ -238,14 +238,18 @@ Bun.serve({
 				const { relation, object } = questionOf(body);
 				const store = storeOf(state);
 				const people = new Set(store.map((t) => t.user).filter((u) => u.startsWith('user:')));
+				// The catalog lists who sees a container by a grant on it or above it, and says that a grant inside shows it too.
+				const beneath = relation === 'can_get_metadata' && !object.startsWith('table:');
+				const holds = beneath ? 'reader' : relation;
 				return json({
-					users: [...people].filter((user) => allows(store, { user, relation, object })),
+					users: [...people].filter((user) => allows(store, { user, relation: holds, object })),
 					object,
 					name: NAMES[object] ?? null,
 					relation,
 					user_type: 'user',
 					user_relation: null,
 					truncated: false,
+					also_held_beneath: beneath,
 				});
 			}
 			if (url.pathname === '/management/v1/access/list-objects' && req.method === 'POST') {

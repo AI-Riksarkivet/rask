@@ -14,6 +14,10 @@ export type Level = { kind: GrantKind; id: string };
 /** Any object of the authorization model, by its type there and its catalog id. */
 export type Place = { kind: string; id: string };
 
+/** Whether objects of the kind hold others. Whoever sees something in one sees the object too. */
+export const isContainer = (kind: string): boolean =>
+	kind === 'project' || kind === 'warehouse' || kind === 'namespace';
+
 /** The object and the containers its id names, nearest first. The project is not among them, since only the
  *  warehouse's record names it. */
 export function levelsOf(kind: GrantKind, id: string): Level[] {

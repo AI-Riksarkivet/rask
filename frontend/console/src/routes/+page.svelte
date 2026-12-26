@@ -25,10 +25,10 @@
 	const hasSession = $derived(page.data.hasSession ?? false);
 	const reach = $derived(me === null ? null : readReachable(me));
 	const reachable = $derived(reach?.state ?? null);
-	const failed = $derived(reachable?.kind === 'read' ? reachable.failed : []);
+	const failed = $derived(reachable?.kind === 'read' ? reachable.failed : null);
 	const projects = $derived(reachable?.kind === 'read' ? reachable.projects : []);
 	const noProject = $derived(
-		reachable?.kind === 'read' && failed.length === 0 && projects.length === 0,
+		reachable?.kind === 'read' && failed === null && projects.length === 0,
 	);
 
 	let checking = $state(false);
@@ -77,17 +77,13 @@
 		<Card class="flex flex-col gap-3 p-5" data-testid="landing-pending" aria-busy="true">
 			<Spinner label="Finding the projects you can reach…" showLabel />
 		</Card>
-	{:else if me !== null && failed.length > 0}
+	{:else if me !== null && failed !== null}
 		<Alert.Root variant="destructive" data-testid="landing-failed">
 			<Alert.Title>Your projects could not be read</Alert.Title>
 			<Alert.Description>
-				<ul class="m-0 flex flex-col gap-1 p-0">
-					{#each failed as f (f.listing)}
-						<li class="list-none">The {f.listing} listing did not answer: {f.reason}.</li>
-					{/each}
-				</ul>
+				<p class="m-0">The projects listing did not answer: {failed}.</p>
 				{#if projects.length > 0}
-					<p class="mt-2">The listings that answered name these, which may not be all of them:</p>
+					<p class="mt-2">You are a member of these, which may not be all you can reach:</p>
 					<ul class="m-0 flex flex-wrap gap-2 p-0">
 						{#each projects as p (p.project)}
 							<li class="list-none">
@@ -150,7 +146,7 @@
 		<div class="grid items-start gap-x-12 gap-y-8 min-[1440px]:grid-cols-2">
 			<div class="flex min-w-0 flex-col gap-8">
 				<NeedsAttention />
-				{#if failed.length === 0 && projects.length > 0}<HomeProjects {projects} />{/if}
+				{#if failed === null && projects.length > 0}<HomeProjects {projects} />{/if}
 			</div>
 			<RecentTables />
 		</div>

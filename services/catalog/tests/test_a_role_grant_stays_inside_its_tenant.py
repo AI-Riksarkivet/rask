@@ -153,6 +153,7 @@ def test_a_projects_managers_hand_nobody_the_estate(tenants: tuple[Any, dict[str
         pytest.param("role:{acme}#assignee", "assignee", "role:auditors", 400, id="nested-in-an-estate-wide-role"),
         pytest.param("project:globex", "project", "role:{acme}", 400, id="a-role-given-to-another-project"),
         pytest.param("project:globex", "project", "warehouse:acme-wh", 400, id="a-warehouse-given-to-another-project"),
+        pytest.param("warehouse:acme-wh", "child", "project:globex", 400, id="another-project-naming-a-warehouse"),
         pytest.param("project:acme", "project", "role:auditors", 400, id="an-estate-wide-role-given-to-a-project"),
         pytest.param("role:{acme}#assignee", "reader", "table:{acme-table}", 200, id="on-its-own-projects-table"),
         pytest.param("role:{acme}#assignee", "reader", "namespace:{acme-namespace}", 200, id="on-its-own-projects-namespace"),

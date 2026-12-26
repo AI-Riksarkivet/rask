@@ -8,7 +8,9 @@ import copy
 import json
 import threading
 import uuid
+from collections.abc import Callable
 from contextlib import nullcontext
+from itertools import batched
 from typing import Any
 
 import httpx
@@ -22,6 +24,7 @@ from lakehouse.governed.auth import tuple_migrations
 from lakehouse.governed.auth.write_model import model_document
 from lakehouse.governed.auth_lifespan import BootFailure, Publisher, build_fga_client
 from lakehouse.governed.fga_ids import user_object
+from lakehouse.governed.fga_writes import TUPLES_PER_WRITE
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.process.own_threads import ThreadSet
 from tests.forwarding_gateway import forwarding_gateway
@@ -38,9 +41,10 @@ ADMIN = user_object("dex~alice")
 KEPT = {(CLIENT, "decider", ROOT), (OPERATOR, "operator", ROOT), (ADMIN, "admin", ROOT)}
 LINEAGE_DECIDES = (LINEAGE, "decider", ROOT)
 PROBES = {(LINEAGE, "governance_prober", ROOT), (CLIENT, "governance_prober", ROOT)}
-#: A migration after the store's real one, which changes nothing: it runs only once the one before it is recorded.
+#: A migration after the store's real ones, which changes nothing: it runs only once those before it are recorded.
 LATER = "2099-12-31-a-later-migration"
-MIGRATED = frozenset({"2026-12-03-lineage-account-leaves", LATER})
+LINKED = "2026-12-26-a-project-names-its-warehouses"
+MIGRATED = frozenset({"2026-12-03-lineage-account-leaves", LINKED, LATER})
 
 
 async def _changes_nothing(_client: OpenFgaClient, _inputs: tuple_migrations.MigrationInputs) -> tuple_migrations.MigrationOutcome:
@@ -52,21 +56,25 @@ class _ServiceSettings(FgaSettings, BaseSettings):
 
 
 class _Gateway:
-    """What the gateway saw: each tuple write it forwarded, and whether it refuses a `governance_prober` delete."""
+    """What the gateway saw: each tuple write it forwarded. While armed, it answers a write `refuses` names 503."""
 
-    def __init__(self) -> None:
+    def __init__(self, refuses: Callable[[dict[str, Any]], bool]) -> None:
         self.writes: list[dict[str, Any]] = []
         self.armed = threading.Event()
+        self._refuses = refuses
 
     async def before(self, method: str, path: str, body: bytes) -> Response | None:
-        """Note each tuple write; while armed, answer a `governance_prober` delete 503 in OpenFGA's place."""
+        """Note each tuple write, or answer it in OpenFGA's place."""
         if method == "POST" and path.endswith("/write"):
             written = json.loads(body)
-            deletes = (written.get("deletes") or {}).get("tuple_keys") or []
-            if self.armed.is_set() and any(key["relation"] == "governance_prober" for key in deletes):
+            if self.armed.is_set() and self._refuses(written):
                 return Response(b'{"code":"internal_error","message":"unavailable"}', status_code=503, media_type="application/json")
             self.writes.append(written)
         return None
+
+
+def _takes_a_probe(written: dict[str, Any]) -> bool:
+    return any(key["relation"] == "governance_prober" for key in (written.get("deletes") or {}).get("tuple_keys") or [])
 
 
 def _model_with_the_old_relations() -> dict[str, Any]:
@@ -88,17 +96,22 @@ def _store(api: str, held: set[tuple[str, str, str]] | None) -> str:
     if held is not None:
         model = httpx.post(f"{api}/stores/{store}/authorization-models", json=_model_with_the_old_relations(), timeout=10).json()["authorization_model_id"]
         keys = [{"user": user, "relation": relation, "object": obj} for user, relation, obj in sorted(held)]
-        written = httpx.post(f"{api}/stores/{store}/write", json={"writes": {"tuple_keys": keys}, "authorization_model_id": model}, timeout=10)
-        assert written.status_code == 200, written.text
+        for batch in batched(keys, TUPLES_PER_WRITE, strict=False):
+            _write(api, store, model, *batch)
     return store
 
 
-def _root(api: str, store: str) -> tuple[frozenset[str], set[tuple[str, str, str]]]:
-    """The migrations the store records, and every other tuple on the root, read as an auditor reads them."""
+def _write(api: str, store: str, model: str, *keys: dict[str, str]) -> None:
+    written = httpx.post(f"{api}/stores/{store}/write", json={"writes": {"tuple_keys": keys}, "authorization_model_id": model}, timeout=10)
+    assert written.status_code == 200, written.text
+
+
+def _stored(api: str, store: str) -> tuple[frozenset[str], set[tuple[str, str, str]]]:
+    """The migrations the store records, and every other tuple it holds, read as an auditor reads them."""
     held: set[tuple[str, str, str]] = set()
     token = ""
     while True:
-        page = httpx.post(f"{api}/stores/{store}/read", json={"tuple_key": {"object": ROOT}, "continuation_token": token}, timeout=10).json()
+        page = httpx.post(f"{api}/stores/{store}/read", json={"continuation_token": token}, timeout=10).json()
         held |= {(t["key"]["user"], t["key"]["relation"], t["key"]["object"]) for t in page["tuples"]}
         token = page.get("continuation_token") or ""
         if not token:
@@ -121,7 +134,15 @@ async def _booted(settings: _ServiceSettings, threads: ThreadSet, lineage: str |
     return True
 
 
-#: What one boot leaves: whether it built its client, the migrations the store records, every other tuple on the root.
+def _settings_on(monkeypatch: pytest.MonkeyPatch, api: str, store: str) -> _ServiceSettings:
+    monkeypatch.setenv("RASK_FGA_ENABLED", "true")
+    monkeypatch.setenv("RASK_FGA_API_URL", api)
+    monkeypatch.setenv("RASK_FGA_STORE_ID", store)
+    monkeypatch.delenv("RASK_FGA_TOKEN_FILE", raising=False)
+    return _ServiceSettings()
+
+
+#: What one boot leaves: whether it built its client, the migrations the store records, every other tuple.
 type _Boot = tuple[bool, frozenset[str], set[tuple[str, str, str]]]
 
 
@@ -173,19 +194,46 @@ async def test_the_publisher_brings_the_stores_tuples_to_its_model_once_and_reco
     later = tuple_migrations.TupleMigration(id=LATER, model_change="none: a migration after the store's real one", run=_changes_nothing)
     monkeypatch.setattr(tuple_migrations, "MIGRATIONS", (*tuple_migrations.MIGRATIONS, later))
     store = _store(openfga.url, held)
-    gateway = _Gateway()
+    gateway = _Gateway(_takes_a_probe)
     with forwarding_gateway(openfga.url, before=gateway.before) as api:
-        monkeypatch.setenv("RASK_FGA_ENABLED", "true")
-        monkeypatch.setenv("RASK_FGA_API_URL", api)
-        monkeypatch.setenv("RASK_FGA_STORE_ID", store)
-        monkeypatch.delenv("RASK_FGA_TOKEN_FILE", raising=False)
-        settings = _ServiceSettings()
+        settings = _settings_on(monkeypatch, api, store)
 
         gateway.armed.set()
-        seen = [(await _booted(settings, own_threads, lineages[0]), *_root(openfga.url, store))]
+        seen = [(await _booted(settings, own_threads, lineages[0]), *_stored(openfga.url, store))]
         gateway.armed.clear()
-        seen += [(await _booted(settings, own_threads, lineage), *_root(openfga.url, store)) for lineage in (lineages[1], LINEAGE)]
+        seen += [(await _booted(settings, own_threads, lineage), *_stored(openfga.url, store)) for lineage in (lineages[1], LINEAGE)]
         written_before_again = len(gateway.writes)
         again = await _booted(settings, own_threads, LINEAGE)
 
     assert (seen, again, gateway.writes[written_before_again:]) == (boots, True, [])
+
+
+@pytest.mark.asyncio
+async def test_a_project_comes_to_name_each_warehouse_that_names_it_though_a_boot_stopped_half_way(
+    openfga: Any, monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet
+) -> None:
+    """The store holds more warehouses than one write takes. The first boot is stopped after its first write."""
+    warehouses = [f"warehouse:wh-{number:03}" for number in range(102)]
+    links = {(warehouse, "child", "project:acme") for warehouse in warehouses}
+    held = {("project:acme", "project", warehouse) for warehouse in warehouses} | {("project:acme", "project", "role:acme/readers"), (ADMIN, "admin", ROOT)}
+
+    def _writes_the_last_link(written: dict[str, Any]) -> bool:
+        return any(key["user"] == warehouses[-1] for key in (written.get("writes") or {}).get("tuple_keys") or [])
+
+    store = _store(openfga.url, held)
+    gateway = _Gateway(_writes_the_last_link)
+    with forwarding_gateway(openfga.url, before=gateway.before) as api:
+        settings = _settings_on(monkeypatch, api, store)
+        model = httpx.post(f"{openfga.url}/stores/{store}/authorization-models", json=model_document(), timeout=10).json()["authorization_model_id"]
+        _write(openfga.url, store, model, {"user": warehouses[0], "relation": "child", "object": "project:acme"})
+
+        gateway.armed.set()
+        stopped = await _booted(settings, own_threads, LINEAGE)
+        recorded, half_way = _stored(openfga.url, store)
+        gateway.armed.clear()
+        finished = await _booted(settings, own_threads, LINEAGE)
+        written = [key["user"] for write in gateway.writes for key in (write.get("writes") or {}).get("tuple_keys") or [] if key["relation"] == "child"]
+
+    assert (stopped, recorded, len(half_way & links)) == (False, MIGRATED - {LATER, LINKED}, 101)
+    assert (finished, *_stored(openfga.url, store)) == (True, MIGRATED - {LATER}, held | links)
+    assert sorted(written) == warehouses[1:], "a link that stood was written again"

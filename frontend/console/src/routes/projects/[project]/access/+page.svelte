@@ -13,8 +13,8 @@
 
 <div class="flex w-full flex-col gap-4 px-6 py-6">
 	<PageHead icon={ShieldCheck} name={PROJECT_PAGE_NAMES.access}>
-		Who can do what in all of project <strong>{project}</strong>. Someone who may use only one
-		warehouse, namespace or table is listed on the page of that one.
+		Who can do what in all of project <strong>{project}</strong>. What somebody may do in one
+		warehouse, namespace or table alone is on the page of that one.
 	</PageHead>
 	{#key project}
 		<ObjectAccess kind="project" id={project} />

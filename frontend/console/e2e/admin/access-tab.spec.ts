@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { ME_ADMIN, mockMe, signIn, TOKEN } from './session';
+import { ME_ADMIN, mockMe, signIn, takeRights, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { accessGraph, expectPerson, giveAccess, peopleOn } from '../access-page';
 import { pasteSubject } from '../principal-field';
@@ -82,6 +82,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	token = `${TOKEN.admin}:${testInfo.testId}`;
 	await signIn(context, { token });
 	await mockMe(page);
+	await takeRights(page, token, { deny: ['namespace acme-wh$gold can_review_access'] });
 	await seed(page, {
 		...DETAIL_ROUTES,
 		'GET /management/v1/warehouses/acme-wh': WAREHOUSE,
@@ -99,10 +100,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 				{ relation: 'can_refresh', users: [] },
 			],
 		},
-		[`POST /management/v1/namespace/${GOLD}/access/graph`]: {
-			status: 403,
-			body: { detail: 'forbidden' },
-		},
+
 		'POST /management/v1/warehouse/acme-wh/access/graph': {
 			object: 'warehouse:acme-wh',
 			nodes: [
@@ -139,7 +137,10 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 		},
 		'POST /management/v1/warehouse/acme-wh/access/list': {
 			object: 'warehouse:acme-wh',
-			grants: [{ relation: 'can_grant_reader', users: [WENDY] }],
+			grants: [
+				{ relation: 'can_get_metadata', users: [CAROL], also_held_beneath: true },
+				{ relation: 'can_grant_reader', users: [WENDY] },
+			],
 		},
 		'GET /management/v1/projects/acme/members': {
 			members: [
@@ -230,10 +231,11 @@ test('a table lists who can do what and through what, and an open row says why a
 		can: ['Maintain'],
 		through: 'Maintenance account of warehouse acme-wh',
 	});
-	// The grants of one namespace above are not the reader's to see.
+	// The grants of one namespace above are not the reader's to see, so the catalog is not asked for them.
 	await expect(page.getByTestId('access-grants')).toContainText(
 		'Not visible to you: the grants on namespace acme-wh › gold. So a reason above may be missing.',
 	);
+	expect(await calls(page, `/management/v1/namespace/${GOLD}/access/graph`)).toEqual([]);
 
 	const why = page.getByTestId('access-why');
 	await people.getByRole('button', { name: 'Why dex~dana can reach this table' }).focus();
@@ -456,7 +458,11 @@ test('a warehouse lists the grants on what is in it, and one on a dropped table 
 		},
 	});
 	await page.goto('/projects/acme/warehouses/acme-wh?tab=access');
-	await page.getByRole('button', { name: /^As the catalog stores it/ }).click();
+	const access = page.getByTestId('access-grants');
+	await expect(access).toContainText(
+		'Whoever has access to something in this warehouse sees the warehouse too, and is not in this list.',
+	);
+	await access.getByRole('button', { name: 'Access to what is in it' }).click();
 	const within = page.getByTestId('grants-within');
 	const rowOf = (who: string) => within.getByRole('row').filter({ hasText: who });
 	await expect(rowOf('dex~alice')).toContainText('ended 2 Jan 2020, 03:04');
@@ -539,9 +545,8 @@ test('the dialog offers the project’s roles and people, says what a level adds
 		'Writer was not given: you are in the role, and nobody may raise their own access.',
 	);
 
-	await seed(page, {
-		'GET /management/v1/projects/acme/members': { status: 403, body: { detail: 'forbidden' } },
-		'GET /management/v1/projects/acme/roles': { status: 403, body: { detail: 'forbidden' } },
+	await takeRights(page, token, {
+		deny: ['project acme can_read_assignments', 'project acme can_list_roles'],
 	});
 	await page.goto('/projects/acme/warehouses/acme-wh?tab=access');
 	await give.click();

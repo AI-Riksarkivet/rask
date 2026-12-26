@@ -23,14 +23,17 @@ test.beforeEach(async ({ context }, testInfo) => {
 	await signIn(context, { token });
 });
 
-test('a person who may not list the estate’s projects still sees their own', async ({ page }) => {
+test('while the listing of projects fails, a person still sees the projects they are a member of', async ({
+	page,
+}) => {
 	await seed(page, {
 		'GET /management/v1/me': ME_ADMIN_WITH_MEMBERSHIPS,
-		// The listing asks `can_list_all_projects`, which an estate admin may lack.
-		'GET /management/v1/projects': { status: 403, body: { detail: 'forbidden' } },
+		'GET /management/v1/projects': { status: 503, body: { detail: 'catalog unavailable' } },
 	});
 	await page.goto('/projects');
-	await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+	await expect(page.getByTestId('projects-failed')).toContainText(
+		'The projects listing did not answer: the catalog is unavailable (HTTP 503). The projects shown may not be all you can reach.',
+	);
 	// Only the listing knows the number of warehouses.
 	const acme = page.locator('a[href="/projects/acme"]');
 	await expect(acme).toContainText('acme');
@@ -39,26 +42,6 @@ test('a person who may not list the estate’s projects still sees their own', a
 	const beta = page.locator('a[href="/projects/beta"]');
 	await expect(beta).toContainText('beta');
 	await expect(beta).toContainText('Member');
-});
-
-test('an empty estate listing still shows the projects the caller is a member of', async ({
-	page,
-}) => {
-	// An empty listing must not hide the projects that the reader belongs to.
-	await seed(page, {
-		'GET /management/v1/me': ME_ADMIN_WITH_MEMBERSHIPS,
-		'GET /management/v1/projects': { projects: [] },
-	});
-	await page.goto('/projects');
-	for (const [project, role] of [
-		['acme', 'Admin'],
-		['beta', 'Member'],
-	] as const) {
-		const card = page.locator(`a[href="/projects/${project}"]`);
-		await expect(card).toContainText(project);
-		await expect(card).toContainText(role);
-	}
-	await expect(page.getByText('You can reach no project yet')).toHaveCount(0);
 });
 
 test('the projects a person is a member of are shown beside those the estate lists', async ({

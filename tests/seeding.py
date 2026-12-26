@@ -569,6 +569,21 @@ def put_commit_author(database_url: str, table_uuid: str, *, transaction_uuid: s
         )
 
 
+def put_provenance(database_url: str, table_uuid: str, *, author: str, version: int = 1, branch: str = "") -> None:
+    """Record a commit by `author`, as the catalog does with the event it announces the commit by."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.provenance (table_uuid, ref, incarnation, version, operation, author, committed_at, inputs)"  # noqa: S608 — the schema is a constant
+            " VALUES (%s, %s, %s, %s, 'insert_into_table', %s, now(), '[]')",
+            (table_uuid, branch, branch, version, author),
+        )
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.provenance_tables (table_uuid, name)"  # noqa: S608 — the schema is a constant
+            f" SELECT object_uuid, name FROM {SCHEMA}.governed_objects WHERE object_uuid = %s ON CONFLICT DO NOTHING",
+            (table_uuid,),
+        )
+
+
 def commit_marks(database_url: str, table_uuid: str) -> dict[str, int]:
     """A table's commit marks: the version recorded for each ref."""
     with psycopg.connect(database_url) as connection:

@@ -68,7 +68,7 @@ def get_table_owners(client: FgaClientDep, settings: SettingsDep) -> TableOwners
     async def _owners(object_id: str) -> list[str]:
         if (wired := decisions.wired(settings, client)) is None:
             return []
-        listing = await fga_reads.list_fga_users(wired, relation="owner_effective", obj=object_id, deadline_seconds=settings.fga_list_deadline_seconds)
+        listing = await fga_reads.list_fga_users(wired, relation="owner_effective", obj=object_id)
         if listing.timed_out:
             raise ServiceUnavailableError("OpenFGA stopped listing the table's owners at its deadline")
         return listing.users

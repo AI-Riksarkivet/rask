@@ -254,16 +254,17 @@ Two contracts stack here, and confusing them is how bugs happen:
   that a rename into another namespace moves the table's parent and child edges while the rename is owed on the row
   (`object_grants.parent_edge_mover`, [[LH-568]]); a table created again
   under a dropped name is another uuid and inherits nothing; a name holding a space never reaches OpenFGA. Every
-  listing batch-checks its own candidates on their uuids and fills its page (`visible_pages.judged_rows`, [[LH-223]]);
-  `list_objects` decides no item. One request judges at most `visible_pages.MOST_JUDGED` candidates (1,000), so a page may
+  listing judges its own candidates on their uuids and fills its page (`visible_pages.judged_rows`, [[LH-223]]). One request
+  judges at most `visible_pages.MOST_JUDGED` candidates (1,000), so a page may
   be short or empty while a `page_token` follows, and a reader stops only where there is no token. The token is the key the
   listing stopped at, which may name a hidden object, so it is sealed (`catalog.api.pagination.ListingTokens`, under a key
   derived from the commit-id key; two listings whose key is only a uuid, `maintenance/due` and `labels/objects`, answer it
-  as it is). The listings whose candidates may mostly be hidden (the root, `GET /v1/table`, `/management/v1/tables`,
-  `/warehouses`, `/projects`, `/maintenance/due`) first narrow them to OpenFGA's list for the caller
-  (`visible_pages.seen_by`) where `fga_reads.whole_object_list` judges it whole (answered before
-  `auth.fgaListDeadline`, which the chart holds equal to OpenFGA's own, and under the 1,000 cap) and still check
-  each one they serve (ADR 0237). `GET /v1/table` and `/management/v1/tables` share one page (`catalog.api.table_pages`),
+  as it is). The listings whose candidates may mostly be hidden (the root, a container's namespaces, `GET /v1/table`,
+  `/management/v1/tables`, `/warehouses`, `/projects`, `/maintenance/due`) first ask for OpenFGA's list for the caller
+  (`visible_pages.seen_by`), used where `fga_reads.whole_object_list` judges it whole (answered before
+  `auth.fgaListDeadline`, which the chart holds equal to OpenFGA's own and the catalog's OpenFGA client carries, and under the 1,000
+  cap). A listing of projects, warehouses or namespaces is decided by that list (`among=`); one of tables is only narrowed to it and
+  still checks each table it serves (ADR 0237). A list that stopped at its deadline is a 503 wherever it would decide. `GET /v1/table` and `/management/v1/tables` share one page (`catalog.api.table_pages`),
   read from the rows not dropped: a row owing a create, register or deregister is looked up by its name, once the caller is found
   to hold the listing relation on it, and answered only while that name opens this row's table, with authorization off
   too; no other row costs a store request. `include_declared=false` reads the storage of the tables the caller may see,
@@ -469,11 +470,15 @@ client, XC-183), and revokes a machine role on the estate root (a relation only 
 holder was granted it at a door ([[LH-563]]). It records the principal as a row of `rask.principals` in the catalog's database (ADR 0230; `INSERT ... ON CONFLICT DO NOTHING`, so a re-run or a racing second request answers the first deletion's row; `GET` on the same path reads it), answers `revoked` as the tuples it removed and
 emits `principal_deleted` (signed by the catalog; its announcement's evidence is `PrincipalRecorded`, judged landed by reading that row), on which a notifier erases what it keeps for the person. The reconciler's tuple scan skips bookkeeping relations. There is **no bootstrap exception** in warehouse-create: one
 door, and a warehouse-owner cannot ride a create into project admin. **A project is read by the callers its list shows
-it to** ([[LH-587]]): the list answers the estate admin (`can_list_all_projects`) every tenant and anyone else the projects they are a `member`
-of (`projects.list_projects`), and `GET /management/v1/projects/{id}` decides over the same two doors
-(`door_gates.require_any_relation`: `can_list_all_projects` on the estate root, or `member` on the project), so the trail
-holds one ALLOW naming the door that opened the read, or for a caller holding neither, who is answered the missing
-project's 404, one DENY on the project naming both in `audit.any_of`. A DENY stands where a request, or a named
+it to** ([[LH-587]]): the list answers the estate admin (`can_list_all_projects`) every tenant and anyone else the projects they hold
+`can_get_metadata` on (`projects.list_projects`): a `member`, a `role_creator`, `modifier` or `describer` there, and whoever
+sees something beneath, through the project's `child` edge. `GET /management/v1/projects/{id}` and its `/commits` decide over
+`can_list_all_projects` on the estate root, then `member`, then `can_get_metadata` (`projects.readable_project`), so the trail
+holds one ALLOW naming the door that opened the read, or for a caller holding none, who is answered the missing
+project's 404, one DENY on the project naming all three in `audit.any_of`. A caller let in by `can_get_metadata` alone is
+answered in part (`projects._answered`): the warehouses it sees, `admins` and `protected_by` null, and every page of its commits
+`complete: false`. What describes the
+project as a whole stays on `member`: `/me`, its label definitions, its roles. A DENY stands where a request, or a named
 part of a batch, was refused for what its caller may do. A refusal on another ground records none, and neither does a check
 whose "no" only narrows an answer or sends the request on to another check (`decisions.holds_any`, `declared.declares`). Pinned by `services/catalog/tests/test_a_project_is_read_by_those_its_list_shows_it_to.py`.
 
@@ -900,7 +905,7 @@ tuples both declarations ask for held). `docs/OPERATORS.md` § 2 is the operator
 | erasure obligations and their releases | rows of `rask.erasure_obligations` (kept past the table's end, as the record of a request) and `rask.erasure_releases` (`catalog.core.rows.ErasureObligationRow`, `ErasureReleaseRow`) |
 | maintenance's due list, cadence stamps and each table's last pass | rows of `rask.maintenance_due`, `rask.cadence_stamps` and `rask.maintenance_outcomes` (`lakehouse.records.maintenance_due.DueRow`, `lakehouse.records.maintenance_policies.CadenceStampRow`, `lakehouse.records.maintenance_outcomes.OutcomeRow`: when the pass ran, whether it failed or declined, the step and the failure's class or why it declined, never a message, how many in a row failed, and when the last pass that removed anything ran, with its versions and bytes; revisions 0036, 0043 and 0047), maintenance's own, each deleted with its table's row; the catalog serves the last pass at the table's tasks door |
 | the drift report's last count of each category | rows of `rask.drift_counts` (`maintenance.services.drift_counts.DriftCountRow`, revision 0048), maintenance's alone (`SELECT, INSERT, UPDATE`; the catalog holds no grant): a report writes the categories it checked and leaves the rest as they were (`reconcile._publish`), and every worker replica reads them once a minute into `maintenance.drift.items` (`tasks._export_drift`) |
-| principals' profiles | rows of `rask.principal_profiles` (`catalog.core.rows.PrincipalProfileRow`, revision 0035): the name and email a principal's own verified token gave at `GET /management/v1/me`, at most once a quarter hour, its kind derived from its idp id; read by `POST /management/v1/principals/search` (the text in the body, off every access log and span) for a caller who may grant somewhere (`door_gates.require_may_grant_somewhere`); and by `POST /management/v1/principals/names` (keys in the body), a name shown only where its key already is (owner, 2026-12-13): to the principal itself, the estate admin, a role's assignee to a caller holding `can_list_roles` on the role's project and a member to a caller holding `can_read_assignments` there, every other key answered with no name; the offboarding door nulls the name and email in the transaction that records the deletion, both it and a sighting holding the principal's advisory lock (`principal_profiles.hold_principal`), and the search reads a principal holding a deletion record as having none |
+| principals' profiles | rows of `rask.principal_profiles` (`catalog.core.rows.PrincipalProfileRow`, revision 0035): the name and email a principal's own verified token gave at `GET /management/v1/me`, at most once a quarter hour, and at once where the row lacks one the token gives, its kind derived from its idp id; read by `POST /management/v1/principals/search` (the text in the body, off every access log and span) for a caller who may grant somewhere (`door_gates.require_may_grant_somewhere`); and by `POST /management/v1/principals/names` (keys in the body), a name shown only where its key already is (owner, 2026-12-13): to the principal itself, the estate admin, a role's assignee to a caller holding `can_list_roles` on the role's project and a member to a caller holding `can_read_assignments` there, and whoever committed to a table (`rask.provenance.author`, index `provenance_by_author`, revision 0049) to a caller holding `can_read_data` on it (owner, 2026-12-26), every other key answered with no name; the offboarding door nulls the name and email in the transaction that records the deletion, both it and a sighting holding the principal's advisory lock (`principal_profiles.hold_principal`), and the search reads a principal holding a deletion record as having none |
 | timer windows, idempotency keys | rows of `rask.timer_windows` and `rask.idempotency_keys` (`catalog.core.rows.TimerWindowRow`, `IdempotencyKeyRow`) |
 | the records about a commit | rows of `rask.commit_authors`, `rask.commit_pending`, `rask.commit_marks` (revision 0037, `catalog.services.commit_rows`, the catalog's alone) and `rask.committed_files` (revision 0038, `lakehouse.records.committed_files`: the catalog inserts, maintenance reads and deletes) and the holds of a table's history in `rask.history_holds` (revision 0039, `lakehouse.records.history_holds`: the catalog and maintenance each take, renew and release their own), and each ref's commit turn in `rask.commit_turns` (revision 0040, `catalog.services.commit_turns`, the catalog's alone), each a child of its table's `rask.governed_objects` row under `ON DELETE CASCADE` (ADR 0230 §4, [[LH-639]]); maintenance keeps no copy. No record of the catalog's is on the object store: `control_prefixes` names only what the namespace backend and a distributed write keep there (`__manifest`, `_staging`) |
 | authz | OpenFGA, on the platform's Postgres (the `postgres` fixture in development) |
@@ -1587,8 +1592,8 @@ governing their data. The project-scoped surface is the console's project page, 
   which only the `reconciler` estate role opens. The census leaves out the deployment's own objects, and the catalog
   judges each candidate again on its own reads. A lost link is asked for from `unlinked_objects` and from
   `ungoverned_tables` (a table with no tuple at all; its own grants stay lost), and an object linked to another container
-  never is (`repair.plan_links`). The census reads the whole store page by page, keeping one count per object and the link
-  tuples of each table and namespace, bounded by time, not pages: the catalog's request deadline (300 s; 5.5 ms a page of
+  never is (`repair.plan_links`). The census reads the whole store page by page, keeping one count per object (a project's `child` tuples left out, or one that lost its admin would count as
+  held) and the link tuples of each warehouse, table and namespace, bounded by time, not pages: the catalog's request deadline (300 s; 5.5 ms a page of
   100 tuples on the dev store, measured 2026-12-11, so about 54,000 pages). It ends as a 503 (code 17) on a page OpenFGA
   does not answer, on a continuation token it hands out twice, or when that deadline passes before the last page
   (`fga_reads.census`, log `openfga_census_deadline_passed`, [[LH-635]]); maintenance then logs

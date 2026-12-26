@@ -163,16 +163,22 @@ half:
 
 - **What a person can do** is the object's own `access/list`: OpenFGA's ListUsers over every `can_*`, the holders after
   inheritance with roles expanded. It says nothing of why, and read as a list of grants it would name people who hold nothing here.
+  Seeing a project, warehouse or namespace is marked `also_held_beneath` there: whoever has a grant on something inside sees it
+  too and is not listed, which one sentence under the list says (`insideWords`).
 - **Through what** is read off the stored tuples: each level's `access/graph` (the object, its namespaces, its warehouse, and
   its project from `GET /management/v1/warehouses/{id}`) and the members of every role they name. `ways.ts` turns them into reasons
   by repeating what `model.fga` lets each relation give and what flows down, so **a change to `model.fga` is a change to `ways.ts`
   and `ways.test.ts`**. A person whom the list names and no grant explains keeps the row, which says so. The sentences are in
   `way-words.ts`, tested beside it, and never say more than the reads tell: what the reader may not see is named as a gap.
 
+`fetchReach` asks the reader's rights on the object and on everything above it first, in one request, and sends only the reads
+those allow.
+
 A level or a role the reader may not read is a line above the list ("Not visible to you: …"), never read as nobody. The page
-calls a level by its noun (`rungNoun`) and a right by what it lets a person do (`way-words.ts`); the stored relation names, the
-grants made on what is inside (`GrantsInside.svelte`: a dropped object's among them, taken back with the entry's `?uuid=`) and
-the catalog's own actions stand behind one fold (`#lib/Fold.svelte`), `StoredGrants.svelte`. `GiveAccess.svelte` offers the levels of `rungs.ts` that
+calls a level by its noun (`rungNoun`) and a right by what it lets a person do (`way-words.ts`). The stored relation names and the
+catalog's own actions stand behind one fold (`#lib/Fold.svelte`), `StoredGrants.svelte`. The grants made on what is inside a
+warehouse or a namespace have a fold of their own, "Access to what is in it" (`GrantsInside.svelte`: a dropped object's among them,
+taken back with the entry's `?uuid=`). `GiveAccess.svelte` offers the levels of `rungs.ts` that
 the object's `my-permissions` lets the reader give. A refused write is worded by `notDone` (`levels.ts`). A grant's `since` is a
 day with the whole moment in its title (`Since.svelte`), as on every list of direct grants.
 
@@ -206,10 +212,11 @@ it carries all their rights and when it ends. Run a changed snippet as written a
 **One navigation, the sidebar, on every page** (ADR 0236). At its top a project switcher
 (`#lib/sidebar/ProjectSwitcher.svelte`, the shell's `sidebarHeader`): the open project, and the projects the reader
 reaches to move to, each a link, and "All projects". The reachable projects are ONE answer, `readReachable(me)` in
-`#lib/projects.ts` (their memberships, the projects listing, and the projects of the warehouses they see, through each
-listing's one declaration), which `/`, the picker (`galleryOf`) and the switcher all read: a listing still out is
+`#lib/projects.ts` (the projects listing, which names every project that holds something the reader may see, and their
+memberships), which `/`, the picker (`galleryOf`) and the switcher all read: a listing still out is
 `pending`, and one that failed is in `failed` with its reason in words (`failedInWords`) and said where the list is
-shown, with a retry, never read as empty. Which project is open is the URL alone (`page.params.project`): nothing is kept in a
+shown, with a retry, never read as empty. A reader who is no member of the project (`seesAsMember`, `#lib/catalog.ts`) opens it
+all the same, and its Overview says that they see only what they were given (ADR 0240). Which project is open is the URL alone (`page.params.project`): nothing is kept in a
 cookie or storage. `consoleSidebar(me, project, …)` in `#lib/nav.ts` builds the rows: with a project open (none for one that answers 403 or 404), its Overview,
 Warehouses, Members, Roles, Access and Activity;
 then an Estate group (Users & roles, Events, and a row for each warehouse the root listing names
@@ -479,8 +486,9 @@ the page's life, each pair asked once, and what a page's components ask in one m
 while the component is set up, then `{#if gates.may(relation)}`; a list's visible rows with `judge([...])` from an effect
 and `gateOf(object, relation)` per row. An unanswered verdict renders no control, and `#lib/OutOfDate.svelte` says so once
 for the whole page and asks again; where authorization is off (406) every control is offered. A dropped object is asked
-about by its `uuid`, because another object may have its name by now. A write whose read the catalog refuses to the same
-people (a project's maintenance policy) needs no question of its own. A member, role or grant git declares
+about by its `uuid`, because another object may have its name by now. **A read that the catalog refuses some readers waits for
+its right too**, because the catalog records each refusal: `gates.read(relation, () => fetch…(…))` sends it to who holds the
+right and answers 403 to anybody else, as the door would. A member, role or grant git declares
 (`managed_by: git`, or listed by an object's `access/declared`) is marked with `DeclaredInGit` and offers no write.
 A verdict tells the reader's rights and not the object's state: in a deactivated warehouse the catalog refuses every read
 and write but a revoke, so a page reads that from the warehouse's record (`status`), offers no write there, and says so
@@ -599,7 +607,8 @@ fits a read-only root filesystem.
 | `bun --cwd=frontend run knip` | the whole JS graph at once (`knip.json`) |
 | `bun --cwd=frontend run test:e2e` | the console's Playwright suite, which builds the app |
 | `make frontend-check` | check, lint, fmt:check, test and knip |
-| CI | `dagger call frontend` (check, test, lint, fmt:check, every one run and the job failing if any did) and `web-e2e` (`test:e2e`) |
+| `bunx playwright test --config playwright.live.config.ts` in `frontend/console` | the console of an installed lakehouse, with nothing mocked (`e2e/live/`): two people of the development Dex sign in, and one shares a table with the other. `scripts/e2e_stack.sh` runs it at the end of its `lane` sessions |
+| CI | `dagger call frontend` (check, test, lint, fmt:check, every one run and the job failing if any did), `web-e2e` (`test:e2e`) and `e2e-stack (lane)` |
 
 Lint is **oxlint** (`svelte/require-each-key: error`, `svelte/no-reactive-reassign: error`,
 `svelte/no-navigation-without-resolve: error`, via `@rsvelte/oxlint-plugin`);

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
-import { mockMe, signIn, TOKEN } from './session';
+import { mockMe, signIn, takeRights, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { catalogDown, catalogUp } from '../outage';
 import { SELF_VIEW_PATH } from '../mock-permissions';
@@ -554,9 +554,7 @@ test('a reader who may not maintain a table is told that, not that nothing waits
 	page,
 }) => {
 	// The due list leaves out the tables its reader may not maintain.
-	await page.request.post(`${MOCK_CATALOG}/__mock/permissions`, {
-		data: { bearer: token, deny: ['can_maintain'] },
-	});
+	await takeRights(page, token, { deny: ['can_maintain'] });
 	await page.goto('/projects/acme/tables/db1%24t');
 	await expect(page.getByTestId('health-due')).toHaveText(
 		'For your own job What waits is shown to those who may maintain the table.',
@@ -2025,7 +2023,7 @@ test('a missing table reads as one the reader may not see, and is offered no rec
 
 	// The catalog answers the same 404 for a table the reader may not see.
 	await expect(page.getByTestId('table-not-visible')).toHaveText(
-		`No table ${decodeURIComponent(GONE)} that you can see: it does not exist, or you hold no grant on it.`,
+		'No table db1 › dropped that you can see: it does not exist, or you hold no grant on it.',
 	);
 	await expect(page.getByTestId('dropped-table')).toHaveCount(0);
 	await expect(page.getByTestId('read-failed')).toHaveCount(0);

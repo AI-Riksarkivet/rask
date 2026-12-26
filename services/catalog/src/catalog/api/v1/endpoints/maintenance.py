@@ -123,12 +123,11 @@ async def list_due_maintenance(
     A page may be short, or empty, while more tables follow: read on while the answer has a `page_token`.
     """
     authz = decisions.authorization(context)
-    maintained = await visible_pages.seen_by(authz, context, "table", relation="can_maintain")
+    maintained = await visible_pages.seen_by(authz, "table", relation="can_maintain")
     async with database.reading() as session:
         uuids = await maintenance_due.due_tables(session)
     if maintained is not None:
-        among = set(maintained)
-        uuids = [table_uuid for table_uuid in uuids if fga_ids.table_object(table_uuid) in among]
+        uuids = [table_uuid for table_uuid in uuids if fga_ids.table_object(table_uuid) in maintained]
     shown: dict[str, DueTable] = {}
 
     async def judged_on(batch: Sequence[str]) -> list[str | None]:

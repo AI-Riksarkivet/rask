@@ -16,6 +16,7 @@ No event is announced for what a migration changes. One that takes a person's ac
 
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from itertools import batched
 from typing import Final
 
 from openfga_sdk import OpenFgaClient
@@ -33,6 +34,10 @@ RECORD: Final = fga_reads.TUPLE_MIGRATION
 GOVERNANCE_PROBER: Final = "governance_prober"
 #: The role that asks the decision door about any object.
 DECIDER: Final = "decider"
+
+#: How long a migration may read the whole store. The chart's startup probe ends a boot after 300 s, and by default the
+#: database gives up the lock that keeps a second replica out after as long.
+_CENSUS_SECONDS: Final = 240.0
 
 #: Who the audit trail names for each tuple a migration writes or deletes.
 ACTOR: Final = "system:tuple-migration"
@@ -92,12 +97,32 @@ async def _lineage_account_leaves(client: OpenFgaClient, inputs: MigrationInputs
     return MigrationOutcome(changed=changed, skipped=skipped)
 
 
+async def _projects_name_their_warehouses(client: OpenFgaClient, _inputs: MigrationInputs) -> MigrationOutcome:
+    """Write the `child` tuple on the project of each warehouse that names a project and is not named back."""
+    counted = await fga_reads.census(client, deadline_seconds=_CENSUS_SECONDS)
+    missing = [
+        ClientTuple(user=warehouse, relation="child", object=project)
+        for warehouse, projects in sorted(counted.parents.items())
+        if warehouse.startswith("warehouse:")
+        for project in projects
+        if project not in counted.named_by.get(warehouse, [])
+    ]
+    for batch in batched(missing, fga_writes.TUPLES_PER_WRITE, strict=False):
+        await fga_writes.write_tuples(client, list(batch), actor=ACTOR, origin="tuple_migration")  # noqa: TID251 — the tuple migrations' writing site
+    return MigrationOutcome(changed=len(missing))
+
+
 #: Every tuple migration, in the order a store runs them. A later one runs only once every earlier one is recorded.
 MIGRATIONS: Final = (
     TupleMigration(
         id="2026-12-03-lineage-account-leaves",
         model_change="2026-12-03: the decision door's governance probe is removed",
         run=_lineage_account_leaves,
+    ),
+    TupleMigration(
+        id="2026-12-26-a-project-names-its-warehouses",
+        model_change="2026-12-26: a project is seen by whoever sees something in it",
+        run=_projects_name_their_warehouses,
     ),
 )
 

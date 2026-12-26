@@ -43,6 +43,8 @@ class RelationGrants(BaseModel):
     users: list[str]
     #: True when there may be more users than the answer lists.
     truncated: bool = False
+    #: True when whoever holds a grant on something inside the object may do it too, and is not listed.
+    also_held_beneath: bool = False
 
 
 class AccessListResponse(BaseModel):
@@ -79,7 +81,7 @@ class MyPermissionsResponse(BaseModel):
     permissions: dict[str, bool]
 
 
-#: The most (relation, object) questions one batch self-view asks, which OpenFGA answers in one wave of requests.
+#: The most (relation, object) questions one batch self-view asks: the most checks one request sends at once.
 MOST_SELF_VIEW_QUESTIONS: Final = 1000
 
 #: The kinds of object a caller may ask its own permissions on.
@@ -103,8 +105,7 @@ class SelfViewItem(RequestBody):
 class MyPermissionsBatchRequest(RequestBody):
     """The objects the caller asks its own permissions on, at most 1,000 pairs of object and action.
 
-    Whether the caller may see an object counts as one more pair for it, unless the item asks that action itself
-    (`can_get_metadata`, or `member` on a project).
+    Whether the caller may see an object (`can_get_metadata`) counts as one more pair for it, unless the item asks that itself.
     """
 
     items: list[SelfViewItem] = Field(min_length=1, max_length=MOST_SELF_VIEW_QUESTIONS)
@@ -350,7 +351,8 @@ class AccessListUsersRequest(RequestBody):
 class AccessListUsersResponse(BaseModel):
     """Everyone who holds the relation, directly, through a role or through a parent object; `*` stands for everyone.
 
-    `truncated` is true when there may be more than the answer lists.
+    `truncated` is true when there may be more than the answer lists. `also_held_beneath` is true when whoever holds a
+    grant on something inside the object holds the relation too, and is not listed.
     """
 
     users: list[str]
@@ -361,6 +363,7 @@ class AccessListUsersResponse(BaseModel):
     user_type: str
     user_relation: str | None = None
     truncated: bool
+    also_held_beneath: bool
 
 
 class AccessExpandTupleToUserset(BaseModel):
@@ -1337,17 +1340,20 @@ class ProjectWarehouse(BaseModel):
 
 
 class ProjectResponse(BaseModel):
-    """A project, its warehouses and its admins."""
+    """A project, and its warehouses and admins as far as the caller may see them."""
 
     project: str
+    #: The warehouses the caller may see: all of them for whoever reads the project whole.
     warehouses: list[ProjectWarehouse]
-    admins: list[str]
-    #: True when the admins could not be read, so that `admins` is empty and says nothing.
+    #: Everyone who may administer the project. `None` for a caller who only sees something in it, and when they could not
+    #: be read.
+    admins: list[str] | None
+    #: True when the admins could not be read. It is false for a caller who is not shown them.
     admins_unanswered: bool = False
     #: Whether a delete of the project is refused without `force=true`.
     protected: bool = False
     #: Who protected it: a user, `system:declaration`, or `anonymous` when no caller was verified. `None` while it is
-    #: unprotected.
+    #: unprotected, and for a caller who is not shown the admins.
     protected_by: str | None = None
     #: `git` while git controls the project: a change of its protection and its delete are then refused to everyone but the
     #: identity that applies the git declaration.

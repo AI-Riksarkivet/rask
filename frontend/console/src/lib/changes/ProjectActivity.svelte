@@ -34,7 +34,7 @@
 						</p>
 					{/if}
 					{#if !read.complete}
-						<p class="m-0">Some writes are left out, because you may not see their tables.</p>
+						<p class="m-0">Writes to tables that you may not see are left out.</p>
 					{/if}
 					{#if read.hasOlder}
 						<p class="m-0">

@@ -1,6 +1,6 @@
 import type { Me } from '#lib/api/index.ts';
 import { isEstateAdmin } from '#lib/estate-admin.ts';
-import type { FailedListing, Reachable, ReachableProject } from '#lib/projects.ts';
+import type { Reachable, ReachableProject } from '#lib/projects.ts';
 
 /** What `ProjectGallery.svelte` renders. */
 export type GalleryData = {
@@ -9,11 +9,11 @@ export type GalleryData = {
 	identityUnavailable: boolean;
 	estateAdmin: boolean;
 	canCreateProject: boolean;
-	/** Whether the listings are still out. */
+	/** Whether the listing is still out. */
 	pending: boolean;
 	projects: ReachableProject[];
-	/** The listings that did not answer; `projects` is partial when there is one. */
-	failed: FailedListing[];
+	/** Why the listing did not answer; `projects` may not be all of them then. */
+	failed: string | null;
 };
 
 /** The caller's project gallery; `reachable` is null when there is no identity. */
@@ -31,7 +31,7 @@ export function galleryOf(
 			canCreateProject: false,
 			pending: false,
 			projects: [],
-			failed: [],
+			failed: null,
 		};
 	}
 	return {
@@ -41,6 +41,6 @@ export function galleryOf(
 		canCreateProject: me.can_create_project,
 		pending: reachable.kind === 'pending',
 		projects: reachable.kind === 'read' ? reachable.projects : [],
-		failed: reachable.kind === 'read' ? reachable.failed : [],
+		failed: reachable.kind === 'read' ? reachable.failed : null,
 	};
 }

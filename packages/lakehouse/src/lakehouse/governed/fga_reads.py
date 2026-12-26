@@ -3,6 +3,11 @@
 Each one is safe to repeat and is retried on an outage. When OpenFGA still does not answer it raises
 `ServiceUnavailableError`, never an empty answer that would read as "no access". A new read must send the clock
 (`condition_context`) and ask past OpenFGA's caches (`_fresh_read_options`).
+
+`can_get_metadata` on a project, warehouse or namespace also holds through a grant on anything inside it. To refuse a check
+of it, and to list who holds it, OpenFGA reads everything inside, each open read on a datastore connection of its own (v1.18.3
+and v1.23.1), so neither is sent. A check asks `visible_from_above`, and then for the containers the subject sees, which
+reads what the subject holds (`_sight_from_beneath`); a list names who holds `visible_from_above`, and says so.
 """
 
 import asyncio
@@ -38,7 +43,8 @@ from openfga_sdk.models.user_type_filter import UserTypeFilter
 from pydantic import BaseModel, ConfigDict, Field
 
 from lakehouse.governed.fga_ids import is_object_id, subject_of, user_object
-from lakehouse.governed.fga_resilience import DEFAULT_RETRY, ONE_ATTEMPT, RetryPolicy, UnansweredBatchItemsError, guarded
+from lakehouse.governed.fga_model import CHILD_EDGE_PARENT_TYPES, container_relation
+from lakehouse.governed.fga_resilience import DEFAULT_RETRY, ONE_ATTEMPT, RetryPolicy, UnansweredBatchItemsError, guarded, list_deadline_of
 
 
 log = logging.getLogger(__name__)
@@ -60,6 +66,21 @@ def _fresh_read_options(**options: int | str) -> dict[str, int | str | dict[str,
     changes the dict it is handed, so build a new one for each attempt.
     """
     return {"consistency": ConsistencyPreference.HIGHER_CONSISTENCY, **options}
+
+
+#: The relation that shows an object, and the part of it on a container that no grant inside the container gives.
+_SIGHT: Final = "can_get_metadata"
+_SIGHT_FROM_ABOVE: Final = "visible_from_above"
+
+
+def _held_from_beneath_too(relation: str, obj: str) -> bool:
+    """Whether a grant on something inside `obj` gives `relation` on it."""
+    return relation == _SIGHT and obj.partition(":")[0] in CHILD_EDGE_PARENT_TYPES
+
+
+def _from_above(relation: str, obj: str) -> str:
+    """The relation to send in place of `relation` on `obj`."""
+    return _SIGHT_FROM_ABOVE if _held_from_beneath_too(relation, obj) else relation
 
 
 #: How many checks one batch request carries, which is the SDK's own limit.
@@ -179,7 +200,7 @@ async def check_fga_user(
             response = await client.check(
                 ClientCheckRequest(
                     user=fga_user,
-                    relation=relation,
+                    relation=_from_above(relation, obj),
                     object=obj,
                     contextual_tuples=contextual_tuples,
                     context=condition_context(context),
@@ -188,13 +209,17 @@ async def check_fga_user(
             )
         return bool(response.allowed)
 
-    return await guarded(
+    allowed = await guarded(
         client,
         _do_check,
         event="openfga_check_unavailable",
         extra={"relation": relation, "object": obj},
         retry=retry,
     )
+    if allowed or not _held_from_beneath_too(relation, obj):
+        return allowed
+    question = CheckQuestion(fga_user=fga_user, relation=relation, obj=obj, contextual_tuples=tuple(contextual_tuples or ()))
+    return (await _sight_from_beneath(client, {obj: question}, context=context, retry=retry, lists={}))[obj]
 
 
 async def batch_check(
@@ -205,17 +230,18 @@ async def batch_check(
     objects: list[str],
     context: dict[str, Any] | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
+    lists: SightLists | None = None,
 ) -> dict[str, bool]:
     """For each of `objects`, whether the token subject `user` has `relation` on it; fails whole as `check_each` does.
 
     A string that is no object id is answered `False` without being asked: no tuple can name it, and OpenFGA could refuse
-    the whole request for it.
+    the whole request for it. `lists` is `check_each`'s.
     """
     unaskable = {o: False for o in objects if not is_object_id(o)}
     asked = {o: CheckQuestion(fga_user=user_object(user), relation=relation, obj=o) for o in objects if o not in unaskable}
     if not asked:
         return unaskable
-    return unaskable | await check_each(client, asked, context=context, retry=retry)
+    return unaskable | await check_each(client, asked, context=context, retry=retry, lists=lists)
 
 
 class CheckQuestion(BaseModel):
@@ -231,26 +257,107 @@ class CheckQuestion(BaseModel):
     context: frozendict[str, Any] | None = None
 
 
+class SightList(BaseModel):
+    """One list of the containers of a type that a subject sees."""
+
+    model_config = ConfigDict(frozen=True)
+
+    subject: str
+    object_type: str
+    #: The key of the one question the list answers, where that question has tuples or a context of its own.
+    alone: str | None
+
+
+#: The lists OpenFGA has answered so far.
+type SightLists = dict[SightList, ObjectListing]
+
+
 async def check_each(
     client: OpenFgaClient,
     questions: Mapping[str, CheckQuestion],
     *,
-    context: dict[str, Any] | None = None,
+    context: Mapping[str, Any] | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
+    lists: SightLists | None = None,
 ) -> dict[str, bool]:
     """Answer each of `questions` under its key.
 
     One question OpenFGA answers with an error, or not at all, fails the whole call: the SDK reports it as not allowed,
     which would read as a denial.
 
+    `lists` lets the calls of one request ask for each list once: a call reads the lists in it and adds those it asks for.
+    Hand one only to calls with the same `context`, whose questions have no tuples or context of their own.
+
     Raises:
         InvalidInputError: A contextual tuple carries the clock.
         ServiceUnavailableError: OpenFGA did not answer every question.
     """
-    if not questions:
-        return {}
     for question in questions.values():
         reject_stored_clock(question.contextual_tuples)
+    sent = {key: q.model_copy(update={"relation": _from_above(q.relation, q.obj)}) for key, q in questions.items()}
+    answers = await _checked_in_batches(client, sent, context=context, retry=retry)
+    unseen = {key: q for key, q in questions.items() if not answers[key] and _held_from_beneath_too(q.relation, q.obj)}
+    return answers | await _sight_from_beneath(client, unseen, context=context, retry=retry, lists={} if lists is None else lists)
+
+
+async def _sight_from_beneath(
+    client: OpenFgaClient, questions: Mapping[str, CheckQuestion], *, context: Mapping[str, Any] | None, retry: RetryPolicy, lists: SightLists
+) -> dict[str, bool]:
+    """Whether a grant inside it shows each question's container, read off OpenFGA's list of the containers its subject sees.
+
+    One list answers every question of a subject about one type. A question with tuples or a context of its own has a list
+    of its own. A list that `lists` lacks is asked for and added to it. A container a list at the cap leaves out is checked
+    by itself.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer, or stopped a list at its deadline before it named a container asked about.
+    """
+    answered_by: dict[SightList, dict[str, CheckQuestion]] = {}
+    for key, q in questions.items():
+        alone = key if q.contextual_tuples or q.context is not None else None
+        answered_by.setdefault(SightList(subject=q.fga_user, object_type=q.obj.partition(":")[0], alone=alone), {})[key] = q
+
+    async def _seen(wanted: SightList) -> ObjectListing:
+        one = next(iter(answered_by[wanted].values()))
+        return await list_fga_user_objects(
+            client,
+            fga_user=wanted.subject,
+            relation=_SIGHT,
+            object_type=wanted.object_type,
+            contextual_tuples=list(one.contextual_tuples) or None,
+            context=one.context or context,
+            retry=retry,
+        )
+
+    try:
+        # A TaskGroup cancels the siblings of a failed list, so no retry loop outlives the refused request.
+        async with asyncio.TaskGroup() as group:
+            listings = {wanted: group.create_task(_seen(wanted)) for wanted in answered_by if wanted not in lists}
+    except* ServiceUnavailableError as outage:
+        raise outage.exceptions[0] from None
+    lists.update({wanted: task.result() for wanted, task in listings.items()})
+
+    answers: dict[str, bool] = {}
+    left_out: dict[str, CheckQuestion] = {}
+    for wanted, asked in answered_by.items():
+        listing = lists[wanted]
+        seen = frozenset(listing.objects)
+        for key, q in asked.items():
+            if q.obj in seen or not listing.truncated:
+                answers[key] = q.obj in seen
+            elif listing.timed_out:
+                raise ServiceUnavailableError(f"OpenFGA stopped listing what {q.fga_user} sees at its deadline, before it named {q.obj}")
+            else:
+                left_out[key] = q
+    return answers | await _checked_in_batches(client, left_out, context=context, retry=retry)
+
+
+async def _checked_in_batches(
+    client: OpenFgaClient, questions: Mapping[str, CheckQuestion], *, context: Mapping[str, Any] | None, retry: RetryPolicy
+) -> dict[str, bool]:
+    """Send each of `questions` to OpenFGA as it stands; see `check_each`."""
+    if not questions:
+        return {}
     # The answers may come back in any order, so each item's correlation id names its question.
     keys = {str(index): key for index, key in enumerate(questions)}
     items = [
@@ -305,13 +412,13 @@ class _Cut(BaseModel):
         raise TypeError(f"{type(self).__name__} is not iterable: read its fields, and .truncated for whether it is complete")
 
 
-def _cut(*, answered: int, cap: int, started: float, deadline_seconds: float) -> _Cut:
-    """Judge one answer of `answered` entries to a question asked at `started`, on the monotonic clock.
+def _cut(client: OpenFgaClient, *, answered: int, cap: int, started: float) -> _Cut:
+    """Judge one answer of `answered` entries to a question `client` asked at `started`, on the monotonic clock.
 
     OpenFGA (v1.18.3) stops a listing at its cap and at its deadline, and answers what it found so far as a success. Call
     it inside the attempt that was answered: the retries before it say nothing about this answer.
     """
-    timed_out = time.monotonic() - started >= deadline_seconds
+    timed_out = time.monotonic() - started >= list_deadline_of(client)
     return _Cut(truncated=timed_out or answered >= cap, timed_out=timed_out)
 
 
@@ -330,6 +437,9 @@ class UserListing(_Cut):
 
     users: list[str]
 
+    also_held_beneath: bool = False
+    """Whoever holds a grant on something in the object holds the relation too, and is not listed."""
+
 
 async def list_objects(
     client: OpenFgaClient,
@@ -337,23 +447,14 @@ async def list_objects(
     user: str,
     relation: str,
     object_type: str,
-    deadline_seconds: float,
-    context: dict[str, Any] | None = None,
+    context: Mapping[str, Any] | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
 ) -> ObjectListing:
     """The objects of `object_type` the person or service `user`, a token's subject, has `relation` on.
 
     `list_fga_user_objects` takes a role or any other subject of the store.
     """
-    return await list_fga_user_objects(
-        client,
-        fga_user=user_object(user),
-        relation=relation,
-        object_type=object_type,
-        deadline_seconds=deadline_seconds,
-        context=context,
-        retry=retry,
-    )
+    return await list_fga_user_objects(client, fga_user=user_object(user), relation=relation, object_type=object_type, context=context, retry=retry)
 
 
 async def list_fga_user_objects(
@@ -362,15 +463,13 @@ async def list_fga_user_objects(
     fga_user: str,
     relation: str,
     object_type: str,
-    deadline_seconds: float,
     contextual_tuples: list[ClientTuple] | None = None,
-    context: dict[str, Any] | None = None,
+    context: Mapping[str, Any] | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
 ) -> ObjectListing:
     """The objects of `object_type` that `fga_user` has `relation` on, each as `type:id`.
 
-    The arguments and errors are `check_fga_user`'s. `deadline_seconds` is the deadline OpenFGA runs its listings with. An
-    answer that may be cut is marked `truncated`.
+    The arguments and errors are `check_fga_user`'s. An answer that may be cut is marked `truncated`.
     """
     reject_stored_clock(contextual_tuples or ())
 
@@ -383,7 +482,7 @@ async def list_fga_user_objects(
             options=_fresh_read_options(),
         )
         objects = list(response.objects)
-        cut = _cut(answered=len(objects), cap=LIST_OBJECTS_SERVER_CAP, started=started, deadline_seconds=deadline_seconds)
+        cut = _cut(client, answered=len(objects), cap=LIST_OBJECTS_SERVER_CAP, started=started)
         if cut.truncated:
             log.warning(
                 "openfga_list_objects_possibly_truncated",
@@ -400,13 +499,13 @@ async def list_fga_user_objects(
     )
 
 
-async def whole_object_list(client: OpenFgaClient, *, user: str, relation: str, object_type: str, deadline_seconds: float) -> list[str] | None:
+async def whole_object_list(client: OpenFgaClient, *, user: str, relation: str, object_type: str) -> list[str] | None:
     """The objects of `object_type` the token subject `user` has `relation` on; `None` when the list may be incomplete.
 
     An outage is `None` too and is not retried, so the caller must then check each candidate by itself.
     """
     try:
-        listing = await list_objects(client, user=user, relation=relation, object_type=object_type, deadline_seconds=deadline_seconds, retry=ONE_ATTEMPT)
+        listing = await list_objects(client, user=user, relation=relation, object_type=object_type, retry=ONE_ATTEMPT)
     except ServiceUnavailableError:
         return None
     return None if listing.truncated else listing.objects
@@ -449,7 +548,6 @@ async def list_users(
     *,
     relation: str,
     obj: str,
-    deadline_seconds: float,
     user_type: str = "user",
     user_relation: str | None = None,
     context: dict[str, Any] | None = None,
@@ -458,10 +556,10 @@ async def list_users(
     """Everyone who holds `relation` on `obj`, through a role or a parent too, as bare ids.
 
     One call asks for one kind of subject. The default is users; `user_type="role", user_relation="assignee"` asks for
-    roles. `deadline_seconds` is the deadline OpenFGA runs its listings with. An answer that may be cut is marked
-    `truncated`.
+    roles. An answer that may be cut is marked `truncated`, and one that leaves out who holds the relation through a grant
+    inside `obj` is marked `also_held_beneath`.
     """
-    request = _ListUsers(relation=relation, obj=obj, user_type=user_type, user_relation=user_relation, context=context, deadline_seconds=deadline_seconds)
+    request = _ListUsers(relation=relation, obj=obj, user_type=user_type, user_relation=user_relation, context=context)
     return await _list_users(client, request, render=_bare_subject, retry=retry)
 
 
@@ -470,14 +568,13 @@ async def list_fga_users(
     *,
     relation: str,
     obj: str,
-    deadline_seconds: float,
     user_type: str = "user",
     user_relation: str | None = None,
     context: dict[str, Any] | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
 ) -> UserListing:
     """`list_users`, with each subject as the store names it: `user:alice`, `role:<id>#assignee`, `user:*`."""
-    request = _ListUsers(relation=relation, obj=obj, user_type=user_type, user_relation=user_relation, context=context, deadline_seconds=deadline_seconds)
+    request = _ListUsers(relation=relation, obj=obj, user_type=user_type, user_relation=user_relation, context=context)
     return await _list_users(client, request, render=_fga_user, retry=retry)
 
 
@@ -491,7 +588,6 @@ class _ListUsers(BaseModel):
     user_type: str
     user_relation: str | None
     context: dict[str, Any] | None
-    deadline_seconds: float
 
 
 async def _list_users(client: OpenFgaClient, request: _ListUsers, *, render: Callable[[User], str | None], retry: RetryPolicy) -> UserListing:
@@ -503,20 +599,21 @@ async def _list_users(client: OpenFgaClient, request: _ListUsers, *, render: Cal
         response = await client.list_users(
             ClientListUsersRequest(
                 object=FgaObject(type=obj_type, id=obj_id),
-                relation=request.relation,
+                relation=_from_above(request.relation, request.obj),
                 user_filters=[UserTypeFilter(type=request.user_type, relation=request.user_relation)],
                 context=condition_context(request.context),
             ),
             options=_fresh_read_options(),
         )
         subjects = [subject for user in response.users or [] if (subject := render(user)) is not None]
-        cut = _cut(answered=len(subjects), cap=LIST_USERS_SERVER_CAP, started=started, deadline_seconds=request.deadline_seconds)
+        cut = _cut(client, answered=len(subjects), cap=LIST_USERS_SERVER_CAP, started=started)
         if cut.truncated:
             log.warning(
                 "openfga_list_users_possibly_truncated",
                 extra={"relation": request.relation, "object": request.obj, "subjects": len(subjects), "timed_out": cut.timed_out},
             )
-        return UserListing(users=sorted(subjects), truncated=cut.truncated, timed_out=cut.timed_out)
+        also_held_beneath = _held_from_beneath_too(request.relation, request.obj)
+        return UserListing(users=sorted(subjects), truncated=cut.truncated, timed_out=cut.timed_out, also_held_beneath=also_held_beneath)
 
     return await guarded(
         client,
@@ -818,23 +915,22 @@ BOOKKEEPING_RELATIONS: Final = frozenset({ADMIN_REVISION, TUPLE_MIGRATION})
 class GrantCensus(BaseModel):
     """How many tuples each object of the store holds."""
 
-    #: `{object_type: {object_id: tuple_count}}`, without `BOOKKEEPING_RELATIONS`.
+    #: `{object_type: {object_id: tuple_count}}`, without `BOOKKEEPING_RELATIONS` and without a project's `child` tuples. A
+    #: project that holds nothing else has no administrator, and must count as one without grants.
     counts_by_type: dict[str, dict[str, int]] = Field(default_factory=dict)
-    #: The ids of the warehouses with a tuple naming their project; `None` when unknown.
-    tenanted_warehouses: set[str] | None = None
-    #: The containers that the `parent` tuples of each table and namespace name, by object; `None` when unknown.
-    parents: dict[str, list[str]] | None = None
-    #: The containers whose `child` tuples name each table and namespace, by object; `None` when unknown.
-    named_by: dict[str, list[str]] | None = None
+    #: The containers that each table, namespace and warehouse names in its own tuples, by object.
+    parents: dict[str, list[str]] = Field(default_factory=dict)
+    #: The containers whose `child` tuples name each table, namespace and warehouse, by object.
+    named_by: dict[str, list[str]] = Field(default_factory=dict)
 
 
 async def census(client: OpenFgaClient, *, deadline_seconds: float, exclude: Collection[str] = ()) -> GrantCensus:
     """Read the whole store and count each object's tuples, without the objects in `exclude`.
 
     The count is whole or an error, since an object it missed would be taken for one with no grants. It keeps the counts
-    and the links of tables and namespaces, those to a container in `exclude` included, and no other tuple. A page of 100
-    tuples took 5.5 ms (measured), so 300 seconds read about 5 million. A request's own deadline does not stop this read, so
-    it needs `deadline_seconds`.
+    and the links of tables, namespaces and warehouses, those to a container in `exclude` included, and no other tuple. A
+    page of 100 tuples took 5.5 ms (measured), so 300 seconds read about 5 million. A request's own deadline does not
+    stop this read, so it needs `deadline_seconds`.
 
     Raises:
         ServiceUnavailableError: OpenFGA did not answer a page, repeated a continuation token, or had more pages when
@@ -858,9 +954,6 @@ class _CensusRead(BaseModel):
     """A census as far as it has read."""
 
     counted: GrantCensus = Field(default_factory=GrantCensus)
-    tenanted: set[str] = Field(default_factory=set)
-    parents: dict[str, list[str]] = Field(default_factory=dict)
-    named_by: dict[str, list[str]] = Field(default_factory=dict)
     #: One string for each container, however many links name it.
     containers: dict[str, str] = Field(default_factory=dict)
     #: The continuation tokens OpenFGA has given so far.
@@ -881,15 +974,13 @@ class _CensusRead(BaseModel):
             for item in page:
                 self._keep_link(item)
                 obj_type, _, obj_id = str(item.object).partition(":")
-                if not obj_id or item.relation in BOOKKEEPING_RELATIONS or str(item.object) in exclude:
+                if not obj_id or item.relation in BOOKKEEPING_RELATIONS or str(item.object) in exclude or (obj_type, item.relation) == ("project", "child"):
                     continue
                 bucket = self.counted.counts_by_type.setdefault(obj_type, {})
                 bucket[obj_id] = bucket.get(obj_id, 0) + 1
-                if (obj_type, item.relation) == ("warehouse", "project"):
-                    self.tenanted.add(obj_id)
             if not token:
                 log.info("openfga_census_read", extra={"pages": self.pages, "tuples": self.tuples})
-                return self.counted.model_copy(update={"tenanted_warehouses": self.tenanted, "parents": self.parents, "named_by": self.named_by})
+                return self.counted
             if token in self.handed:
                 log.error("openfga_census_cursor_repeated", extra={"pages": self.pages, "tuples": self.tuples})
                 raise ServiceUnavailableError(
@@ -898,15 +989,14 @@ class _CensusRead(BaseModel):
             self.handed.add(token)
 
     def _keep_link(self, item: ClientTuple) -> None:
-        """Keep the tuple when it is half of a link between a table or namespace and its container."""
-        match item.relation:
-            case "parent":
-                linked, container, links = str(item.object), str(item.user), self.parents
-            case "child":
-                linked, container, links = str(item.user), str(item.object), self.named_by
-            case _:
-                return
-        if linked.startswith(("table:", "namespace:")):
+        """Keep the tuple when it is half of a link between a table, namespace or warehouse and its container."""
+        if item.relation == "child":
+            linked, container, links = str(item.user), str(item.object), self.counted.named_by
+        elif item.relation == container_relation(str(item.object)):
+            linked, container, links = str(item.object), str(item.user), self.counted.parents
+        else:
+            return
+        if linked.startswith(("table:", "namespace:", "warehouse:")):
             links.setdefault(linked, []).append(self.containers.setdefault(container, container))
 
 
@@ -925,6 +1015,7 @@ __all__ = [
     "CheckQuestion",
     "GrantCensus",
     "ObjectListing",
+    "SightLists",
     "StoredTuple",
     "UserListing",
     "batch_check",

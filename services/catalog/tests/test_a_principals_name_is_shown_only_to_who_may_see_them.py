@@ -1,20 +1,24 @@
-"""A principal's name and email are served only where the caller can already see that principal's key.
+"""A principal's name and email are served only where the caller can already see that principal's key, or read a table they wrote.
 
-A hidden key is answered exactly as one with no profile, so the answer tells nobody whether that principal exists.
+A hidden key is answered exactly as one with no profile, so the names tell nobody whether that principal exists. `complete`
+can tell a caller who reads more tables than OpenFGA lists, since it is false when a hidden key wrote many.
 """
 
 import logging
+import uuid
 from typing import Any
 
 import psycopg
 import pytest
 from lance_namespace import ServiceUnavailableError
 
-from catalog.core.config import get_settings
 from lakehouse.governed import fga_reads
 from lakehouse.governed.audit import AUDIT_LOGGER
+from lakehouse.governed.fga_resilience import expect_list_deadline
+from tests.app_state import app_of
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.postgres_server import PostgresDatabase
+from tests.seeding import put_provenance, put_table, put_trash
 
 
 NAMES = "/management/v1/principals/names"
@@ -108,9 +112,8 @@ def test_a_principals_name_is_shown_to_itself_the_estate_admin_and_its_co_member
     assert answered("dana", repeated) == {"names": [_entry(key, shown=False) for key in repeated], "complete": True}
 
     # A list cut at the deadline may lack some of dana's projects.
-    with monkeypatch.context() as past_the_deadline:
-        past_the_deadline.setattr(get_settings(), "fga_list_deadline_seconds", 1e-6)
-        assert answered("dana", repeated)["complete"] is False
+    expect_list_deadline(app_of(catalog.client).state.fga, 1e-6)
+    assert answered("dana", repeated)["complete"] is False
 
     def unanswered(*_: object, **__: object) -> bool:
         raise ServiceUnavailableError("openfga down")
@@ -124,3 +127,50 @@ def test_a_principals_name_is_shown_to_itself_the_estate_admin_and_its_co_member
 
     for refused in (names("root", ["bob"]), names("root", [f"dex~p{i}" for i in range(101)])):
         assert (refused.status_code, refused.json().get("code")) == (400, INVALID_INPUT)
+
+
+def test_whoever_committed_to_a_table_is_named_to_those_who_may_read_it(
+    administered: tuple[Any, ControlEmitterDouble],  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """alice is in no project. They read a table bob wrote on a branch and a trashed one carol wrote, and only describe the
+    table rolf wrote. olle wrote eleven that stand, of which alice reads the last."""
+    catalog, _ = administered
+    for user, name in SIGNING_IN.items():
+        assert catalog.client.get("/management/v1/me", headers=catalog.bearer(user, name=name)).status_code == 200
+    of_bob, of_carol, of_rolf, *of_olle = (str(uuid.UUID(int=n)) for n in range(1, 15))
+    for table in (of_bob, of_rolf, *of_olle):
+        put_table(catalog_database.url, table, name=f"acme$ns${table}", location=f"s3://acme/{table}")
+    put_trash(catalog_database.url, of_carol, name="acme$ns$dropped")
+    put_provenance(catalog_database.url, of_bob, author="dex~bob", branch="draft")
+    put_provenance(catalog_database.url, of_bob, author=MACHINE, version=2)
+    put_provenance(catalog_database.url, of_carol, author="dex~carol")
+    put_provenance(catalog_database.url, of_rolf, author="dex~rolf")
+    # The first table of olle's is destroyed, so it has no row and is never judged.
+    for table in (str(uuid.UUID(int=0)), *of_olle):
+        put_provenance(catalog_database.url, table, author="dex~olle")
+    readable = [(catalog.person("alice"), "reader", f"table:{table}") for table in (of_bob, of_carol, of_olle[-1])]
+    catalog.store.write((catalog.person("alice"), "describer", f"table:{of_rolf}"), *readable)
+
+    def answered(keys: list[str]) -> tuple[list[str], bool]:
+        """The keys that were answered a name, and whether the answer is complete."""
+        answer = catalog.ok(NAMES, "alice", json={"keys": keys})
+        assert [entry["key"] for entry in answer["names"]] == keys
+        assert all(entry == _entry(entry["key"], shown=True) for entry in answer["names"] if entry["display_name"] is not None)
+        return [entry["key"] for entry in answer["names"] if entry["display_name"] is not None], answer["complete"]
+
+    written = ["dex~bob", "dex~carol", "dex~rolf", "dex~olle", MACHINE, "dex~nobody"]
+    shown = ["dex~bob", "dex~carol", "dex~olle"]
+    unknown = [f"dex~unknown{i:02}" for i in range(100)]
+    assert answered(written) == (shown, True)
+
+    # OpenFGA cuts a longer list at its cap without saying so, so the tables a key wrote are judged instead: 1,000 checks
+    # over 100 keys judge ten of olle's eleven, and over 90 keys all of them.
+    monkeypatch.setattr(fga_reads, "LIST_OBJECTS_SERVER_CAP", len(readable))
+    assert answered(written) == (shown, True)
+    assert answered(written + unknown[:94]) == (shown[:2], False)
+    assert answered(written + unknown[:84]) == (shown, True)
+
+    catalog.store.delete(*readable)
+    assert answered(written) == ([], True)

@@ -144,6 +144,7 @@ def test_a_graph_draws_each_grant_into_the_object_and_its_container_out_of_it(ad
     catalog.ok("/management/v1/access/tuples", "root", json={"user": "dex~dave", "relation": "writer", "object": table, "condition": box})
 
     graph = catalog.client.post("/management/v1/table/lance_catalog$db$t/access/graph", json={}, headers=alice)
+    of_the_namespace = catalog.ok("/management/v1/namespace/lance_catalog$db/access/graph", "alice", json={})
 
     assert graph.status_code == 200, graph.text
     body, owner = graph.json(), catalog.person("alice")
@@ -161,6 +162,12 @@ def test_a_graph_draws_each_grant_into_the_object_and_its_container_out_of_it(ad
         ("role:eng#assignee", table, "reader", None),
         (table, namespace, "parent", None),
     }
+    # The namespace's `child` tuple names the table, which neither holds a grant on it nor contains it.
+    assert {(edge["source"], edge["target"], edge["relation"]) for edge in of_the_namespace["edges"]} == {
+        (owner, namespace, "owner"),
+        (namespace, "warehouse:lance_catalog", "parent"),
+    }
+    assert {node["id"] for node in of_the_namespace["nodes"]} == {namespace, owner, "warehouse:lance_catalog"}
 
 
 def test_the_grant_audit_row_carries_full_provenance(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

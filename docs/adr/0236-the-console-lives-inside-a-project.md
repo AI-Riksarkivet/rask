@@ -18,9 +18,9 @@ Owner: "should the layout really be home and project? Are you not inside a proje
 - **Which project is open is the URL alone.** Nothing about it is stored in the browser.
 - **`/` is Home for every reader**, with the projects the reader can reach. It opens no project on its own, since most readers hold one
   project and would never see Home.
-- **One answer for the projects a reader can reach**: those the projects door lists, the memberships `me` names, and the project of
-  every warehouse the reader is listed, which is how a grant inside a project reaches a reader who is no member. A listing that failed
-  is said, never read as empty. A reader who reaches none is shown their principal id to send to an administrator.
+- **One answer for the projects a reader can reach**: those the projects door lists, which are all that hold something the reader may see
+  ([ADR 0240](0240-a-grant-shows-its-holder-the-project-around-it-and-who-wrote-its-tables.md)), and the memberships `me` names. A
+  listing that failed is said, never read as empty. A reader who reaches none is shown their principal id to send to an administrator.
 - **The sidebar is the open project's**: a project switcher, then its Overview, Warehouses, Members, Roles, Access and Activity. An
   estate admin has a separate Estate group, which anyone else sees disabled with the reason.
 - **The warehouses stand as a tree in a column of their own, between the menu and the page**, on every page about warehouses, namespaces

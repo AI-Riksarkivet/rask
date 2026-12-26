@@ -58,7 +58,7 @@ def test_list_users_extracts_subjects_and_wildcard() -> None:
                 ListUsersResponse,
             )
 
-    result = asyncio.run(fga_reads.list_users(cast(OpenFgaClient, _Client()), relation="reader", obj="table:t", deadline_seconds=3))
+    result = asyncio.run(fga_reads.list_users(cast(OpenFgaClient, _Client()), relation="reader", obj="table:t"))
     assert result.users == ["*", "alice", "bob"]
 
 
@@ -197,7 +197,6 @@ def test_list_fga_user_objects_sends_a_userset_verbatim() -> None:
             fga_user="role:project_admin#member",
             relation="can_get_metadata",
             object_type="table",
-            deadline_seconds=3,
         )
     )
     assert [r.user for r in client.requests] == ["role:project_admin#member"]

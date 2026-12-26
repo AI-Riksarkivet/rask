@@ -111,7 +111,7 @@ test('a project’s Activity is one list of its writes and its governance change
 	await seed(page, token, { 'GET /management/v1/me': ME_MEMBER });
 	await page.goto('/projects/acme/activity');
 	await expect(main.getByText('Only an estate admin sees the governance changes')).toBeVisible();
-	await expect(main.getByText('Some writes are left out')).toBeVisible();
+	await expect(main.getByText('Writes to tables that you may not see are left out')).toBeVisible();
 	await expect(lines).toHaveCount(9);
 	await expect(main.getByRole('radio')).toHaveCount(0);
 });

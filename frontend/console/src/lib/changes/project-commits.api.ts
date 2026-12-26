@@ -26,7 +26,8 @@ export type ProjectCommit = v.InferOutput<typeof ProjectCommitSchema>;
 const ProjectCommitsSchema = mirrors<Wire['ProjectCommits']>()(
 	v.object({
 		commits: v.array(ProjectCommitSchema),
-		/** Whether nothing was left out because the reader may not see its table. */
+		/** Whether nothing was left out because the reader may not see its table. Always false for somebody who sees only
+		 *  part of the project. */
 		complete: v.boolean(),
 		page_token: v.optional(v.nullable(v.string())),
 	}),

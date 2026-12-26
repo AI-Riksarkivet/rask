@@ -86,7 +86,8 @@ _Avoid_: Ray, compute plane, cluster
 
 **Project**:
 The tenant: the people-and-policy scope above warehouses, holding its admins, members, roles and label definitions. A
-project holds any number of warehouses, and a default project, `default`, is declared at install (ADR 0206).
+project holds any number of warehouses, and a default project, `default`, is declared at install (ADR 0206). Whoever
+sees something in a project sees the project, and in it only what they already see.
 _Avoid_: tenant (as a type name), organisation, workspace, realm
 
 **Warehouse**:

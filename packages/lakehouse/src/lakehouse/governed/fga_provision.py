@@ -23,7 +23,15 @@ from openfga_sdk.models.write_authorization_model_request import WriteAuthorizat
 from pydantic import BaseModel, ConfigDict
 
 from lakehouse.governed import fga_model
-from lakehouse.governed.fga_resilience import DEFAULT_RETRY, FAIL_CLOSED, ONE_ATTEMPT, RetryPolicy, guarded
+from lakehouse.governed.fga_resilience import (
+    DEFAULT_LIST_DEADLINE_SECONDS,
+    DEFAULT_RETRY,
+    FAIL_CLOSED,
+    ONE_ATTEMPT,
+    RetryPolicy,
+    expect_list_deadline,
+    guarded,
+)
 from lakehouse.governed.machine_identity import read_identity_token
 from lakehouse.process.lifecycle import closed_quietly
 from lakehouse.process.own_threads import ThreadSet
@@ -465,12 +473,14 @@ def make_client(
     *,
     token_file: str | None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    list_deadline_seconds: float = DEFAULT_LIST_DEADLINE_SECONDS,
 ) -> OpenFgaClient:
     """An OpenFGA client pinned to a store and a model, whose every request ends within `timeout_seconds`.
 
-    The SDK's own retries are off: `fga_resilience` retries each call, and the two would multiply.
+    `list_deadline_seconds` is the deadline this OpenFGA runs its listings with. The SDK's own retries are off:
+    `fga_resilience` retries each call, and the two would multiply.
     """
-    return OpenFgaClient(
+    client = OpenFgaClient(
         client_configuration(
             api_url,
             token_file=token_file,
@@ -480,6 +490,8 @@ def make_client(
             retry_params=RetryParams(max_retry=0),
         )
     )
+    expect_list_deadline(client, list_deadline_seconds)
+    return client
 
 
 async def dispose(app: object) -> None:

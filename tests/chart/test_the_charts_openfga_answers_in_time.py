@@ -1,12 +1,10 @@
-"""OpenFGA, run with the settings the chart renders for it, answers in time: a whole root listing, and the next person's
-check after one question that takes every connection of its pool.
+"""OpenFGA, run with the settings the chart renders for it, answers in time.
 
-Refusing one warehouse walks its namespaces and tables, one datastore read after another, and one check past OpenFGA's
-request deadline fails the whole listing. On v1.18.3 the `weighted_graph_check` resolver missed it on every check of this
-batch. One batch at a time: several at once miss it on a four-core runner under the default resolver too.
+A batch about many warehouses is answered whole, or not at all: one check past OpenFGA's request deadline fails it.
 
-Each read of a walk holds a connection while it waits for the next one. On v1.18.3 one ListUsers over a warehouse of 500
-tables kept them, and every other question was still unanswered 60 s later.
+Who sees a warehouse is found by walking its namespaces and tables, and each read of a walk holds a connection of OpenFGA's
+pool while it waits for the next one. On v1.18.3 one ListUsers over a warehouse of 500 tables kept them all, and every
+other question was still unanswered 60 s later.
 """
 
 import asyncio

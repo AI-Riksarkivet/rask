@@ -15,6 +15,7 @@ import pyarrow as pa
 import pytest
 from fastapi.concurrency import run_in_threadpool
 from openfga_sdk import OpenFgaClient
+from openfga_sdk.client.models import ClientListObjectsRequest
 from openfga_sdk.exceptions import ApiException
 from openfga_sdk.models.list_objects_response import ListObjectsResponse
 
@@ -304,8 +305,14 @@ def test_a_tables_history_names_who_committed_each_version_of_main_and_pages_bel
     assert [(answer.status_code, answer.json()["code"]) for answer in refused] == [(400, 13), (400, 13)]
 
 
-async def _unanswered(*_args: Any, **_kwargs: Any) -> ListObjectsResponse:  # noqa: ANN401 — the SDK call's own arguments
-    raise ApiException(status=503, reason="Service Unavailable")
+_list_objects = OpenFgaClient.list_objects
+
+
+async def _lists_no_tables(client: OpenFgaClient, body: ClientListObjectsRequest, options: dict[str, Any] | None = None) -> ListObjectsResponse:
+    """OpenFGA's list of anything but the caller's tables, which it does not answer."""
+    if body.type == "table":
+        raise ApiException(status=503, reason="Service Unavailable")
+    return await _list_objects(client, body, options)
 
 
 def _pages_of_one(catalog: GovernedCatalog, door: str, person: str) -> list[dict[str, Any]]:
@@ -341,14 +348,16 @@ def test_a_projects_commits_are_its_own_newest_first_without_those_of_a_hidden_t
     catalog.ok(f"/v1/table/{hidden}/insert", "alice", content=_rows(3), headers=_ARROW)
     uuids = {name: catalog.uuid("table", name, "alice") for name in (shown, hidden, gone)}
     catalog.store.write(
-        (catalog.person("bob"), "member", "project:quiet"), *((catalog.person("bob"), "reader", f"table:{uuids[name]}") for name in (shown, gone))
+        (catalog.person("bob"), "member", "project:quiet"),
+        ("warehouse:quiet-wh", "child", "project:quiet"),
+        *((catalog.person(reader), "reader", f"table:{uuids[name]}") for reader in ("bob", "dave") for name in (shown, gone)),
     )
     catalog.ok(f"/v1/table/{gone}/drop", "alice", json={})
     _create(catalog, noisy)
     for row in range(3):
         catalog.ok(f"/v1/table/{noisy}/insert", "alice", content=_rows(row), headers=_ARROW)
     if not narrowed:
-        monkeypatch.setattr(OpenFgaClient, "list_objects", _unanswered)
+        monkeypatch.setattr(OpenFgaClient, "list_objects", _lists_no_tables)
     door = "/management/v1/projects/quiet/commits"
 
     whole = _get(catalog, door)
@@ -360,6 +369,8 @@ def test_a_projects_commits_are_its_own_newest_first_without_those_of_a_hidden_t
     # Its row in the catalog goes with the deregister, and its provenance rows stay.
     catalog.ok(f"/v1/table/{hidden}/deregister", "alice", json={})
     without = _pages_of_one(catalog, door, "bob")
+    # dave may read the same two tables, and is no member of the project.
+    in_part = _pages_of_one(catalog, door, "dave")
     # `quiet` takes the id of the warehouse `busy` purged, so the names of `busy`'s former tables start with it.
     purged = catalog.client.delete("/management/v1/warehouses/busy-wh?cascade=true&purge_bucket=true", headers=catalog.bearer("alice"))
     assert purged.status_code == 200, purged.text
@@ -389,6 +400,8 @@ def test_a_projects_commits_are_its_own_newest_first_without_those_of_a_hidden_t
     assert hidden not in json.dumps(pages) and uuids[hidden] not in json.dumps(pages)
     for listed in (after_reuse, without):
         assert ([row for page in listed for row in page["commits"]], [page["complete"] for page in listed]) == (served, [True] * 3)
+    # Nothing was left out for dave either, but a complete page would tell when another table is written.
+    assert ([row for page in in_part for row in page["commits"]], [page["complete"] for page in in_part]) == (served, [False] * 3)
     assert released["stamped"] is True
     assert ([row for page in after_release for row in page["commits"]], [page["complete"] for page in after_release]) == (served[:2], [True] * 2)
     # Read under another project, a token would tell when the commit it stopped at was made.

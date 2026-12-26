@@ -9,11 +9,15 @@ import logging
 from typing import cast
 
 import pytest
+from lance_namespace import ServiceUnavailableError
 from openfga_sdk.client import OpenFgaClient
+from openfga_sdk.client.models import ClientBatchCheckRequest, ClientBatchCheckResponse, ClientCheckRequest, ClientTuple
+from openfga_sdk.client.models.batch_check_single_response import ClientBatchCheckSingleResponse
 from openfga_sdk.exceptions import ApiException
+from openfga_sdk.models import CheckResponse
 
 from lakehouse.governed import fga_reads
-from lakehouse.governed.fga_resilience import RetryPolicy
+from lakehouse.governed.fga_resilience import RetryPolicy, expect_list_deadline
 
 
 #: Far above the time a double answers in, unless it waits it out.
@@ -42,6 +46,31 @@ class _Client:
             await asyncio.sleep(_DEADLINE)
         return _Response(self._objects)
 
+    async def check(self, body: ClientCheckRequest, options: object = None) -> CheckResponse:
+        """No grant above the object, and one beneath it."""
+        return CheckResponse(allowed=body.relation == "can_get_metadata")
+
+    async def batch_check(self, body: ClientBatchCheckRequest, options: object = None) -> ClientBatchCheckResponse:
+        return ClientBatchCheckResponse(
+            result=[
+                ClientBatchCheckSingleResponse(
+                    allowed=item.relation == "can_get_metadata",
+                    request=ClientTuple(user=item.user, relation=item.relation, object=item.object),
+                    correlation_id=item.correlation_id or "",
+                )
+                for item in body.checks
+            ]
+        )
+
+
+def _run_under_the_deadline(double: _Client) -> OpenFgaClient:
+    client = cast(OpenFgaClient, double)
+    expect_list_deadline(client, _DEADLINE)
+    return client
+
+
+_AT_THE_CAP = [f"warehouse:w{i}" for i in range(fga_reads.LIST_OBJECTS_SERVER_CAP)]
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -58,13 +87,23 @@ async def test_a_listing_openfga_may_have_cut_is_marked_truncated_and_logged(
 ) -> None:
     with caplog.at_level(logging.WARNING):
         listing = await fga_reads.list_objects(
-            cast(OpenFgaClient, client),
-            user="dex~gina",
-            relation="can_get_metadata",
-            object_type="table",
-            deadline_seconds=_DEADLINE,
-            retry=RetryPolicy(attempts=2),
+            _run_under_the_deadline(client), user="dex~gina", relation="can_get_metadata", object_type="table", retry=RetryPolicy(attempts=2)
         )
 
     assert (listing.truncated, listing.timed_out) == (truncated, timed_out)
     assert ("openfga_list_objects_possibly_truncated" in caplog.text) is truncated
+
+
+@pytest.mark.asyncio
+async def test_a_container_a_list_at_the_cap_leaves_out_is_checked_by_itself() -> None:
+    client = _run_under_the_deadline(_Client(_AT_THE_CAP))
+
+    assert await fga_reads.check(client, user="dex~gina", relation="can_get_metadata", obj="warehouse:left-out") is True
+
+
+@pytest.mark.asyncio
+async def test_a_container_a_late_list_leaves_out_is_unanswered_and_not_refused() -> None:
+    client = _run_under_the_deadline(_Client(["warehouse:found"], slow=True))
+
+    with pytest.raises(ServiceUnavailableError, match="deadline"):
+        await fga_reads.check(client, user="dex~gina", relation="can_get_metadata", obj="warehouse:left-out")

@@ -434,29 +434,31 @@ async def list_namespaces(
     begin = tokens.read(listing, page_token, str)
     authz = decisions.authorization(context)
     if not segments:
-        # Refusing a warehouse makes OpenFGA walk everything in it: with 101 warehouses of 20 tables each, a caller who sees
-        # one waited 4.4 s (p99, under load). So OpenFGA first lists the caller's warehouses from their own grants.
         estate = context.settings.estate_warehouse
-        seen = await visible_pages.seen_by(authz, context, "warehouse")
-        among = None if seen is None else {fga_ids.warehouse_id(obj) for obj in seen}
+        seen = await visible_pages.seen_by(authz, "warehouse")
+        warehouse_ids = None if seen is None else {fga_ids.warehouse_id(obj) for obj in seen}
 
         async def fetch(after: str | None, size: int) -> list[tuple[str, list[str]]]:
             async with database.reading() as session:
-                return [(name, [name]) for name in await warehouses.served_ids_after(session, estate=estate, after=after, limit=size, among=among)]
+                served = await warehouses.served_ids_after(session, estate=estate, after=after, limit=size, among=warehouse_ids)
+            return [(name, [name]) for name in served]
 
         # A warehouse's object is its id, so resolving one asks nothing of the store.
         judged_on = partial(objects.listed_namespaces, resolver, {})
-        namespaces, last = await visible_pages.authorized_names(authz, fetch=fetch, objects_of=judged_on, after=begin, limit=limit)
+        namespaces, last = await visible_pages.authorized_names(authz, fetch=fetch, objects_of=judged_on, among=seen, after=begin, limit=limit)
         return ListNamespacesResponse(namespaces=namespaces, page_token=tokens.seal(listing, last))
     response, names = await namespace_subtrees.drain_namespaces(ns, segments)
     uuids: dict[str, str] = {}
+    held: frozenset[str] | None = None
     if authz is not None and names:
+        held = await visible_pages.seen_by(authz, "namespace")
         # Read after the names, so that a name given to another namespace meanwhile is judged on the one it holds.
         uuids = await run_in_threadpool(namespace_subtrees.recorded_uuids, root, context.settings.storage_options())
     response.namespaces, last = await visible_pages.authorized_names(
         authz,
         fetch=visible_pages.in_hand([(name, [*segments, name]) for name in names]),
         objects_of=partial(objects.listed_namespaces, resolver, uuids),
+        among=held,
         after=begin,
         limit=limit,
     )

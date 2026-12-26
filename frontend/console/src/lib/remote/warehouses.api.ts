@@ -30,8 +30,8 @@ const ProjectSchema = mirrors<Wire['ProjectResponse']>()(
 				status: v.picklist(['active', 'deactivated']),
 			}),
 		),
-		admins: v.array(v.string()),
-		/** The admins could not be read, so that an empty list says nothing. */
+		/** `null` where the reader may not see them, or they could not be read, which `admins_unanswered` says. */
+		admins: v.nullable(v.array(v.string())),
 		admins_unanswered: v.optional(v.boolean()),
 		/** The catalog refuses to delete it. */
 		protected: v.optional(v.boolean()),

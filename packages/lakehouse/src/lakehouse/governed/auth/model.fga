@@ -62,6 +62,9 @@ type tuple_migration
 # A tenant. It holds its warehouses and its roles.
 type project
   relations
+    # The inverse of `warehouse#project`. OpenFGA cannot walk a tuple backwards, so `can_get_metadata` needs an edge of its
+    # own.
+    define child: [warehouse]
     # Bookkeeping: no permission reads it. A change of the admins replaces this tuple in the same Write, and the store
     # refuses that Write when another change moved the revision first. So two overlapping revokes cannot both pass the
     # guard on the last admin.
@@ -81,6 +84,10 @@ type project
     define describer: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
 
     # ---- actions ----
+    # Whether the caller may know the project is there. It confers nothing on what the project holds: a grant on one table
+    # shows the project, so each warehouse, namespace and table in it is still judged on its own.
+    define visible_from_above: member or role_creator or modifier or describer
+    define can_get_metadata: visible_from_above or visible_below from child
     define can_administer: admin
     define can_create_warehouse: admin
     define can_create_role: role_creator
@@ -239,8 +246,11 @@ type warehouse
     # A grant stored on this object or anywhere beneath it. Never define it over an `_effective` twin: with 234
     # descendants on a local OpenFGA a refusal took 17 ms this way, and 167 ms when each descendant resolved its parents.
     define visible_below: owner or modifier or writer or reader or describer or creator or visible_below from child
-    # Whoever holds a grant beneath sees the containers on the way to it, and no table beside it.
-    define can_get_metadata: describer_effective or creator_effective or visible_below from child
+    # The sight of this object that no grant beneath it gives.
+    define visible_from_above: describer_effective or creator_effective
+    # Whoever holds a grant beneath sees the containers on the way to it, and no table beside it. To refuse a check of it,
+    # OpenFGA reads everything beneath, so `fga_reads` checks `visible_from_above` and then asks what the caller sees.
+    define can_get_metadata: visible_from_above or visible_below from child
     # What a notifier asks before it tells somebody about this object. `can_get_metadata` is too wide for that: it admits
     # anyone with a grant on any table beneath.
     define can_be_notified: reader_effective
@@ -322,7 +332,8 @@ type namespace
 
     # ---- actions ----
     define visible_below: owner or modifier or writer or reader or describer or creator or visible_below from child
-    define can_get_metadata: describer_effective or creator_effective or visible_below from child
+    define visible_from_above: describer_effective or creator_effective
+    define can_get_metadata: visible_from_above or visible_below from child
     define can_be_notified: reader_effective
     define can_decide_access: can_decide_access from parent
     define can_create_namespace: creator_effective

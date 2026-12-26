@@ -235,15 +235,17 @@ def test_a_name_is_decided_on_the_table_that_holds_it_now(
     }
 
 
+@pytest.fixture
+def a_passed_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deadline below any real answer's time, so the catalog reads each listing as one OpenFGA cut."""
+    monkeypatch.setenv("RASK_FGA_LIST_DEADLINE_SECONDS", "0.000001")
+
+
 def test_a_membership_openfga_may_have_cut_is_answered_truncated(
+    a_passed_deadline: None,
     estate: Estate,
     sa_issuer: Any,  # noqa: ANN401 — the root conftest's issuer
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The catalog's deadline is set below any real answer's time, so it reads the listing as one OpenFGA cut."""
-    from catalog.core.config import get_settings
-
-    monkeypatch.setattr(get_settings(), "fga_list_deadline_seconds", 1e-6)
     headers = {"Authorization": f"Bearer {sa_issuer.mint(NOTIFIER, audience='rask-catalog')}"}
 
     answered = httpx.post(f"{estate.url}{DECISIONS_PREFIX}/list-users", json={"relation": "member", "object": f"project:{ACME}"}, headers=headers, timeout=30)

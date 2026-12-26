@@ -57,7 +57,6 @@
 		>
 			<Sentence {pieces} />
 		</p>
-		{#if !clock}<span class="relative z-1 shrink-0"><Moment at={line.newest.moment} /></span>{/if}
 		{#if several}
 			<Button
 				variant="ghost"
@@ -70,6 +69,7 @@
 				<ChevronRight class={['transition-transform', { 'rotate-90': open }]} aria-hidden="true" />
 			</Button>
 		{/if}
+		{#if !clock}<span class="relative z-1 shrink-0"><Moment at={line.newest.moment} /></span>{/if}
 	</div>
 	{#if open && several}
 		<div class="flex flex-col items-start gap-2 pr-1 pb-3 {clock ? 'pl-20' : 'pl-7.5'}">

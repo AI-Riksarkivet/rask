@@ -114,6 +114,109 @@ def test_a_door_asks_the_store_only_what_its_answer_depends_on_when_more_tables_
     assert (found, asked[1] - asked[0]) == (answered, more), asked
 
 
+@pytest.fixture
+def asked_of_openfga(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[tuple[str, str]]]:
+    """The type of each list OpenFGA is asked for, and the relation and object of each check, alone or in a batch."""
+    lists: list[str] = []
+    checks: list[tuple[str, str]] = []
+    list_objects, check, batch_check = OpenFgaClient.list_objects, OpenFgaClient.check, OpenFgaClient.batch_check
+
+    async def listing(client: OpenFgaClient, body: Any, options: Any = None) -> Any:  # noqa: ANN401 — the SDK call's own arguments
+        lists.append(body.type)
+        return await list_objects(client, body, options)
+
+    async def checking(client: OpenFgaClient, body: Any, options: Any = None) -> Any:  # noqa: ANN401 — the SDK call's own arguments
+        checks.append((body.relation, body.object))
+        return await check(client, body, options)
+
+    async def batch_checking(client: OpenFgaClient, body: Any, options: Any = None) -> Any:  # noqa: ANN401 — the SDK call's own arguments
+        checks.extend((item.relation, item.object) for item in body.checks)
+        return await batch_check(client, body, options)
+
+    monkeypatch.setattr(OpenFgaClient, "list_objects", listing)
+    monkeypatch.setattr(OpenFgaClient, "check", checking)
+    monkeypatch.setattr(OpenFgaClient, "batch_check", batch_checking)
+    return lists, checks
+
+
+#: The namespaces in the trash of `open-wh`, by the order of their names.
+_DROPPED: Final = tuple(f"00000000-0000-4000-8000-00000000000{number}" for number in (1, 2, 3))
+
+
+@pytest.mark.parametrize(
+    ("path", "answered", "lists", "checks"),
+    [
+        pytest.param("/v1/namespace/$/list", {"namespaces": ["open-wh"]}, ["warehouse"], [], id="the-root"),
+        pytest.param("/management/v1/warehouses", {"warehouses": ["open-wh"]}, ["warehouse"], [], id="the-warehouses"),
+        # A member is shown the whole project, and anyone else the warehouses in the second list.
+        pytest.param(
+            "/management/v1/projects",
+            {"projects": ["acme"]},
+            ["project", "warehouse"],
+            [("can_list_all_projects", "estate:rask"), ("member", "project:acme")],
+            id="the-projects",
+        ),
+        # The check and the first list are of the warehouse, which the door asks about before it lists.
+        pytest.param(
+            "/v1/namespace/open-wh/list",
+            {"namespaces": ["ns"]},
+            ["warehouse", "namespace"],
+            [("visible_from_above", "warehouse:open-wh")],
+            id="a-warehouses-namespaces",
+        ),
+        # A page of two judges the three dropped namespaces in two batches.
+        pytest.param(
+            "/management/v1/warehouses/open-wh/trash?limit=2",
+            {"objects": ["open-wh$dropped3"]},
+            ["warehouse", "namespace"],
+            [("visible_from_above", obj) for obj in ("warehouse:open-wh", *(f"namespace:{dropped}" for dropped in _DROPPED))],
+            id="a-warehouses-trash",
+        ),
+    ],
+)
+def test_a_listing_of_containers_is_decided_by_one_list_of_what_the_caller_sees(  # noqa: PLR0913 — the catalog and the case
+    governed_catalog: GovernedCatalog,
+    catalog_database: PostgresDatabase,
+    asked_of_openfga: tuple[list[str], list[tuple[str, str]]],
+    path: str,
+    answered: dict[str, list[str]],
+    lists: list[str],
+    checks: list[tuple[str, str]],
+) -> None:
+    """dave reads one table, `open-wh$ns$t`, and sees nothing of its warehouse's other namespace or of the other warehouse.
+
+    Of the three dropped namespaces they see the last, through a table in it that they read.
+    """
+    for warehouse in ("closed-wh", "open-wh"):
+        governed_catalog.serve_warehouse({"id": warehouse, "project": "acme"})
+        governed_catalog.store.write(
+            ("project:acme", "project", f"warehouse:{warehouse}"),
+            (f"warehouse:{warehouse}", "child", "project:acme"),
+            (governed_catalog.person("alice"), "owner", f"warehouse:{warehouse}"),
+        )
+    for namespace in ("open-wh$ns", "open-wh$other"):
+        governed_catalog.ok(f"/v1/namespace/{namespace}/create", "alice", json={})
+    governed_catalog.create_table("alice", "open-wh$ns$t")
+    for number, dropped in enumerate(_DROPPED, start=1):
+        seeding.put_trash(catalog_database.url, dropped, name=f"open-wh$dropped{number}", kind="namespace")
+    governed_catalog.store.write(
+        (governed_catalog.person("dave"), "reader", f"table:{governed_catalog.uuid('table', 'open-wh$ns$t', 'alice')}"),
+        (governed_catalog.person("dave"), "reader", "table:in-the-last"),
+        ("table:in-the-last", "child", f"namespace:{_DROPPED[-1]}"),
+    )
+    listed, checked = asked_of_openfga
+    listed.clear()
+    checked.clear()
+
+    answer = governed_catalog.client.get(path, headers=governed_catalog.bearer("dave"))
+
+    assert answer.status_code == 200, answer.text
+    [(key, names)] = answered.items()
+    field = {"warehouses": "id", "projects": "project", "objects": "id"}.get(key)
+    assert [item if field is None else item[field] for item in answer.json()[key]] == names
+    assert (listed, checked) == (lists, checks)
+
+
 async def _unanswered(*_args: Any, **_kwargs: Any) -> ListObjectsResponse:  # noqa: ANN401 — the SDK call's own arguments
     raise ApiException(status=503, reason="Service Unavailable")
 

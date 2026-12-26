@@ -142,6 +142,7 @@ class ProvenanceRow(SQLModel, table=True):
     __tablename__ = "provenance"
     __table_args__ = (
         Index("provenance_by_table_recorded", "table_uuid", "recorded_at", postgresql_include=["ref", "incarnation", "version"]),
+        Index("provenance_by_author", "author", "table_uuid", postgresql_where=text("author IS NOT NULL")),
         {"schema": SCHEMA},
     )
 

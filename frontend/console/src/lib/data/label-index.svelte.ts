@@ -1,7 +1,6 @@
 /**
- * The labels a catalog list shows and filters by, read from each project the caller can see. An object in a
- * project the caller is no member of shows no label. A list must say which projects are in `failures`, or their
- * objects read as unlabelled.
+ * The labels a catalog list shows and filters by, read from each project the caller can see. A list must say which
+ * projects are in `failures`, or their objects read as unlabelled.
  */
 import { fetchLabelledObjects } from './remote/labels.api.ts';
 import { objectKey, type LabelScope, type ObjectLabels } from './labels.ts';

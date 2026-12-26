@@ -164,9 +164,9 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | maintenance.trashPurgeDryRun | bool | `false` | Report what the purge would delete (`would_purge`) and delete nothing, at the read cost of a real purge. |
 | maintenance.trashPurgeMaxPerTick | int | `25` | Most trash records purged in one scan; the rest are reported as capped and wait for the next. |
 | maintenance.trashReleaseMaxPerTick | int | `200` | Most overdue drops one audit makes final, for drops whose own task was lost; the rest are reported as capped and wait for the next. |
-| maintenance.tupleRebuild | bool | `false` | Write again the OpenFGA tuple that ties a warehouse to its project, where the drift report finds it missing. Grants nobody anything and deletes nothing. |
+| maintenance.tupleRebuild | bool | `false` | Write again the OpenFGA link between a warehouse and its project, where the drift report finds a half of it missing. Grants nobody anything and deletes nothing. |
 | maintenance.tupleRebuildDryRun | bool | `true` | Report the tuple rebuild without writing. |
-| maintenance.tupleRebuildMaxPerTick | int | `50` | Most tuples one audit writes; the rest are reported as capped and wait for the next. |
+| maintenance.tupleRebuildMaxPerTick | int | `50` | Most warehouses one audit links to their project again; the rest are reported as capped and wait for the next. |
 | maintenance.vendWriteCredentials | bool | `true` | Let maintenance ask the catalog for the per-table credential it deletes old versions with. Off, it reclaims nothing and only reports. |
 | maintenance.worker.port | int | `8001` | Port of a worker pod's probes. |
 | maintenance.worker.replicas | int | `2` | Worker pods sharing the work queue. A table's task is taken by one at a time. |

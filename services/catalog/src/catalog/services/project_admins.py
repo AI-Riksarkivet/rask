@@ -25,8 +25,6 @@ if TYPE_CHECKING:
 ADMIN: Final = "admin"
 #: Attempts a change gets: a second one after another change moved what the first read.
 READS: Final = 2
-#: OpenFGA's default `maxTuplesPerWrite`, which counts writes and deletes together.
-_TUPLES_PER_WRITE: Final = 100
 
 #: The most roles in a chain of nested roles. OpenFGA refuses a check that takes too many rewrites, and every check through
 #: such a chain answers 503. On OpenFGA 1.18.3 the limit is 17 roles above the deepest table a door makes; 10 leaves 7 levels
@@ -244,7 +242,7 @@ def _revisions(scope: dict[str, Administration]) -> tuple[list[fga_writes.Client
 def _fits(scope: dict[str, Administration], targets: list[fga_writes.ClientTuple]) -> bool:
     """Whether `targets` and the revisions of `scope` fit in one Write."""
     moved, stale = _revisions(scope)
-    return len(targets) + len(moved) + len(stale) <= _TUPLES_PER_WRITE
+    return len(targets) + len(moved) + len(stale) <= fga_writes.TUPLES_PER_WRITE
 
 
 def _refuse_a_change_past_one_write(scope: dict[str, Administration], target: fga_writes.ClientTuple) -> None:

@@ -276,7 +276,7 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     #: table is clean. A table the check cannot judge, such as one with a branch, waits this long.
     orphan_check_ceiling_days: int = Field(default=30, ge=1, alias="MAINTENANCE_ORPHAN_CHECK_CEILING_DAYS")
 
-    #: Whether the audit has the catalog write back lost tuples between warehouses and projects
+    #: Whether the audit has the catalog write back lost links between warehouses and projects
     #: (`maintenance.services.rebuild`). It deletes no tuple. With the dry run on, it only reports what it would write.
     tuple_rebuild_enabled: bool = Field(default=False, alias="MAINTENANCE_TUPLE_REBUILD_ENABLED")
     tuple_rebuild_dry_run: bool = Field(default=True, alias="MAINTENANCE_TUPLE_REBUILD_DRY_RUN")

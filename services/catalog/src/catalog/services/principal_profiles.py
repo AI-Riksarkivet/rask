@@ -44,7 +44,7 @@ __all__ = [
 
 #: Keeps the profile lock's keys apart from the database's other lock keys.
 _PROFILE_LOCK: Final = "rask.principal-profile:"
-#: The shortest time between two writes of one profile. The console calls `/me` on every page load.
+#: The shortest time between two writes of one profile, but for one that fills an empty field. The console calls `/me` on every page load.
 SIGHTING_EVERY: Final = timedelta(minutes=15)
 #: The longest display name kept, in characters.
 NAME_MAX: Final = 256
@@ -141,9 +141,9 @@ async def hold_principal(session: AsyncSession, principal: str) -> None:
 async def record_sighting(session: AsyncSession, seen: SeenProfile) -> bool:
     """Write `seen` as its principal's profile, and say whether it was written.
 
-    Nothing is written within `SIGHTING_EVERY` of the last write. A field the token leaves unsaid keeps what is stored. An
-    offboarded principal whose IdP still signs them in is written without name and email, so the erasure stands;
-    `last_seen` still moves, to show an auditor the sign-in.
+    Within `SIGHTING_EVERY` of the last write, only a field that holds nothing is written. A field the token leaves unsaid
+    keeps what is stored. An offboarded principal whose IdP still signs them in is written without name and email, so the
+    erasure stands; `last_seen` still moves, to show an auditor the sign-in.
     """
     # A statement of its own, so the upsert's snapshot includes an offboarding that committed during the wait.
     await hold_principal(session, seen.principal)
@@ -155,11 +155,17 @@ async def record_sighting(session: AsyncSession, seen: SeenProfile) -> bool:
     stmt = insert(PrincipalProfileRow).values(
         principal=seen.principal, kind=seen.kind, **{field: case((departed, null()), else_=value) for field, value in said.items()}
     )
+    due = col(PrincipalProfileRow.last_seen) <= func.now() - literal(SIGHTING_EVERY)
+    fills = [and_(stored.is_(None), stmt.excluded[field].is_not(None)) for field, stored in _STORED.items()]
+    # An early write only fills. If it also changed or cleared a field, two clients taking turns could write on every request.
+    fields = {field: case((due, stmt.excluded[field]), else_=func.coalesce(stored, stmt.excluded[field])) for field, stored in _STORED.items()}
+    # `now()` is the transaction's start, which is before the stored time when a later sign-in wrote while this one waited.
+    last_seen = func.greatest(col(PrincipalProfileRow.last_seen), func.now())
     written = await session.exec(
         stmt.on_conflict_do_update(
             index_elements=["principal"],
-            set_={"display_name": stmt.excluded.display_name, "email": stmt.excluded.email, "kind": stmt.excluded.kind, "last_seen": func.now()},
-            where=col(PrincipalProfileRow.last_seen) <= func.now() - literal(SIGHTING_EVERY),
+            set_=fields | {"kind": stmt.excluded.kind, "last_seen": last_seen},
+            where=or_(due, *fills),
         ).returning(col(PrincipalProfileRow.principal))
     )
     return written.first() is not None

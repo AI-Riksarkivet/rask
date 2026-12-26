@@ -2,7 +2,7 @@
 import { leafSegment } from '#lib/api/identifiers.ts';
 import { pathInWarehouse } from '#lib/catalog-trail.ts';
 import { roleIdOf } from '#lib/remote/people.api.ts';
-import { endsInWords, levelName, type Place } from './levels.ts';
+import { endsInWords, isContainer, levelName, type Place } from './levels.ts';
 import { machineOf } from './principal-names.ts';
 import { aRung, rungNoun } from './rungs.ts';
 import {
@@ -199,6 +199,10 @@ export function managedWords({ levels, managed }: AccessFacts): string | null {
 	return managed[0] === true ? switchedOnWords(object.kind) : null;
 }
 
+/** Who sees a container and is not in the list of those who can. */
+export const insideWords = (kind: string): string =>
+	`Whoever has access to something in this ${kind} sees the ${kind} too, and is not in this list.`;
+
 /** The right that levels give everyone in a role, after `the right to` or `will be able to`. */
 function givenInWords(rungs: readonly string[], facts: AccessFacts, object: string): string {
 	const given = givenBy(rungs, facts);
@@ -279,10 +283,9 @@ export function takeBackWords(
 	}
 	if (loses.length === 0) return says.join(' ');
 	if (partial) says.push('A grant that is not visible to you may keep some of it for them.');
-	const container = kind === 'warehouse' || kind === 'namespace';
-	if (container && loses.includes('see'))
+	if (isContainer(kind) && loses.includes('see'))
 		says.push('What they hold on something in it stays, and may still show it to them.');
-	else if (keeps.length === 0 && kind !== 'table')
+	else if (keeps.length === 0 && isContainer(kind))
 		says.push('What they hold on something in it stays.');
 	else if (keeps.length === 0 && !partial) says.push('Nothing else gives them access.');
 	return says.join(' ');

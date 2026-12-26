@@ -92,7 +92,7 @@ def _wire(
 
     async def _fake_list(_client: Any, *, user: str, relation: str, object_type: str, **kw: Any) -> Any:
         del object_type
-        assert kw == {"retry": fga_resilience.ONE_ATTEMPT, "deadline_seconds": 3.0}
+        assert kw == {"retry": fga_resilience.ONE_ATTEMPT}
         outcome = lists.get(relation, [])
         if isinstance(outcome, Exception):
             raise outcome

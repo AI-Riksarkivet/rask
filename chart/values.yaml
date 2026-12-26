@@ -417,11 +417,11 @@ maintenance:
     maxSeconds: 1800 # @schema type: integer; minimum: 60
   # This is no backup: a grant is recorded nowhere but in OpenFGA. A project left with no grants is reported for a person to
   # give it an administrator.
-  # -- Write again the OpenFGA tuple that ties a warehouse to its project, where the drift report finds it missing. Grants nobody anything and deletes nothing.
+  # -- Write again the OpenFGA link between a warehouse and its project, where the drift report finds a half of it missing. Grants nobody anything and deletes nothing.
   tupleRebuild: false
   # -- Report the tuple rebuild without writing.
   tupleRebuildDryRun: true
-  # -- Most tuples one audit writes; the rest are reported as capped and wait for the next.
+  # -- Most warehouses one audit links to their project again; the rest are reported as capped and wait for the next.
   tupleRebuildMaxPerTick: 50 # @schema type: integer; minimum: 1; maximum: 500
   # It skips a kind of object whose listing could not be read whole: an absence from half a listing proves nothing, and
   # acting on it would revoke every grant in a warehouse.

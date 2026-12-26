@@ -1,19 +1,19 @@
 """Pages of a listing, holding only what the caller may see.
 
-A listing checks its own candidates batch by batch, and at most `MOST_JUDGED` of them in one request. A listing whose
-candidates may mostly be hidden first narrows them to OpenFGA's own list of what the caller sees (`seen_by`). That list
-stops at 1,000 objects, so it only ever narrows: each item answered is still checked, and a list that may be cut is not used.
+A listing judges its own candidates batch by batch, and at most `MOST_JUDGED` of them in one request. One whose candidates
+may mostly be hidden first asks OpenFGA for its list of what the caller sees (`seen_by`). A listing of projects, warehouses
+or namespaces is decided by that list. A listing of tables is narrowed to it, and each table answered is still checked. A
+list that may be cut is not used, and each candidate is then checked.
 """
 
 import asyncio
 from bisect import bisect_right
-from collections.abc import Awaitable, Callable, Hashable, Sequence
+from collections.abc import Awaitable, Callable, Container, Hashable, Sequence
 from typing import Final, Literal
 
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import ServiceUnavailableError
 
-from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.decisions import Authorization
 from catalog.api.authz.rungs import LISTING_BATCH
 from catalog.services import table_claims
@@ -30,6 +30,7 @@ __all__ = [
     "in_hand",
     "judged_rows",
     "named_record_page",
+    "seen_among",
     "seen_by",
 ]
 
@@ -47,18 +48,16 @@ type Kept[T] = Callable[[T], Awaitable[bool]]
 
 
 async def seen_by(
-    authz: Authorization | None, context: AuthzContext, object_type: Literal["project", "warehouse", "table"], *, relation: str = LISTING_RELATION
-) -> list[str] | None:
-    """The objects of a type the caller holds `relation` on, to narrow a listing's candidates to.
+    authz: Authorization | None, object_type: Literal["project", "warehouse", "namespace", "table"], *, relation: str = LISTING_RELATION
+) -> frozenset[str] | None:
+    """Every object of a type the caller holds `relation` on.
 
-    `None` does not narrow: authorization is off, or OpenFGA's list may be cut. A wrong list can hide an item and never
-    show one, because each item is still checked.
+    `None` tells nothing: authorization is off, or OpenFGA's list may be cut.
     """
     if authz is None:
         return None
-    return await fga_reads.whole_object_list(
-        authz.client, user=authz.subject, relation=relation, object_type=object_type, deadline_seconds=context.settings.fga_list_deadline_seconds
-    )
+    held = await fga_reads.whole_object_list(authz.client, user=authz.subject, relation=relation, object_type=object_type)
+    return None if held is None else frozenset(held)
 
 
 def in_hand[T](candidates: Sequence[tuple[str, T]]) -> Callable[[str | None, int], Awaitable[Sequence[tuple[str, T]]]]:
@@ -79,6 +78,7 @@ async def authorized_names(
     objects_of: Callable[[Sequence[tuple[str, Sequence[str]]]], Awaitable[Sequence[str | None]]],
     after: str | None,
     limit: int,
+    among: Container[str] | None = None,
     kept: Kept[Sequence[str]] | None = None,
 ) -> tuple[list[str], str | None]:
     """`judged_rows` over names, each with the segments of the object it names, on `LISTING_RELATION`.
@@ -98,6 +98,7 @@ async def authorized_names(
         relation=LISTING_RELATION,
         fetch=keyed,
         objects_of=resolved,
+        among=among,
         kept=None if kept is None else lambda named: kept(named[1]),
         after=after,
         limit=limit,
@@ -105,17 +106,29 @@ async def authorized_names(
     return [name for name, _ in page], last
 
 
-async def _seen_among(authz: Authorization | None, relation: str, objects: Sequence[str | None]) -> list[bool]:
-    """Whether the caller holds `relation` on each of `objects`, asked in one batch. Nobody holds it on a `None`.
+async def seen_among(
+    authz: Authorization | None,
+    relation: str,
+    objects: Sequence[str | None],
+    *,
+    among: Container[str] | None = None,
+    lists: fga_reads.SightLists | None = None,
+) -> list[bool]:
+    """Whether the caller holds `relation` on each of `objects`. Nobody holds it on a `None`.
+
+    `among`, every object the caller holds it on, decides without a question. Otherwise all are asked in one batch, with
+    the `lists` of `fga_reads.check_each`.
 
     Raises:
         ServiceUnavailableError: OpenFGA did not answer, which is audited.
     """
+    if among is not None:
+        return [obj is not None and obj in among for obj in objects]
     present = sorted({obj for obj in objects if obj is not None})
     if authz is None or not present:
         return [obj is not None for obj in objects]
     try:
-        allowed = await authz.batch_check(relation, present)
+        allowed = await authz.batch_check(relation, present, lists=lists)
     except ServiceUnavailableError:
         audit(AuditAction.AUTHZ_LISTING, AuditOutcome.FAILURE, subject=authz.subject, relation=relation, reason="authz_unavailable")
         raise
@@ -128,6 +141,7 @@ async def judged_rows[K, T](
     relation: str,
     fetch: Callable[[K | None, int], Awaitable[Sequence[tuple[K, T]]]],
     objects_of: Callable[[Sequence[T]], Awaitable[Sequence[str | None]]],
+    among: Container[str] | None = None,
     kept: Kept[T] | None = None,
     after: K | None,
     limit: int,
@@ -139,9 +153,10 @@ async def judged_rows[K, T](
 
     Args:
         authz: The caller's authorization; `None`, with authorization off, allows every candidate.
-        relation: The relation asked on each object.
+        relation: The relation the caller must hold on each object.
         fetch: Reads up to the number of candidates asked for after a key, in the listing's order.
         objects_of: The object each item of a batch is judged on; `None` leaves the item out.
+        among: Every object the caller holds `relation` on (`seen_by`), which then decides. `None` checks each object.
         kept: The listing's own filter on the items the caller may see. `None` keeps them all.
         after: The key to resume after.
         limit: The most items to answer.
@@ -155,12 +170,13 @@ async def judged_rows[K, T](
         ServiceUnavailableError: OpenFGA did not answer; nothing is listed.
     """
     page: list[T] = []
+    lists: fga_reads.SightLists = {}
     cursor, size, judged = after, min(LISTING_BATCH, limit), 0
     while True:
         fetched = await fetch(cursor, size + 1)
         batch, more = fetched[:size], len(fetched) > size
         items = [item for _, item in batch]
-        shown = await _seen_among(authz, relation, await objects_of(items) if items else [])
+        shown = await seen_among(authz, relation, await objects_of(items) if items else [], among=among, lists=lists)
         if kept is not None:
             answers = iter(await asyncio.gather(*(kept(item) for item, seen in zip(items, shown, strict=True) if seen)))
             shown = [seen and next(answers) for seen in shown]

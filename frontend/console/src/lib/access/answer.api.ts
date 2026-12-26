@@ -17,7 +17,7 @@ import {
 import { roleIdOf } from '#lib/remote/people.api.ts';
 import { CONTAINED_BY, MANAGED_SWITCH, type Tuple } from '../access.ts';
 import type { TupleFact } from './assertion.ts';
-import { refusalReason, type Place } from './levels.ts';
+import { isContainer, refusalReason, type Place } from './levels.ts';
 import { isGrantee, principalKey, storeSubject } from './principal.ts';
 import { rolesBehind } from './reach.api.ts';
 import { endOf, type ModelConditions } from './time-box.ts';
@@ -179,8 +179,7 @@ async function basisOf(
 	const together = ways.length > 1 ? await enough(ways, asked, levels) : false;
 	if (together === true) return { by: 'together', ways };
 	if (together === null || alone.includes(null)) return { by: 'unknown', ways };
-	const kind = facts.levels[0]?.kind;
-	const container = kind === 'warehouse' || kind === 'namespace';
+	const container = isContainer(facts.levels[0]?.kind ?? '');
 	const whole =
 		levels.every((level) => !level.truncated) &&
 		[...facts.roles.values()].every((role) => role.members !== null);
@@ -293,6 +292,8 @@ export type Who = Answered & {
 	everyone: boolean;
 	/** The store may have left people out. */
 	truncated: boolean;
+	/** Whoever has access to something in the object sees the object too, and is not among `people`. */
+	seenFromInside: boolean;
 };
 
 /** Everyone who may do something on an object, through a role or a grant above it too, and what lets them. */
@@ -301,7 +302,7 @@ export const fetchWho = query(
 	async (asked): Promise<ApiResult<Who>> => {
 		const [listed, stored] = await Promise.all([listUsers(asked), readStored(asked.object)]);
 		if (!listed.ok) return listed;
-		const { users, relation, object, name, truncated } = listed.data;
+		const { users, relation, object, name, truncated, also_held_beneath } = listed.data;
 		const keys = users.map(principalKey);
 		const answer = {
 			relation,
@@ -309,6 +310,7 @@ export const fetchWho = query(
 			place: await namedPlace(object, name),
 			everyone: keys.includes('*'),
 			truncated,
+			seenFromInside: also_held_beneath,
 		};
 		const people = keys.filter((key) => key !== '*');
 		if (!stored.ok)

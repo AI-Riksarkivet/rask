@@ -1,4 +1,4 @@
-"""The grants every warehouse carries: its project edge and the maintenance rung of the release's own accounts."""
+"""The grants every warehouse carries: its link to its project and the maintenance rung of the release's own accounts."""
 
 from openfga_sdk import OpenFgaClient
 
@@ -6,6 +6,7 @@ from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.decisions import wired
 from catalog.core.config import CatalogAuthzSettings, CatalogLineageSettings, Settings
 from lakehouse.governed import fga_ids, fga_writes
+from lakehouse.governed.fga_model import hierarchy_edge_tuples  # noqa: TID251 — a warehouse's link to its project
 from lakehouse.governed.machine_identity import ServicePrincipal
 
 
@@ -26,8 +27,7 @@ async def seed_warehouse(
 ) -> None:
     """Write a new warehouse's grants: `cascade_tuples`, and `owner` for a creator who is a person.
 
-    Does nothing where authorization is off or nobody is signed in. May be repeated. `fga_writes.grant_on_create` cannot
-    write these: a warehouse's parent relation is `project`, and OpenFGA refuses its `parent` edge on one.
+    Does nothing where authorization is off or nobody is signed in. May be repeated.
 
     Raises:
         ServiceUnavailableError: Authorization is on and unwired, or OpenFGA did not answer.
@@ -50,14 +50,14 @@ async def seed_warehouse(
 
 
 def cascade_tuples(settings: CatalogAuthzSettings, *, warehouse_id: str, project: str) -> list[fga_writes.ClientTuple]:
-    """A warehouse's project edge and its maintenance grants, which every namespace and table in it inherits.
+    """A warehouse's link to its project and its maintenance grants, which every namespace and table in it inherits.
 
     The creator's `owner` is left out, because the backfill writes these too and would make its caller an owner of every
     warehouse.
     """
     obj = fga_ids.warehouse_object(warehouse_id)
     return [
-        fga_writes.ClientTuple(user=fga_ids.project_object(project), relation="project", object=obj),
+        *hierarchy_edge_tuples(child_object=obj, parent_object=fga_ids.project_object(project)),
         # No wider rung: maintenance rewrites how a table is stored and must not be able to drop it or change its rows.
         *maintainer_tuples(settings, obj),
     ]

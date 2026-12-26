@@ -659,9 +659,9 @@ type ProblemDetails struct {
 	Type     string  `json:"type"`
 }
 
-// ProjectResponse A project, its warehouses and its admins.
+// ProjectResponse A project, and its warehouses and admins as far as the caller may see them.
 type ProjectResponse struct {
-	Admins           []string                  `json:"admins"`
+	Admins           *[]string                 `json:"admins"`
 	AdminsUnanswered *bool                     `json:"admins_unanswered,omitempty"`
 	ManagedBy        *ProjectResponseManagedBy `json:"managed_by,omitempty"`
 	Project          string                    `json:"project"`
@@ -1657,9 +1657,13 @@ type ClientInterface interface {
 	//
 	// Describe one project, with its warehouses and its admins.
 	//
-	// Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
-	// git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
-	// does not exist.
+	// Answered whole to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A
+	// project git declares is also answered whole to a caller with `can_declare_projects`. `admins` then names everyone who may
+	// administer the project, through roles included. It is null with `admins_unanswered: true` when that could not be looked
+	// up, and empty when authorization is off.
+	//
+	// Anyone else who may see something in the project (`can_get_metadata`) is answered the warehouses they may see, with
+	// `admins` and `protected_by` null. A caller who sees nothing in it gets 404, as for a project that does not exist.
 	//
 	// Corresponds with GET /management/v1/projects/{project_id} (the `GetProject` operationId).
 	GetProject(ctx context.Context, projectId string, params *GetProjectParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2690,9 +2694,13 @@ func (c *Client) DeleteProject(ctx context.Context, projectId string, params *De
 //
 // Describe one project, with its warehouses and its admins.
 //
-// Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
-// git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
-// does not exist.
+// Answered whole to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A
+// project git declares is also answered whole to a caller with `can_declare_projects`. `admins` then names everyone who may
+// administer the project, through roles included. It is null with `admins_unanswered: true` when that could not be looked
+// up, and empty when authorization is off.
+//
+// Anyone else who may see something in the project (`can_get_metadata`) is answered the warehouses they may see, with
+// `admins` and `protected_by` null. A caller who sees nothing in it gets 404, as for a project that does not exist.
 //
 // Corresponds with GET /management/v1/projects/{project_id} (the `GetProject` operationId).
 func (c *Client) GetProject(ctx context.Context, projectId string, params *GetProjectParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -6423,9 +6431,13 @@ type ClientWithResponsesInterface interface {
 	//
 	// Describe one project, with its warehouses and its admins.
 	//
-	// Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
-	// git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
-	// does not exist.
+	// Answered whole to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A
+	// project git declares is also answered whole to a caller with `can_declare_projects`. `admins` then names everyone who may
+	// administer the project, through roles included. It is null with `admins_unanswered: true` when that could not be looked
+	// up, and empty when authorization is off.
+	//
+	// Anyone else who may see something in the project (`can_get_metadata`) is answered the warehouses they may see, with
+	// `admins` and `protected_by` null. A caller who sees nothing in it gets 404, as for a project that does not exist.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -9846,9 +9858,13 @@ func (c *ClientWithResponses) DeleteProjectWithResponse(ctx context.Context, pro
 //
 // Describe one project, with its warehouses and its admins.
 //
-// Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
-// git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
-// does not exist.
+// Answered whole to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A
+// project git declares is also answered whole to a caller with `can_declare_projects`. `admins` then names everyone who may
+// administer the project, through roles included. It is null with `admins_unanswered: true` when that could not be looked
+// up, and empty when authorization is off.
+//
+// Anyone else who may see something in the project (`can_get_metadata`) is answered the warehouses they may see, with
+// `admins` and `protected_by` null. A caller who sees nothing in it gets 404, as for a project that does not exist.
 //
 // Returns a wrapper object for the known response body format(s).
 //

@@ -187,7 +187,7 @@
 	{:else if presence.kind === 'not-visible'}
 		<Empty.Root size="sm" align="start" data-testid="namespace-not-visible">
 			<Empty.Title
-				>No namespace {ns} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
+				>No namespace {catalogPath(ns)} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
 			>
 			<Empty.Content><ExistingAncestors {scope} kind="namespace" id={ns} /></Empty.Content>
 		</Empty.Root>

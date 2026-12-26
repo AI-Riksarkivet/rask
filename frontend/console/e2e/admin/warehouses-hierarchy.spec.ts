@@ -86,11 +86,6 @@ test('a level on a warehouse that lets its holder do nothing with the data is li
 			],
 		},
 		[`POST ${ACCESS}/graph`]: accessGraph('warehouse:acme-wh', [MANAGER]),
-		[`POST ${ACCESS}/my-permissions`]: {
-			object: 'warehouse:acme-wh',
-			subject: 'user:dex~alice',
-			permissions: { can_grant_decider: true, can_revoke_grant: true },
-		},
 		[`POST ${ACCESS}/grant`]: { ...change, granted: true, changed: true },
 		[`POST ${ACCESS}/revoke`]: { ...change, granted: false, changed: true },
 	});
@@ -106,7 +101,7 @@ test('a level on a warehouse that lets its holder do nothing with the data is li
 			{ source: 'user:dex~svc', target: 'warehouse:acme-wh', relation: 'decider' },
 		]),
 	});
-	await giveAccess(page, { who: 'dex~svc', level: 'Decider' });
+	await giveAccess(page, { who: 'dex~svc', level: 'Decider', rare: true });
 	await expectPerson(people, 'dex~svc', {
 		name: 'dex~svc asks what others may do',
 		can: [],

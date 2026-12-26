@@ -101,7 +101,7 @@ const TOLD_BY: Readonly<Record<GrantKind, Partial<Record<Power, string>>>> = {
 		decide: 'can_decide_access',
 	},
 	project: {
-		see: 'can_list_roles',
+		see: 'can_get_metadata',
 		read: 'can_administer',
 		write: 'can_administer',
 		manage: 'can_administer',
@@ -117,7 +117,7 @@ const TOLD_IN_PART: Readonly<Record<GrantKind, ReadonlySet<Power>>> = {
 	table: new Set(),
 	namespace: new Set(['maintain', 'tag']),
 	warehouse: new Set(['manage', 'maintain', 'tag', 'classify']),
-	project: new Set(['see', 'read', 'write', 'manage', 'maintain']),
+	project: new Set(['read', 'write', 'manage', 'maintain']),
 };
 
 const isGrantKind = (kind: string): kind is GrantKind => kind in TOLD_BY;
@@ -143,13 +143,14 @@ const GIVES: Readonly<Record<string, readonly Power[]>> = {
 	manage_grants: ['give'],
 	member: ['see'],
 	security_admin: ['see', 'give', 'decide', 'make_roles', 'manage_roles'],
-	role_creator: ['make_roles'],
+	role_creator: ['see', 'make_roles'],
 };
 
 /** What a level gives on the object it is held on alone. */
 const ONLY_THERE: Readonly<Record<string, ReadonlySet<Power>>> = {
 	member: new Set(['see']),
 	security_admin: new Set(['see', 'give']),
+	role_creator: new Set(['see']),
 };
 
 /** Whether an owner of the level may give access there. Managed access takes it from the owners below the level that
@@ -382,7 +383,7 @@ export function unexplained(person: Pick<Person, 'can' | 'ways'>, facts: AccessF
 }
 
 export type Without = {
-	/** On a warehouse or a namespace, a grant on something in it may still show it to them. */
+	/** On anything but a table, a grant on something in it may still show it to them. */
 	loses: Power[];
 	keeps: Power[];
 	/** The grants that keep it for them, or `null` when one that is not shown does. */

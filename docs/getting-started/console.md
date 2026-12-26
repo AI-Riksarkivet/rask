@@ -27,7 +27,8 @@ whether the catalog confirmed it.
 ![A project's overview: where its tables are, and what changed last](../assets/console/project.webp)
 
 A project is a group of people and the storage they share. The menu on the left belongs to the open project, and the box
-above it moves to another one.
+above it moves to another one. Somebody who was given one table in a project, and is no member of it, can open the project
+too, and sees that table and the way to it.
 
 | Page | What it is for |
 | --- | --- |
@@ -66,8 +67,8 @@ link shows a colleague the same rows, if they may read the table.
 ![A table's versions, with one of them open](../assets/console/versions.webp)
 
 Every write makes a version. The list says who made it, with which job and how many rows changed, and an open version says
-which tables it was made from. You can go back to an older version, give one a name (a tag), or start a branch, where
-writes leave the table itself alone.
+which tables it was made from. Whoever may read the table sees these people's names, where the catalog knows them. You
+can go back to an older version, give one a name (a tag), or start a branch, where writes leave the table itself alone.
 
 ### Lineage
 
@@ -85,6 +86,9 @@ forward. The drawing holds what the jobs told the catalog, so
 One line for each person or program: what they can do with this table, and through what. A right can be given on the table
 itself, or on the namespace, the warehouse or the project above it, and it holds for everything beneath. An open line draws
 that path. **Give access** gives a right, and the same page takes it back.
+
+A project, a warehouse and a namespace have the same page. Somebody who was given a table in one of them sees it too, but has no
+line in its list. A warehouse and a namespace name those people under **Access to what is in it**.
 
 ### Connect
 

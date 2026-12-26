@@ -597,7 +597,7 @@ async def list_warehouses(
     follow: read on while the answer has a `page_token`.
     """
     authz = decisions.authorization(context)
-    seen = await visible_pages.seen_by(authz, context, "warehouse")
+    seen = await visible_pages.seen_by(authz, "warehouse")
     among = None if seen is None else {fga_ids.warehouse_id(obj) for obj in seen}
 
     async def fetch(after: ListingKey | None, size: int) -> list[tuple[ListingKey, WarehouseRecord]]:
@@ -610,9 +610,10 @@ async def list_warehouses(
 
     page, last = await visible_pages.judged_rows(
         authz,
-        relation="can_get_metadata",
+        relation=visible_pages.LISTING_RELATION,
         fetch=fetch,
         objects_of=judged_on,
+        among=seen,
         after=tokens.read(_LISTING, page_token, ListingKey),
         limit=limit,
     )

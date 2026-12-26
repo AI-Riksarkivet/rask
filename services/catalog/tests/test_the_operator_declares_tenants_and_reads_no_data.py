@@ -61,7 +61,8 @@ def _refusal(answer: Any) -> tuple[int, int, str]:  # noqa: ANN401 — an httpx 
 def test_the_operator_makes_a_project_git_declares_and_sets_its_protection(estate: Any, administered: Any) -> None:  # noqa: ANN401
     """Each reconcile sends the create again. It answers the project as it stands, and the making is announced once.
 
-    The estate's administrator is refused a create of a project git declares and is granted nothing on it.
+    The estate's administrator is refused a create of a project git declares and is granted nothing on it. The operator
+    reads the project whole, also when it holds a grant that alone would show it only a part.
     """
     _, announced = administered
     made = estate.client.post("/management/v1/projects", json={"id": PROJECT, "managed_by": "git"}, headers=estate.bearer(OPERATOR))
@@ -72,11 +73,12 @@ def test_the_operator_makes_a_project_git_declares_and_sets_its_protection(estat
     assert _refusal(made_again) == GIT_OWNS_IT
     assert (made.status_code, made.json()) == (
         200,
-        {"project": PROJECT, "warehouses": [], "admins": [], "admins_unanswered": False, "protected": False, "managed_by": "git"},
+        {"project": PROJECT, "warehouses": [], "admins": [], "admins_unanswered": False, "protected": False, "protected_by": None, "managed_by": "git"},
     )
     assert (declared_again.status_code, declared_again.json()["protected"]) == (200, True), declared_again.text
     assert [event.object_id for event in announced.events if event.action == "project_created"] == [f"project:{PROJECT}"]
     assert (armed.status_code, armed.json()) == (200, {"id": PROJECT, "protected": True})
+    estate.store.write((estate.person(OPERATOR), "describer", f"project:{PROJECT}"))
     assert _project(estate, OPERATOR) == {
         "project": PROJECT,
         "warehouses": [],
@@ -111,8 +113,9 @@ def test_a_project_is_marked_only_by_adopting_it_and_released_only_by_its_releas
     assert (declared.status_code, declared.json()["code"], declared.json()["type"]) == (409, 2, NOT_GITS)
     assert read.status_code == 404, "the operator reads only what git declares"
     assert filed == []
-    as_made = {"project": PROJECT, "warehouses": [], "admins": [f"dex~{ROOT}"], "admins_unanswered": False, "protected": False, "managed_by": "self"}
-    assert after_creates == stood == as_made | {"protected_by": None}
+    unprotected = {"protected": False, "protected_by": None}
+    as_made = {"project": PROJECT, "warehouses": [], "admins": [f"dex~{ROOT}"], "admins_unanswered": False, "managed_by": "self"} | unprotected
+    assert after_creates == stood == as_made
     assert adopted == as_made | {"managed_by": "git"}
     assert granted.status_code == 200, granted.text
     assert released == as_made | {"admins": [f"dex~{ROOT}", "dex~bob"]}
@@ -432,7 +435,7 @@ def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_noth
             f"project:{PROJECT}",
             "can_declare_projects",
             404,
-            {"any_of": f"can_list_all_projects@estate:rask,member@project:{PROJECT}"},
+            {"any_of": f"can_list_all_projects@estate:rask,member@project:{PROJECT},can_get_metadata@project:{PROJECT}"},
             id="the-project",
         ),
         pytest.param("POST", f"{POLICY}/describe", f"project:{PROJECT}", "can_declare_projects", 403, {"relation": "can_administer"}, id="its-policy"),

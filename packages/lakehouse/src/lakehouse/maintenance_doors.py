@@ -31,7 +31,7 @@ class GhostRevokeRequest(_DoorRequest):
 
 
 class TenancyRebuildRequest(_DoorRequest):
-    """The ids of warehouses that lack the edge to their project."""
+    """The ids of warehouses that lack the link to their project, or a half of it."""
 
     warehouses: list[str] = Field(min_length=1, max_length=MAX_OBJECTS_PER_REQUEST)
 
@@ -125,13 +125,11 @@ class GrantCensusResponse(BaseModel):
     """
 
     enabled: bool
-    #: `{object_type: {object_id: tuple_count}}`, bookkeeping relations excluded.
+    #: `{object_type: {object_id: tuple_count}}`, bookkeeping relations and a project's `child` tuples excluded.
     counts_by_type: dict[str, dict[str, int]] = Field(default_factory=dict)
-    #: The warehouses that hold their edge to a project, sorted; null when nothing was counted.
-    tenanted_warehouses: list[str] | None = None
-    #: The containers that the `parent` tuples of each table and namespace name; null when nothing was counted.
+    #: The containers that each table, namespace and warehouse names in its own tuples; null when nothing was counted.
     parents: dict[str, list[str]] | None = None
-    #: The containers whose `child` tuples name each table and namespace; null when nothing was counted.
+    #: The containers whose `child` tuples name each table, namespace and warehouse; null when nothing was counted.
     named_by: dict[str, list[str]] | None = None
 
 
@@ -147,7 +145,7 @@ class GhostRevokeResponse(BaseModel):
 
 
 class TenancyRebuildResponse(BaseModel):
-    """The edges written, each `project:<p> project warehouse:<id>`, and the warehouses whose record justifies none, with why."""
+    """The tuples written, each `<user> <relation> <object>`, and the warehouses whose record justifies none, with why."""
 
     written: list[str] = Field(default_factory=list)
     unjustified: dict[str, str] = Field(default_factory=dict)

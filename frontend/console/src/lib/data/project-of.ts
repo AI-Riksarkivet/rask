@@ -11,8 +11,7 @@ export type VisibleProjectsState =
 	| { kind: 'ready'; ids: ReadonlySet<string> }
 	| { kind: 'failed'; reason: string };
 
-/** `project` alone where the caller can see it, else none. Only an object's own project defines its labels, and only a
- *  member may read them. */
+/** `project` alone where the caller can see it, else none. Only an object's own project defines its labels. */
 export function onlyProject(
 	visible: VisibleProjectsState,
 	project: string | null,

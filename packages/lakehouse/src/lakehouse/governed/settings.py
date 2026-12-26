@@ -7,6 +7,7 @@ from typing import ClassVar, Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from lakehouse.governed.fga_resilience import DEFAULT_LIST_DEADLINE_SECONDS
 from lakehouse.governed.principal import CLIENT_IDP_SUFFIX, SERVICE_ACCOUNT_IDP, is_machine_idp, require_idp_id
 
 
@@ -24,7 +25,7 @@ class FgaSettings:
     #: The deadline OpenFGA runs ListObjects and ListUsers with (`OPENFGA_LIST_OBJECTS_DEADLINE`, `OPENFGA_LIST_USERS_DEADLINE`).
     #: Past it the server (v1.18.3) answers a partial list with no sign of it, so an answer that took this long is not
     #: trusted as a whole one.
-    fga_list_deadline_seconds: float = Field(default=3.0, gt=0, alias="RASK_FGA_LIST_DEADLINE_SECONDS")
+    fga_list_deadline_seconds: float = Field(default=DEFAULT_LIST_DEADLINE_SECONDS, gt=0, alias="RASK_FGA_LIST_DEADLINE_SECONDS")
     #: This pod's projected token for OpenFGA, read on every request. Unset sends no credential.
     fga_token_file: str | None = Field(default=None, alias="RASK_FGA_TOKEN_FILE")
     #: The object an estate-wide privilege is checked on. Not a setting: every estate grant is held on it, so another name

@@ -360,9 +360,7 @@ async def require_may_grant_somewhere(context: AuthzContext) -> None:
     cut: list[Right] = []
     for rung in GRANTING_RUNGS:
         try:
-            listing = await fga_reads.list_objects(
-                authz.client, user=authz.subject, relation=rung.relation, object_type=rung.obj, deadline_seconds=context.settings.fga_list_deadline_seconds
-            )
+            listing = await fga_reads.list_objects(authz.client, user=authz.subject, relation=rung.relation, object_type=rung.obj)
         except ServiceUnavailableError:
             audit(AuditAction.AUTHZ, AuditOutcome.FAILURE, relation=rung.relation, subject=authz.subject, resource=rung.obj, reason="authz_unavailable")
             raise
