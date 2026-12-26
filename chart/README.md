@@ -25,7 +25,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 
 | Repository | Name | Version |
 |------------|------|---------|
-| https://openfga.github.io/helm-charts | openfga | 0.3.12 |
+| https://openfga.github.io/helm-charts | openfga | 0.4.4 |
 
 ## Values
 
@@ -231,7 +231,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | openfga.extraVolumeMounts | list | `[{"mountPath":"/etc/openfga","name":"openfga-config","readOnly":true}]` | Subchart passthrough: mounts it where OpenFGA looks for its config file. |
 | openfga.extraVolumes | list | `[{"name":"openfga-config","secret":{"defaultMode":288,"items":[{"key":"openfga-config.yaml","path":"config.yaml"}],"secretName":"rask-infra-credentials"}}]` | Subchart passthrough: OpenFGA's config file, which holds the Postgres password, so the password never enters the environment. |
 | openfga.http | object | `{"corsAllowedHeaders":["Authorization"],"corsAllowedOrigins":["https://openfga.invalid"]}` | Subchart passthrough: CORS of OpenFGA's API, closed by naming one origin that cannot exist. |
-| openfga.image.tag | string | `"v1.18.3"` | OpenFGA image tag, for the server and for rask's migrate Job, so the schema matches the server. |
+| openfga.image.tag | string | `"v1.23.1"` | OpenFGA image tag, for the server and for rask's migrate Job, so the schema matches the server. |
 | openfga.playground.enabled | bool | `false` | Subchart passthrough: OpenFGA's browser playground, which runs only without authentication. |
 | openfga.podAnnotations | object | `{"rask.dev/openfga-account":"rask-openfga","rask.dev/openfga-clients":"catalog,hooks","rask.dev/openfga-datastore":"rask-postgres:5432/openfga"}` | Subchart passthrough: annotations that restart OpenFGA when its clients, its account or its Postgres (`<host>:<port>/<database>`) change. |
 | openfga.podSecurityContext | object | `{"fsGroup":65532}` | Subchart passthrough: fsGroup 65532, the image's own user, so it can read the mounted config file. |

@@ -31,7 +31,7 @@ namespace cannot be called `-`.
 ## `{{- range $variable := list "OPENFGA_LIST_OBJECTS_DEADLINE" "OPENFGA_LIST_USERS_DEADLINE" }}`
 
 When a ListObjects or ListUsers call reaches its deadline, OpenFGA returns what it has found so far as a success
-(v1.18.3). The catalog therefore trusts a list only when it came back sooner (ADR 0237), and all three must use the same
+(v1.23.1). The catalog therefore trusts a list only when it came back sooner (ADR 0237), and all three must use the same
 deadline.
 
 ## `{{- if .Values.auth.serviceAccountIssuerPublic }}`

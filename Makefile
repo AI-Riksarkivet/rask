@@ -194,16 +194,13 @@ chart-docs-check: ## Fail when chart/README.md or values.schema.json is stale, o
 fga-store-check: ## Check that the running store holds this repository's authorization model (needs a cluster)
 	@bash scripts/fga-store-check.sh
 
-# `model.fga` is the source, `model.fga.yaml` holds its tests, and the services read `model.json`. With fga v0.6.4,
-# `model validate` exits 0 on an invalid model, so `.is_valid` is read, and `model transform` writes JSON for one, so
-# validation comes first.
+# `model.fga` is the source, `model.fga.yaml` holds its tests, and the services read `model.json`. Validation comes first,
+# because `model transform` writes JSON for an invalid model too (fga v0.9.0).
 fga-test: ## The OpenFGA model is valid, passes its tests, and model.json matches it
 	@set -e; AUTH=packages/lakehouse/src/lakehouse/governed/auth; \
 	FGA=$$(command -v fga 2>/dev/null || echo $(LOCALBIN)/fga); \
 	test -x "$$FGA" || { echo "fga not found — run 'make bootstrap'"; exit 1; }; \
-	"$$FGA" model validate --file $$AUTH/model.fga > $(LOCALBIN)/model.validate.json; \
-	jq -e '.is_valid == true' $(LOCALBIN)/model.validate.json > /dev/null \
-	  || { echo "model.fga is INVALID:"; cat $(LOCALBIN)/model.validate.json; exit 1; }; \
+	"$$FGA" model validate --file $$AUTH/model.fga; \
 	"$$FGA" model test --tests $$AUTH/model.fga.yaml || { echo "model.fga.yaml: the model's own suite failed"; exit 1; }; \
 	"$$FGA" model transform --file $$AUTH/model.fga > $(LOCALBIN)/model.transformed.json; \
 	jq -S . $(LOCALBIN)/model.transformed.json > $(LOCALBIN)/model.a.json; \
@@ -561,7 +558,7 @@ HOST_OS   := $(shell uname -s | tr '[:upper:]' '[:lower:]')
 HOST_ARCH := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 KIND_V    := v0.25.0
 KUBECTL_V := v1.31.3
-FGA_V     := 0.6.4
+FGA_V     := 0.9.0
 K9S_V     := v0.32.7
 HELM_DOCS_V := 1.14.2
 # The `schema` binary of helm-values-schema-json.

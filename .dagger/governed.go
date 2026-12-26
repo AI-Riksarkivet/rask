@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	openfgaImage  = "openfga/openfga:v1.18.3"
+	openfgaImage  = "openfga/openfga:v1.23.1"
 	dexImage      = "ghcr.io/dexidp/dex:v2.46.1"
 	fgaPostgresIm = "postgres:19-alpine"
 )

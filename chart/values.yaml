@@ -709,9 +709,9 @@ openfga: # @schema skipProperties: true; additionalProperties: true
   # `make helm-rollback REV=<rev>`.
   image:
     # -- OpenFGA image tag, for the server and for rask's migrate Job, so the schema matches the server.
-    tag: v1.18.3
-  # Leave `weighted_graph_check` off on v1.18.3: a BatchCheck over 41 warehouses for a user who holds none ran past the 3 s
-  # request deadline, and the catalog answered their listing 503.
+    tag: v1.23.1
+  # Leave `weighted_graph_check` off: on v1.23.1, refusing one stranger a warehouse of 200 tables ran past the 3 s request
+  # deadline in 11 of 12 tries, where the default resolver takes about 50 ms.
   # With no subjects list OpenFGA admits every ServiceAccount of the cluster. It splits a list-valued variable on commas.
   # -- Subchart passthrough: OpenFGA's environment. The issuer alias is the `iss` the tokens carry, and the subjects are the ServiceAccounts it admits.
   extraEnvVars:
@@ -760,7 +760,7 @@ openfga: # @schema skipProperties: true; additionalProperties: true
   # -- Subchart passthrough: the Postgres datastore and its pool. `maxOpenConns` counts against `postgres.maxConnections`.
   datastore:
     engine: postgres
-    # The subchart's migration (0.3.12) is a post-install hook, which deadlocks an install that waits for the server.
+    # The subchart's migration (0.4.4) is a post-install hook, which deadlocks an install that waits for the server.
     # templates/openfga-migrate.yaml migrates instead.
     applyMigrations: false
     waitForMigrations: false

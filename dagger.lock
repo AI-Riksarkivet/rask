@@ -12,7 +12,7 @@
 ["","oci-sha",["docker.io/mikefarah/yq:4.35.2"],"sha256:54e3310f27cb1776b2d2a8c66e4644fe5691a066c62583c82e6eadeb531a3c6c"]
 ["","oci-sha",["docker.io/natsio/nats-box:0.20.2"],"sha256:5162fca0f56ebe6f78e612e1ded143ce978e088393476033020e6251358dba6f"]
 ["","oci-sha",["docker.io/openbao/openbao:2.2.0"],"sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa"]
-["","oci-sha",["docker.io/openfga/openfga:v1.18.3"],"sha256:01a6000aa6040a4d0bde6ea1d3359ac3b9f21dc972ac6103a87b38659a836776"]
+["","oci-sha",["docker.io/openfga/openfga:v1.23.1"],"sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54"]
 ["","oci-sha",["docker.io/otel/opentelemetry-collector-contrib:0.157.0"],"sha256:f2f01157055a9b2aab9df7118e1f1c9abf345e99b23bc7a2bc791db374a7d0f6"]
 ["","oci-sha",["docker.io/rancher/k3s:v1.31.2-k3s1"],"sha256:c88e1cf829fd84331c9ec92988509f17b5815527829326810da1a223e8b50a36"]
 ["","oci-sha",["ghcr.io/aquasecurity/trivy:0.73.0"],"sha256:7cced7cae583819fc7806d4cbc0dbbc7cad18b99f7d3e235192e6da8c091045c"]

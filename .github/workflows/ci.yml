@@ -131,14 +131,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: OpenFGA model test
         run: |
-          FGA_V=0.6.4
+          FGA_V=0.9.0
           bash scripts/fetch_pinned.sh "https://github.com/openfga/cli/releases/download/v${FGA_V}/fga_${FGA_V}_linux_amd64.tar.gz" "$RUNNER_TEMP/fga.tgz"
           tar xzf "$RUNNER_TEMP/fga.tgz" -C /usr/local/bin fga
           AUTH=packages/lakehouse/src/lakehouse/governed/auth
-          # With fga v0.6.4 `model validate` exits 0 on an invalid model, so `.is_valid` is read.
-          fga model validate --file $AUTH/model.fga > /tmp/model.validate.json
-          jq -e '.is_valid == true' /tmp/model.validate.json > /dev/null \
-            || { echo "model.fga is INVALID:"; cat /tmp/model.validate.json; exit 1; }
+          fga model validate --file $AUTH/model.fga
           fga model test --tests $AUTH/model.fga.yaml
           # The services load model.json, which must be what model.fga transforms to. jq sorts the keys.
           fga model transform --file $AUTH/model.fga > /tmp/model.transformed.json

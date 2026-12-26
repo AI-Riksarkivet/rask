@@ -11,7 +11,7 @@ Any edit inside `lance.openfgaMigrateSpec` changes the digest, a comment include
 ## `securityContext: { fsGroup: 65532 }`
 
 The OpenFGA image runs as uid 65532 and the mounted Secret belongs to root. Without the group `openfga migrate` cannot read
-its config file, ignores that error (`cmd/root.go`, v1.18.3) and runs with an empty database address.
+its config file, ignores that error (`cmd/root.go`, v1.23.1) and runs with an empty database address.
 
 ## `- { name: openfga-config, mountPath: /etc/openfga, readOnly: true }`
 

@@ -31,6 +31,8 @@ in production, no OpenFGA:
   `OPENFGA_LIST_OBJECTS_MAX_RESULTS` at 1,000 (its default) or above: the catalog reads a ListObjects answer of 1,000
   objects as possibly cut (`fga_reads.LIST_OBJECTS_SERVER_CAP`) and every shorter one as whole, so under a lower cap a
   caller holding more objects than it is shown fewer tables, warehouses, projects and roles than it may see, and nothing says so.
+  Run v1.23.1, the version the chart pins, or a later one: on v1.18.3 one question that took every datastore connection
+  locked the server up, so that it answered nobody for the minute it was watched and did not stop on SIGTERM.
 
 - **A traffic policy on the Gateway that serves the chart's HTTPRoutes.** No lakehouse service limits a caller's
   request rate (the catalog sheds only concurrent writes). The door to limit first is the catalog's decision door,

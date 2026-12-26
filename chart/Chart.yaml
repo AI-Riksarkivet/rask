@@ -26,8 +26,8 @@ dependencies:
   # The datastore is Postgres, the image tag is pinned (read the hazard note in values.yaml under `openfga.image`
   # before changing it), and the subchart's own migrate is off in favour of templates/openfga-migrate.yaml.
   - name: openfga
-    # Its appVersion is the pinned image tag, v1.18.3. Chart.lock holds a digest over this list: change the version with
+    # Its appVersion is the pinned image tag, v1.23.1. Chart.lock holds a digest over this list: change the version with
     # `helm dependency update ./chart`, never by hand, or `helm dependency build` refuses the pair.
-    version: "0.3.12"
+    version: "0.4.4"
     repository: https://openfga.github.io/helm-charts
     condition: openfga.enabled

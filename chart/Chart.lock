@@ -1,6 +1,6 @@
 dependencies:
 - name: openfga
   repository: https://openfga.github.io/helm-charts
-  version: 0.3.12
-digest: sha256:f4e611cf49d456570867465dbcdf863fbdb11356bf43cba41f5154acdd0dff99
-generated: "2026-10-11T21:50:38.669922741+02:00"
+  version: 0.4.4
+digest: sha256:ddf15b68486bd99ff7e64012377ee5dee83ccc1dc51a6405b84546c1cc971482
+generated: "2026-12-26T12:43:13.681531504+01:00"
