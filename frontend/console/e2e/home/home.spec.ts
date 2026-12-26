@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastRatios } from '../contrast';
-import { ME_MEMBER, signIn, TOKEN } from '../session';
+import { ME_ADMIN, ME_MEMBER, signIn, TOKEN } from '../session';
 import { seed as seedFor } from '../mock-client';
 import { warehouse } from '../warehouse';
 
@@ -172,18 +172,21 @@ test('Home says what needs attention with the way there, what each project holds
 			]),
 		),
 	});
+	const asked: string[] = [];
+	page.on('request', (req) => asked.push(new URL(req.url()).pathname));
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.goto('/');
 	const main = page.locator('#main-content');
 	await expect(main.getByText(/LA\s*GOM/).first()).toBeVisible();
 
 	const attention = page.getByTestId('needs-attention');
-	// The refused events are an estate admin's, so this reader hears nothing of them.
 	await expect(attention.getByRole('listitem')).toHaveText([
 		'2 tables are due a compaction or an index update: pages and notes.',
 		'The last maintenance failed on pages.',
 		'1 dropped object can be restored for less than 7 more days, in acme-wh.',
 	]);
+	// The refused events are an estate admin's, so nothing asks for them on this reader's behalf.
+	expect(asked.filter((path) => path.endsWith('/events-owed/refused'))).toEqual([]);
 	await expect(attention.getByRole('link', { name: 'pages' }).first()).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/acme-wh%24raw%24pages',
@@ -294,6 +297,7 @@ test('a summary whose first page was full says it counts at least that page, nev
 		topic: 'control',
 	});
 	await seed(page, {
+		'GET /management/v1/me': ME_ADMIN,
 		'GET /management/v1/maintenance/due?limit=100': {
 			tables: Array.from({ length: 100 }, (_, i) => due(i)),
 			page_token: 'next-page',

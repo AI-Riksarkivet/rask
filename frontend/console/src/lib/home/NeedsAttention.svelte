@@ -4,11 +4,13 @@
 	import { CircleCheck, CircleHelp, TriangleAlert } from '@lucide/svelte';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { REFUSED_PAGE, fetchRefusedEvents } from '#lib/admin/refused-events.api.ts';
 	import { leafSegment, warehouseOf } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { fetchTrash } from '#lib/data/remote/catalog.api.ts';
 	import { fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
+	import { isEstateAdmin } from '#lib/estate-admin.ts';
 	import { failedInWords } from '#lib/failed-in-words.ts';
 	import { figure, plural } from '#lib/plural.ts';
 	import { tableHref, warehouseHref } from '#lib/scope.ts';
@@ -33,7 +35,8 @@
 
 	// Calling a read sends it again, so a derived that uses an answer must not make the call itself.
 	const dueRead = fetchMaintenanceDue();
-	const refusedRead = fetchRefusedEvents({});
+	// The catalog answers an estate admin alone, and records every refusal in its audit trail.
+	const refusedRead = $derived(isEstateAdmin(page.data.me) ? fetchRefusedEvents({}) : null);
 	const recent = new RecentTablesRead();
 	const warehousesRead = fetchWarehouses();
 
@@ -176,17 +179,14 @@
 	});
 
 	const refused = $derived.by((): Look => {
+		if (refusedRead === null) return NOT_YOURS;
 		const answer = refusedRead.current;
 		if (answer === undefined) return null;
 		if (!answer.ok)
-			return answer.status === 403
-				? NOT_YOURS
-				: {
-						points: [
-							unread(`The events the bus refused could not be read: ${failedInWords(answer)}.`),
-						],
-						looked: '',
-					};
+			return {
+				points: [unread(`The events the bus refused could not be read: ${failedInWords(answer)}.`)],
+				looked: '',
+			};
 		const n = answer.data.events.length;
 		const looked = 'refused events';
 		if (n === 0) return { points: [], looked };
