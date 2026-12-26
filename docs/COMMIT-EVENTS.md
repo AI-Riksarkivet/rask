@@ -579,6 +579,7 @@ event rides the envelope its first publish rode.
 - **`traceparent` and `tracestate`** (CloudEvents' distributed tracing extension) carry the W3C trace context of the
   publish, which runs in the trace of the request that caused the event (ADR 0209): its trace id is the one the
   request's log lines, audit records (`audit.trace_id`), problem body (`instance`) and commits (`rask.traceparent`) carry.
+  An event of maintenance's carries the trace of the task that caused it, a table's pass or a purge.
   The catalog's relay publishes an owed row in the trace the row was written under, so it carries the same trace id as
   the first publish would have. Any other attribute a reader finds on a message carries no contract.
 - **A `type` ends in its version.** A change that breaks a reader of an event or of its envelope is a new version.

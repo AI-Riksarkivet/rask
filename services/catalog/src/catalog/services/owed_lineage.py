@@ -110,14 +110,14 @@ class BusEmitter(BaseLineageEmitter):
         """
         if self._unsigned_by_design(event):
             raise UnsignedMarkerError("the catalog signs, and an event naming no author goes out unsigned, so it is not sealed for a row")
-        return lineage_envelope(self._signed(event)).under_current_trace()
+        return lineage_envelope(self._signed(event))
 
     @override
     async def _send(self, event: dict[str, Any], *, operation: str, table_id: str, commit: Commit | None) -> None:
         # The Lance write has committed, so an event that cannot be built is counted and logged, never a failed request.
         try:
             signed = self._signed(event)
-            envelope = lineage_envelope(signed).under_current_trace()
+            envelope = lineage_envelope(signed)
             owed = OwedEvent(event_id=envelope.id, topic="lineage", body=owed_body(envelope))
         except (SigningKeyUnavailableError, CanonError) as exc:
             self._undelivered.withheld("unsigned")

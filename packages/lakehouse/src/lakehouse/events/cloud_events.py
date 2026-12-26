@@ -1,8 +1,9 @@
 """The CloudEvents 1.0 envelope each lakehouse event rides the bus in, in structured JSON mode.
 
-Every attribute is read off the event, so one event has one envelope whoever publishes it. The stream drops a message
-whose id it has seen inside its duplicate window and still acknowledges it, so two events must never share an `id`.
-`data` is the event exactly as its producer signed it. Readers hold the contract in `docs/COMMIT-EVENTS.md`.
+Every attribute but the trace is read off the event, so they are the same whoever publishes it. The trace is the one the
+envelope is derived in. The stream drops a message whose id it has seen inside its duplicate window and still
+acknowledges it, so two events must never share an `id`. `data` is the event exactly as its producer signed it. Readers
+hold the contract in `docs/COMMIT-EVENTS.md`.
 """
 
 from collections.abc import Mapping
@@ -81,11 +82,6 @@ class CloudEvent(BaseModel):
             raise ValueError("tracestate is not a W3C tracestate")
         return value
 
-    def under_current_trace(self) -> CloudEvent:
-        """This envelope carrying the caller's trace context."""
-        current = current_trace_context()
-        return self.model_copy(update={"traceparent": current.get("traceparent"), "tracestate": current.get("tracestate")})
-
     def as_wire(self) -> dict[str, Any]:
         """The JSON object the bus carries, with the attributes that are unset left out.
 
@@ -102,10 +98,11 @@ def trace_context(envelope: Mapping[str, object]) -> Context:
 
 
 def lineage_envelope(event: Mapping[str, Any]) -> CloudEvent:
-    """The envelope of one OpenLineage event, a run's or a dataset change's, as its producer signed it.
+    """The envelope of one OpenLineage event, a run's or a dataset change's, as its producer signed it, in the caller's trace.
 
     The `subject` is the governed table the event writes, when it writes exactly one.
     """
+    trace = current_trace_context()
     return CloudEvent(
         id=_lineage_id(event),
         source=_text(event.get("producer")) or _LINEAGE_SOURCE,
@@ -114,16 +111,19 @@ def lineage_envelope(event: Mapping[str, Any]) -> CloudEvent:
         time=_instant(event.get("eventTime")),
         dataschema=_text(event.get("schemaURL")),
         data=dict(event),
+        traceparent=trace.get("traceparent"),
+        tracestate=trace.get("tracestate"),
     )
 
 
 def control_envelope(event: Mapping[str, Any]) -> CloudEvent:
-    """The envelope of one control event, given with the signature its emitter attached.
+    """The envelope of one control event, given with the signature its emitter attached, in the caller's trace.
 
     Raises:
         pydantic.ValidationError: `event` is no control event, or its `event_id` is empty.
     """
     parsed = CatalogControlEvent.model_validate(event)
+    trace = current_trace_context()
     return CloudEvent(
         id=parsed.event_id,
         source=f"rask/{control_signer_role(parsed.action)}",
@@ -131,6 +131,8 @@ def control_envelope(event: Mapping[str, Any]) -> CloudEvent:
         subject=parsed.object_id or None,
         time=_in_utc(parsed.occurred_at),
         data=dict(event),
+        traceparent=trace.get("traceparent"),
+        tracestate=trace.get("tracestate"),
     )
 
 

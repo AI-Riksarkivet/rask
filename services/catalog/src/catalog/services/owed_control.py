@@ -160,7 +160,7 @@ class OwedControlEmitter:
         wire: dict[str, Any] = event.model_dump(mode="json")
         if self._sign is not None:
             wire = self._sign(wire)
-        envelope = control_envelope(wire).under_current_trace()
+        envelope = control_envelope(wire)
         return OwedEvent(event_id=envelope.id, topic="control", body=owed_body(envelope))
 
     def _count(self, owed: OwedEvent, delivery: Delivery) -> None:

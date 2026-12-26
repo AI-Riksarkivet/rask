@@ -109,8 +109,9 @@ event = {
 event = attach_signature(event, key=holder.key(), identity=holder.identity)
 # Written as a row the catalog owes the bus, in the envelope derived from the event
 # (`lakehouse.events.cloud_events.lineage_envelope`): its `id` is the event's identity and state, the row's `event_id` and
-# the message id the stream deduplicates on. The catalog's relay verifies the signer by role and publishes it (ADR 0230
-# §9): a service other than the catalog publishes nothing itself, and its database role may only insert an `owed` row.
+# the message id the stream deduplicates on, and its trace is the caller's, so derive it inside the work's own span. The
+# catalog's relay verifies the signer by role and publishes it (ADR 0230 §9): a service other than the catalog publishes
+# nothing itself, and its database role may only insert an `owed` row.
 # A report no row holds is lost: counted on the service's undelivered counter (`no_row`, `unsigned`) and warned of by
 # `MaintenanceLineageEventsLost` (a warning, not a page). This is maintenance's shape; in the catalog the door publishes
 # its own row once its transaction commits (`catalog.services.owed_lineage.BusEmitter` over `owed_publisher.OwedPublisher`).

@@ -24,6 +24,7 @@ from lakehouse.events.control_events import CatalogControlEvent, ControlAction, 
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
+from lakehouse.process.correlation import continuing
 from maintenance.core.config import get_settings as maintenance_settings
 from maintenance.services.arrival import Arrivals
 from maintenance.services.queue import TaskQueue
@@ -32,6 +33,7 @@ from maintenance.services.trash_task import run_trash_task
 from tests import seeding
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
+from tests.ended_traces import ended_traces
 from tests.governed_catalog import ROWS, StoreTuples
 from tests.integration import residue_task
 from tests.integration.catalog_and_maintenance import TwoServices, audited, catalog_and_maintenance
@@ -41,6 +43,7 @@ from tests.integration.openfga_grants import principal_key
 from tests.integration.store_requests import counted
 from tests.postgres_fixtures import OpenedPool
 from tests.postgres_server import PostgresDatabase
+from tests.traces import trace_named, traceparent_named
 
 
 PROJECT = "acme"
@@ -156,21 +159,23 @@ class _StoppedAtItsEmit(ControlEmitterDouble):
 
 
 def test_a_purge_is_announced_though_its_worker_stops_once_the_record_ended(estate: _Estate, maintenance_database: Database) -> None:
-    """The catalog writes the event in the same transaction that ends the record."""
+    """The catalog writes the event in the same transaction that ends the record, and in the trace of the task that purged."""
     hot = estate.warehouse(f"hard-{uuid.uuid4().hex[:6]}", "hot", {"mode": "hard"})
     destroyed = estate.create_table(f"{hot}$t")
     estate.post(f"/v1/table/{hot}$t/drop")
 
-    residue_task.run_once(estate.catalog, maintenance_database, destroyed, maintenance_settings(), control=_StoppedAtItsEmit())
+    # The worker's httpx calls carry its trace because `opentelemetry-instrument` launches it, which `ended_traces` stands for.
+    with ended_traces(), continuing(traceparent_named("purge")["traceparent"]):
+        residue_task.run_once(estate.catalog, maintenance_database, destroyed, maintenance_settings(), control=_StoppedAtItsEmit())
 
     assert estate.record(destroyed) is None
     with psycopg.connect(estate.database_url) as connection:
         owed = connection.execute(
-            "SELECT topic, state, body::jsonb -> 'data' ->> 'action', body::jsonb -> 'data' ->> 'actor'"
+            "SELECT topic, state, body::jsonb -> 'data' ->> 'action', body::jsonb -> 'data' ->> 'actor', split_part(body::jsonb ->> 'traceparent', '-', 2)"
             " FROM rask.events_owed WHERE body::jsonb -> 'data' ->> 'object_id' = %s",
             (f"table:{destroyed}",),
         ).fetchall()
-    assert owed == [("control", "owed", "table_purged", "service:maintenance")]
+    assert owed == [("control", "owed", "table_purged", "service:maintenance", trace_named("purge"))]
 
 
 class _PastDeadline:

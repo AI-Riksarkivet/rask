@@ -7,6 +7,7 @@ allows. A route may go uncalled, and every other request goes where it was sent.
 import json
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from contextvars import Context
 from typing import LiteralString
 from urllib.parse import quote, unquote
 
@@ -17,6 +18,7 @@ import respx
 from fastapi.testclient import TestClient
 
 from lakehouse.database import SCHEMA
+from lakehouse.events.cloud_events import TRACE_ATTRIBUTES
 from lakehouse.records.trash import TrashKind
 from tests.vend_answers import vended
 
@@ -43,10 +45,12 @@ def described_by(catalog: httpx.Client | httpx2.Client) -> Callable[[str], str]:
 
 
 def _forwarded_to(catalog: TestClient) -> Callable[..., httpx.Response]:
-    """A route's side effect that forwards the request to the real app `catalog` and returns its answer."""
+    """A route's side effect that asks the real app `catalog` as another process would, so only the request's headers carry its trace."""
 
     def _forward(request: httpx.Request, **_named: str) -> httpx.Response:
-        answered = catalog.request(request.method, request.url.raw_path.decode("ascii"), content=request.content, headers={"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json", **{name: request.headers[name] for name in TRACE_ATTRIBUTES if name in request.headers}}
+        # `TestClient` runs the app in its caller's context variables, the current trace among them.
+        answered = Context().run(catalog.request, request.method, request.url.raw_path.decode("ascii"), content=request.content, headers=headers)
         return httpx.Response(
             answered.status_code, headers={"Content-Type": answered.headers.get("content-type", "application/json")}, content=answered.content
         )
