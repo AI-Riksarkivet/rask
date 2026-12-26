@@ -220,14 +220,7 @@ JOB_LOGS="$(mktemp)"
         kubectl logs "$p" --all-containers --tail=40 2>/dev/null; } > "$JOB_LOGS.$p" 2>&1 || true
     done
   done ) & PF_PIDS+=($!)
-# The dev secret store is seeded by scripts this release renders, so the first sync of every ExternalSecret fails. ESO
-# retries on a backoff of up to 7 minutes and does not notice the store becoming ready (v2.10.0), so wake it once the
-# store is seeded.
-( kubectl wait "deploy/$RELEASE-openbao" --for=condition=Available --timeout=600s >/dev/null 2>&1 || exit 0
-  kubectl annotate secretstore --all "rask.dev/store-seeded=$(date +%s)" --overwrite >/dev/null 2>&1
-  kubectl wait secretstore --all --for=condition=Ready --timeout=120s >/dev/null 2>&1
-  kubectl annotate externalsecret --all "external-secrets.io/force-sync=$(date +%s)" --overwrite >/dev/null 2>&1
-  echo "   dev store seeded at $(date -u +%T): its SecretStore revalidated and every ExternalSecret re-synced" ) & PF_PIDS+=($!)
+"$(dirname "$0")/wake_first_install.sh" "$RELEASE" & PF_PIDS+=($!)
 # On a second run against the same cluster the finished pods of the first run's Jobs hold the image of that run.
 kubectl delete pods -l "app.kubernetes.io/instance=$RELEASE" --field-selector=status.phase=Succeeded --ignore-not-found >/dev/null 2>&1 || true
 "$(dirname "$0")/helm.sh" upgrade --install "$RELEASE" "$CHART" "${CHART_VERSION[@]}" --timeout 600s "${HELM_SET[@]}"

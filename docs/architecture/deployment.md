@@ -233,6 +233,12 @@ make k3s-down         # uninstall rask's release; the fixtures and volumes stay
 The registry listens on the node's port 5000. An image is built from the commit its tag names, and
 `deploy/operator/values-local.yaml` pins the operator's.
 
+On an empty cluster each part waits for the one before: the secret store for the seed scripts rask's release renders,
+Postgres and the object store for passwords from the secret store, the catalog for its database login. `make k3s-up`
+wakes each when its turn has come (`scripts/wake_first_install.sh`): on a kind cluster that held the images, everything ran
+after 120 seconds. Installed another way, by Argo CD or `helm install`, they look again by themselves, which takes several
+minutes.
+
 **The release's values are composed from git ([[XC-194]]).** `make k3s-up` upgrades with `--reset-values`, so the
 release holds the chart's defaults and exactly what it supplies: `deploy/values-local.yaml`,
 `deploy/values-e2e-suites.yaml` (what the live suites need), where the images come from

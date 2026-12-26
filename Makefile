@@ -478,6 +478,7 @@ k3s-values-check: k3s-extra-values-check ## Refuse to compose the release's valu
 
 k3s-up: k3s-fixtures k3s-deps k3s-stem-check k3s-values-check ## Install fixtures, vendor deps, then install/upgrade the release from git's values and wait for the catalog
 	@$(K3S_PINS_CHECK)
+	KUBECONFIG=$(KUBECONFIG) NAMESPACE=$(RELEASE_NAMESPACE) ./scripts/wake_first_install.sh rask & \
 	$(HELM) upgrade --install rask ./chart --wait --wait-for-jobs --timeout 20m --take-ownership $(K3S_VALUES)
 	$(KUBECTL) rollout status deploy/rask-catalog --timeout=300s
 	$(KUBECTL) rollout status deploy/rask-catalog-rows --timeout=300s
