@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { activity, MAX_AGE_MS, MAX_ENTRIES, prune, type ActivityEntry } from './activity.svelte';
+import {
+	activity,
+	bellEntry,
+	MAX_AGE_MS,
+	MAX_ENTRIES,
+	prune,
+	type ActivityEntry,
+} from './activity.svelte';
 
 const NOW = Date.parse('2026-11-07T12:00:00Z');
 
@@ -26,6 +33,20 @@ describe('prune', () => {
 		const entries = [entry(0, NOW - MAX_AGE_MS + 1), entry(1, NOW - MAX_AGE_MS)];
 
 		expect(prune(entries, NOW).map((e) => e.id)).toEqual(['e0']);
+	});
+});
+
+describe('an entry in the bell', () => {
+	it.each([
+		[0, { outcome: 'unconfirmed', outcomeText: 'Not confirmed (no answer)' }],
+		[null, { outcome: 'failed', detail: 'why' }],
+	])('says how a write without an answer ended: status %s', (status, said) => {
+		const written = { id: 'e', label: 'Drop it', at: NOW };
+
+		expect(bellEntry({ ...written, ok: false, status, detail: 'why' })).toEqual({
+			...written,
+			...said,
+		});
 	});
 });
 

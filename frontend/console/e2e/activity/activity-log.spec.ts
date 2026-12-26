@@ -65,7 +65,7 @@ test('the bell logs each write with its outcome, keeps it across a reload, and f
 
 	await bell(page).click();
 	const panel = page.getByRole('dialog', { name: 'Activity' });
-	const entries = panel.locator('[data-slot="activity-entry"]');
+	const entries = panel.locator('[data-slot="activity-center-entry"]');
 	await expect(entries).toHaveCount(3);
 	// Newest first.
 	await expect(entries.nth(0)).toContainText('Delete project acme');

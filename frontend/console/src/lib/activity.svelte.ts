@@ -6,7 +6,9 @@
  * profile would find it in `localStorage`. Where storage is refused it is kept in memory. Sign-out
  * forgets it.
  */
+import type { ActivityEntry as ShownEntry } from '@ui-kit/core/activity-center';
 import * as v from 'valibot';
+import { unconfirmed } from './api/client.ts';
 import { auth } from './auth.svelte.ts';
 
 export const MAX_ENTRIES = 100;
@@ -45,6 +47,21 @@ const EMPTY: Stored = { entries: [], lastOpened: 0 };
 /** The entries kept at `now`; `entries` is newest first. */
 export function prune(entries: readonly ActivityEntry[], now: number): ActivityEntry[] {
 	return entries.filter((entry) => now - entry.at < MAX_AGE_MS).slice(0, MAX_ENTRIES);
+}
+
+/** An entry as the bell shows it, with how the write ended in words. */
+export function bellEntry(entry: ActivityEntry): ShownEntry & Pick<ActivityEntry, 'principals'> {
+	const { id, label, at, principals } = entry;
+	const written = { id, label, at, principals };
+	if (entry.ok) return { ...written, outcome: 'succeeded' };
+	const { status, detail } = entry;
+	if (status === null) return { ...written, outcome: 'failed', detail };
+	// Where nothing answered, the detail is the browser's own error.
+	if (status === 0)
+		return { ...written, outcome: 'unconfirmed', outcomeText: 'Not confirmed (no answer)' };
+	return unconfirmed({ status })
+		? { ...written, outcome: 'unconfirmed', outcomeText: `Not confirmed (HTTP ${status})`, detail }
+		: { ...written, outcome: 'failed', outcomeText: `Failed (HTTP ${status})`, detail };
 }
 
 /** The log this page holds; storage only carries it across a reload. Not reactive: `ActivityLog`'s revision

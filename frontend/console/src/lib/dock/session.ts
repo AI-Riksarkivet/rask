@@ -1,7 +1,5 @@
 /** The workbench page's setup: it restores the stored layout and views, and follows what another tab stores. */
-import type { LayoutConfig } from 'horizon-layout';
-import { LayoutAutosave } from './autosave.ts';
-import type { LayoutRead } from './layout.ts';
+import { LayoutAutosave, type LayoutConfig, type LayoutRead } from '@ui-kit/core/dock';
 import { viewsOf, type WorkbenchStore } from './store.ts';
 import { DockViews } from './views.svelte.ts';
 
@@ -35,17 +33,17 @@ export async function startWorkbench(
 	const store = await opening;
 	if (left()) return;
 
-	const autosave = new LayoutAutosave(store, undefined, (detail) =>
-		hooks.onLayout({ status: 'unreadable', detail }, false),
-	);
-	const restored = autosave.restore();
+	const autosave = new LayoutAutosave(store, {
+		onRefused: (detail) => hooks.onLayout({ status: 'unreadable', detail }, false),
+	});
+	const restored = autosave.read();
 	const views = new DockViews(viewsOf(store), hooks.snapshot);
 	void views.refresh();
 
 	const stopWatching = store.onChange(() => {
 		const wasRefused = !autosave.saving;
 		void views.refresh();
-		hooks.onLayout(autosave.recheck(), wasRefused);
+		hooks.onLayout(autosave.read(), wasRefused);
 	});
 
 	hooks.started({

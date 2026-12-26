@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { LayoutConfig } from 'horizon-layout';
-import { defaultLayout } from './layout.ts';
+import type { LayoutConfig } from '@ui-kit/core/dock';
 import { memoryStorage } from './memory-storage.ts';
+import { defaultLayout } from './panels.ts';
 import { openWorkbenchStore, viewsOf } from './store.ts';
 import { DockViews } from './views.svelte.ts';
 

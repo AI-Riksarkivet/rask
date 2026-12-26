@@ -1,17 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LayoutAutosave } from './autosave.ts';
-import { defaultLayout } from './layout.ts';
+import type { LayoutConfig } from '@ui-kit/core/dock';
+import { describe, expect, it } from 'vitest';
 import { memoryStorage } from './memory-storage.ts';
+import { defaultLayout } from './panels.ts';
 import { openWorkbenchStore, viewsOf } from './store.ts';
-import type { LayoutConfig } from 'horizon-layout';
 
 const refusing = (): Storage => {
 	throw new DOMException('denied', 'SecurityError');
 };
-
-afterEach(() => {
-	vi.useRealTimers();
-});
 
 describe('the workbench store', () => {
 	it('keys a person by a hash of their id, and gives back the layout and views they stored', async () => {
@@ -32,24 +27,6 @@ describe('the workbench store', () => {
 		expect((await openWorkbenchStore('user:bob', () => storage)).loadLayout().status).toBe(
 			'absent',
 		);
-	});
-
-	it('calls a stored layout it cannot show unreadable, saves nothing over it until a reset', async () => {
-		vi.useFakeTimers();
-		const stored = JSON.stringify({ layout: { root: { tabs: ['gone'], activeTabIndex: 0 } } });
-		const storage = memoryStorage({ 'rask-workbench:local': stored });
-
-		const store = await openWorkbenchStore(null, () => storage);
-		const autosave = new LayoutAutosave(store, 10);
-		expect(autosave.restore().status).toBe('unreadable');
-		autosave.schedule(defaultLayout());
-		await vi.advanceTimersByTimeAsync(50);
-		expect(storage.getItem('rask-workbench:local')).toBe(stored);
-
-		autosave.reset(defaultLayout());
-		expect(JSON.parse(storage.getItem('rask-workbench:local') ?? '')).toEqual({
-			layout: defaultLayout(),
-		});
 	});
 
 	it('works from memory, and says so, where the browser refuses storage', async () => {
@@ -101,23 +78,5 @@ describe('the workbench store', () => {
 		expect(await views.reset()).toBe(true);
 		expect(await views.list()).toEqual({ status: 'ok', views: [] });
 		expect(store.loadLayout()).toEqual({ status: 'ok', layout: defaultLayout() });
-	});
-
-	it('stops saving, and says why, when a save finds the stored document unreadable', async () => {
-		vi.useFakeTimers();
-		const storage = memoryStorage({
-			'rask-workbench:local': JSON.stringify({ layout: defaultLayout() }),
-		});
-		const store = await openWorkbenchStore(null, () => storage);
-		const refused: string[] = [];
-		const autosave = new LayoutAutosave(store, 10, (detail) => refused.push(detail));
-		expect(autosave.restore().status).toBe('ok');
-
-		storage.setItem('rask-workbench:local', '{not json');
-		autosave.schedule({ root: { tabs: ['tables'], activeTabIndex: 0 } });
-		await vi.advanceTimersByTimeAsync(50);
-		expect(autosave.saving).toBe(false);
-		expect(refused).toHaveLength(1);
-		expect(storage.getItem('rask-workbench:local')).toBe('{not json');
 	});
 });

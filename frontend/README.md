@@ -29,11 +29,11 @@ frontend/
     src/lib/upstreams.ts      # where each upstream answers: /api/catalog
     src/lib/api/              # the browser transport (`client.ts`), the /management/v1/me contract and
                               #   the generated OpenAPI types (`generated/`)
-    src/lib/shell/            # the shell every page renders in: the sidebar, the top bar, the bell
-                              #   (`activity-center.svelte`), the account menu and its theme toggle
+    src/lib/shell/            # the shell every page renders in: the sidebar, the top bar, the
+                              #   account menu and its theme toggle
     src/lib/flow/             # the Svelte Flow binding and the project hierarchy (the governance graphs)
-    src/lib/dock/             # the /workbench dock on horizon-layout: panels, layout edits, autosave,
-                              #   named views; `store.ts` keeps them in this browser's localStorage
+    src/lib/dock/             # what the /workbench dock (`@ui-kit/core/dock`) shows: its panels and
+                              #   named views; `store.ts` keeps the layout and the views in this browser's localStorage
     serve.ts        #   the static server the image runs (SPA fallback, /config.json, the CSP header)
     e2e/            #   the Playwright suite (see below)
 ```

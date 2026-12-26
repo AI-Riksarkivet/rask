@@ -5,14 +5,13 @@
 	import { Separator } from '@ui-kit/core/separator';
 	import AppSidebar from './app-sidebar.svelte';
 	import NavbarUser from './navbar-user.svelte';
-	import ActivityCenter from './activity-center.svelte';
 	import SidePane from './side-pane.svelte';
 	import { SidePaneState } from './side-pane-state.svelte.ts';
 	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
 	import { IsMobile, SHELL_COLLAPSE_BREAKPOINT } from '@ui-kit/core/sidebar';
 	import * as Breadcrumb from '@ui-kit/core/breadcrumb';
 	import { enter } from '@ui-kit/core/motion';
-	import type { ActivityFeed, NavUser, PageNav, PagePane } from './nav-config.ts';
+	import type { NavUser, PageNav, PagePane } from './nav-config.ts';
 	import { pathCrumbs, type ShellCrumb } from './breadcrumb.ts';
 
 	// The content fades in when a document loads. `keepVisible` fades the opacity only; with `visibility: hidden` screen
@@ -27,7 +26,6 @@
 		authEnabled = false,
 		pageNav = null,
 		pane = null,
-		activity = null,
 		pages = null,
 		groups = null,
 		trail = null,
@@ -46,8 +44,6 @@
 		pageNav?: PageNav | null;
 		/** Not drawn where the sidebar is a sheet. */
 		pane?: PagePane | null;
-		/** `null` shows no bell. */
-		activity?: ActivityFeed | null;
 		/** The name of each path that has a page. A crumb without one is plain text; `null` links every crumb. */
 		pages?: ReadonlyMap<string, string> | null;
 		/** The names of paths without a page, such as `/admin`. */
@@ -55,7 +51,7 @@
 		/** Replaces the breadcrumb made from the path. */
 		trail?: ShellCrumb[] | null;
 		sidebarHeader?: Snippet | undefined;
-		/** Shown in the top bar, before the bell. */
+		/** Shown in the top bar, before the account menu. */
 		headerActions?: Snippet | undefined;
 		children: Snippet;
 	} = $props();
@@ -177,15 +173,6 @@
 			</Breadcrumb.Root>
 			<div class="ml-auto flex shrink-0 items-center">
 				{@render headerActions?.()}
-				{#if activity}
-					<ActivityCenter
-						entries={activity.entries}
-						unread={activity.unread}
-						onopen={activity.onopen}
-						onclear={activity.onclear}
-						principal={activity.principal}
-					/>
-				{/if}
 				<NavbarUser {user} {authEnabled} {pathname} {onsignout} />
 			</div>
 		</header>

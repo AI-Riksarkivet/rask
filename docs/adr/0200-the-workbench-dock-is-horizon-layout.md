@@ -1,7 +1,7 @@
 # 0200. The workbench's dock is horizon-layout (2026-11-11)
 
-**Status:** accepted, amended by [ADR 0223](0223-the-console-takes-its-design-system-from-the-ui-repository.md) (horizon-layout
-is pinned at 2.0.2 with no patch).
+**Status:** accepted, amended by [ADR 0223](0223-the-console-takes-its-design-system-from-the-ui-repository.md) (the design
+system draws the dock over horizon-layout, which the console pins with no patch).
 
 ## Context
 
@@ -13,8 +13,8 @@ the active tab, so a panel is destroyed when it is hidden, moved, maximized over
 
 ## Decision
 
-- **The workbench's dock is horizon-layout**, pinned exactly. The code around it is the console's own
-  (`frontend/console/src/lib/dock/`).
+- **The workbench's dock is horizon-layout**, pinned exactly, drawn by the design system's `@ui-kit/core/dock`. The panels, the
+  named views and where they are kept are the console's own (`frontend/console/src/lib/dock/`).
 - **A panel keeps nothing in component state that must survive a remount.** Its data lives in a module or a shared read. Its
   scroll position and view state reset.
 - **Saved layouts and named views live in this browser** (owner), in `localStorage` under a digest of the signed-in principal's

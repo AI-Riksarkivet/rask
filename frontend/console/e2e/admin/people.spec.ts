@@ -195,7 +195,7 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 
 	await page.getByRole('button', { name: /^Activity/ }).click();
 	const entry = page
-		.locator('[data-slot="activity-entry"]')
+		.locator('[data-slot="activity-center-entry"]')
 		.filter({ hasText: 'Make Gina Ek admin' });
 	await expect(entry.getByRole('button', { name: `Copy ${GINA}` })).toBeVisible();
 });

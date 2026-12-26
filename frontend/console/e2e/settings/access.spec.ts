@@ -466,7 +466,7 @@ test('a grant that ends by itself sends its condition, and says its window where
 	expect(context).not.toHaveProperty('current_time');
 
 	await page.getByRole('button', { name: /^Activity/ }).click();
-	await expect(page.locator('[data-slot="activity-entry"]').first()).toContainText(
+	await expect(page.locator('[data-slot="activity-center-entry"]').first()).toContainText(
 		/Grant reader on table:acme\$gold\$orders to dana.* for 4h, until/,
 	);
 });

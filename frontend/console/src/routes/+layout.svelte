@@ -2,6 +2,7 @@
 	import '../app.css';
 	import { afterNavigate, onNavigate } from '$app/navigation';
 	import { page } from '$app/state';
+	import { ActivityCenter } from '@ui-kit/core/activity-center';
 	import { appearance } from '@ui-kit/core/appearance';
 	import { APPEARANCE } from '#lib/appearance-options.ts';
 	import { Toaster } from '@ui-kit/core/toast';
@@ -11,7 +12,7 @@
 	import { intoOpenModal } from '#lib/session/into-open-modal.ts';
 	import type { Snippet } from 'svelte';
 	import { auth, expired, login, logout, renew } from '#lib/auth.svelte.ts';
-	import { activity } from '#lib/activity.svelte.ts';
+	import { activity, bellEntry } from '#lib/activity.svelte.ts';
 	import { areaOf, consoleSidebar, GROUP_NAMES, PAGE_NAMES } from '#lib/nav.ts';
 	import { catalogTrail, inCatalog, PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';
 	import { ancestorReads } from '#lib/pages/ancestors.ts';
@@ -96,14 +97,6 @@
 		void logout();
 	};
 
-	const activityFeed = $derived({
-		entries: activity.entries,
-		unread: activity.unread,
-		onopen: () => activity.markRead(),
-		onclear: () => activity.clear(),
-		principal: activityPrincipal,
-	});
-
 	// The page that leaves fades out over the new one, which is kept out of the transition: a page that takes part in one
 	// gets no click until it ends.
 	onNavigate((navigation) => {
@@ -148,12 +141,23 @@
 	<WarehouseTree scope={project} bind:chosen={treeChosen} />
 {/snippet}
 
-{#snippet activityPrincipal(key: string)}
-	<Subject value={key} />
-{/snippet}
-
-{#snippet palette()}
+{#snippet headerActions()}
 	<TablePalette scope={project} />
+	<ActivityCenter
+		entries={activity.entries.map(bellEntry)}
+		unread={activity.unread}
+		description="Your writes in this tab"
+		onopen={() => activity.markRead()}
+		onclear={() => activity.clear()}
+	>
+		{#snippet about({ principals })}
+			{#if principals?.length}
+				<p class="flex flex-wrap gap-1 text-xs">
+					{#each principals as key (key)}<Subject value={key} />{/each}
+				</p>
+			{/if}
+		{/snippet}
+	</ActivityCenter>
 {/snippet}
 
 {#snippet switcher()}
@@ -176,8 +180,7 @@
 		groups={GROUP_NAMES}
 		{trail}
 		sidebarHeader={switcher}
-		headerActions={palette}
-		activity={activityFeed}
+		{headerActions}
 		onsignout={signOut}
 	>
 		{#if auth.ended}

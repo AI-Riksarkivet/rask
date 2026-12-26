@@ -58,9 +58,11 @@ async function answerReads(page: Page): Promise<{ hold: () => void }> {
 	return { hold: () => (held = true) };
 }
 
+/** Where the browser keeps the workbench with sign-in off. */
+const KEY = 'rask-workbench:local';
+
 test.beforeEach(async ({ context }) => {
-	await context.addInitScript(() => {
-		const key = 'rask-workbench:local';
+	await context.addInitScript((key) => {
 		const side = (tab: string) => ({ tabs: [tab], activeTabIndex: 0 });
 		const root = {
 			direction: 'horizontal',
@@ -69,7 +71,7 @@ test.beforeEach(async ({ context }) => {
 		};
 		if (localStorage.getItem(key) === null)
 			localStorage.setItem(key, JSON.stringify({ layout: { root } }));
-	});
+	}, KEY);
 });
 
 const tab = (page: Page, title: string) => page.getByRole('tab', { name: new RegExp(`^${title}`) });
@@ -112,28 +114,33 @@ test('a layout stored with other panels than the first one’s is shown as it wa
 	await expect(page.getByText('11 Nov 2023, 10:00', { exact: true })).toBeVisible();
 });
 
-test('a closed panel is offered by the panel picker and opens again', async ({ page }) => {
+test('a stored layout that cannot be read is said, and nothing is written over it until the reader resets it', async ({
+	page,
+}) => {
+	const unreadable = page.getByText('Your saved layout could not be read');
+	const stored = JSON.stringify({ layout: { root: { tabs: ['gone'], activeTabIndex: 0 } } });
+	const kept = () => page.evaluate((key) => localStorage.getItem(key), KEY);
 	await open(page);
-	await page.getByRole('button', { name: 'Close Events' }).click();
-	await expect(tab(page, 'Events')).toHaveCount(0);
-	await expect(page.getByText('bronze.ingest')).toHaveCount(0);
+	await page.evaluate(([key, value]) => localStorage.setItem(key!, value!), [KEY, stored]);
+	await page.reload();
+	await expect(unreadable).toBeVisible();
 
-	await page.getByRole('button', { name: 'Open a panel' }).click();
-	await page.getByRole('menuitem', { name: 'Events' }).click();
-	await expect(tab(page, 'Events')).toBeVisible();
-	await expect(page.getByText('bronze.ingest')).toBeVisible();
-});
+	// Leaving the page writes a change at once, where changes are saved.
+	await page.getByRole('button', { name: 'Close Versions' }).click();
+	await expect(tab(page, 'Versions')).toHaveCount(0);
+	await page.reload();
+	await expect(unreadable).toBeVisible();
+	await expect(tab(page, 'Versions')).toBeVisible();
+	expect(await kept()).toBe(stored);
 
-test('a panel maximizes over the dock and restores to where it was', async ({ page }) => {
-	await open(page);
-	await page.getByRole('button', { name: 'Maximize Tables' }).click();
-	await expect(page.getByRole('tablist')).toHaveCount(0);
-	await expect(page.getByRole('link', { name: leaf(TABLES[0]), exact: true })).toBeVisible();
-	await expect(page.getByText('bronze.ingest')).toHaveCount(0);
-
-	await page.getByRole('button', { name: 'Restore' }).click();
-	await expect(page.getByRole('tablist')).toHaveCount(2);
-	await expect(page.getByText('bronze.ingest')).toBeVisible();
+	await page.getByRole('button', { name: 'Reset layout' }).click();
+	await expect(unreadable).toHaveCount(0);
+	await page.getByRole('button', { name: 'Close Versions' }).click();
+	await expect(tab(page, 'Versions')).toHaveCount(0);
+	await page.reload();
+	await expect(tab(page, 'Rows')).toBeVisible();
+	await expect(unreadable).toHaveCount(0);
+	await expect(tab(page, 'Versions')).toHaveCount(0);
 });
 
 test('a popped-out panel opens styled in its own window, and comes back when it closes', async ({
@@ -166,49 +173,6 @@ test('a popped-out panel opens styled in its own window, and comes back when it 
 	await popout.close();
 	await expect(tab(page, 'Events')).toBeVisible();
 	expect(refused).toEqual([]);
-});
-
-test('popped-out windows stay open when the dock is left empty, and their panels come back', async ({
-	page,
-	context,
-}) => {
-	// No `page.route`, as in the test above.
-	await page.goto('/workbench');
-	await expect(tab(page, 'Events')).toBeVisible();
-	const popOut = async (title: string) => {
-		const [window] = await Promise.all([
-			context.waitForEvent('page'),
-			page.getByRole('button', { name: `Pop out ${title}` }).click(),
-		]);
-		await expect(window).toHaveTitle(title);
-		return window;
-	};
-	const events = await popOut('Events');
-	const tables = await popOut('Tables');
-	await expect(page.getByText('Every open panel is in its own window.')).toBeVisible();
-	expect(events.isClosed()).toBe(false);
-	expect(tables.isClosed()).toBe(false);
-
-	await events.close();
-	await tables.close();
-	await expect(tab(page, 'Events')).toBeVisible();
-	await expect(tab(page, 'Tables')).toBeVisible();
-});
-
-test('closing the last docked panel leaves a popped-out window open', async ({ page, context }) => {
-	await page.goto('/workbench');
-	await expect(tab(page, 'Events')).toBeVisible();
-	const [events] = await Promise.all([
-		context.waitForEvent('page'),
-		page.getByRole('button', { name: 'Pop out Events' }).click(),
-	]);
-	await expect(events).toHaveTitle('Events');
-	await page.getByRole('button', { name: 'Close Tables' }).click();
-	await expect(tab(page, 'Tables')).toHaveCount(0);
-	expect(events.isClosed()).toBe(false);
-
-	await events.close();
-	await expect(tab(page, 'Events')).toBeVisible();
 });
 
 test('the keyboard alone moves a tab between groups, splits it out again and resizes the split', async ({

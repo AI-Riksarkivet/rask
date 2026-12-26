@@ -5,8 +5,13 @@
  * Signing out does not clear them, so the key holds a hash of the person's id, and of the lakehouse only that table's id
  * may be stored here, never what a read answered. What is stored but cannot be read is not overwritten until the person resets it.
  */
-import type { LayoutConfig } from 'horizon-layout';
-import { readStoredLayout, type LayoutRead } from './layout.ts';
+import {
+	readStoredLayout,
+	type LayoutConfig,
+	type LayoutRead,
+	type LayoutStore,
+} from '@ui-kit/core/dock';
+import { PANEL_IDS } from './panels.ts';
 
 const PREFIX = 'rask-workbench:';
 const ANONYMOUS = `${PREFIX}local`;
@@ -38,7 +43,7 @@ function isView(value: unknown): value is StoredView {
 
 type Read = { readonly doc: Document } | { readonly broken: string };
 
-export class WorkbenchStore {
+export class WorkbenchStore implements LayoutStore {
 	readonly #key: string;
 	readonly #storage: () => Storage;
 	/** What this page last read or wrote, and the only copy while storage is refused. */
@@ -87,7 +92,7 @@ export class WorkbenchStore {
 		const read = this.#read();
 		if ('broken' in read) return { status: 'unreadable', detail: read.broken };
 		if (read.doc.layout === undefined) return { status: 'absent' };
-		return readStoredLayout(read.doc.layout);
+		return readStoredLayout(read.doc.layout, PANEL_IDS);
 	}
 
 	loadViews(): ViewsRead {

@@ -117,8 +117,8 @@ are the console's, and every page keeps them:
 
 The shell every page renders in is the console's own code, `frontend/console/src/lib/shell` (imported as
 `#lib/shell/index.ts`): `AppShell`, `AppError`, the sidebar (`app-sidebar`, `page-nav`), the column beside the page (`side-pane`), the account menu
-(`navbar-user`), the bell (`activity-center`) and the breadcrumb (`breadcrumb.ts`, tested beside it). It is built from
-the library's `sidebar` (with `useSidebar`, `IsMobile` and `SHELL_COLLAPSE_BREAKPOINT`), `dropdown-menu`, `popover`,
+(`navbar-user`) and the breadcrumb (`breadcrumb.ts`, tested beside it). It is built from
+the library's `sidebar` (with `useSidebar`, `IsMobile` and `SHELL_COLLAPSE_BREAKPOINT`), `dropdown-menu`,
 `avatar`, `collapsible` and `separator`. The shell's links are root paths, so oxlint's
 `svelte/no-navigation-without-resolve` is off under `console/src/lib/shell/**` (`frontend/TOOLING.md`).
 
@@ -141,7 +141,7 @@ page's light text (`e2e/projects/project-overview.spec.ts` measures the hierarch
 
 ## Theming the workbench dock — `--hl-*`, zero JavaScript
 
-horizon-layout is headless: every element carries a BEM class from its `baseClass`, and its sheet supplies the
+The dock is the library's (`@ui-kit/core/dock`), over horizon-layout, which is headless: every element carries a BEM class from its `baseClass`, and its sheet supplies the
 structure (split panes, the resizer, drop zones and hints, a floating group, the popout frame) plus a palette of
 `--hl-*` properties. `@ui-kit/core/styles/horizon-layout.css` sets every `--hl-*` on `.horizon-layout` and on a
 popout's root to a token, so the dock follows the theme, mode and accent; the library's `.light` variant is never set.

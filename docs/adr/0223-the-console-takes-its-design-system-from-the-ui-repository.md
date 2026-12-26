@@ -11,7 +11,9 @@ source, for any app that wants the same components and look. A second copy in th
 
 - **The console depends on `@ui-kit/core` at a full commit sha** in `frontend/console/package.json`, never a branch. The console is
   the frontend workspace's one member.
-- **The shell is the console's own code** (`frontend/console/src/lib/shell`), built from the library's components.
+- **The shell is the console's own code** (`frontend/console/src/lib/shell`), built from the library's components. The library
+  draws the bell with its list and the workbench's dock; the console keeps the log and its words, what each panel shows, and where
+  layouts and named views are kept.
 - **The console owns one copy of each of the library's peers**, `bits-ui` with the library's patch among them.
 - **Appearance is the library's**: its Vite plugin serves the boot script, and the console states one set of options.
 - **A change the library needs is made in the ui repository** and reaches the console by moving the pin. rask carries no patch of

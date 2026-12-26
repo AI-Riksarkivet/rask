@@ -1,6 +1,6 @@
 ---
 name: rask-frontend
-description: The console — rask's one SvelteKit 3 + Svelte 5 single-page app in `frontend/` with no backend of its own: its route tree (the console lives inside a project) and its one navigation (the sidebar, the project switcher and the warehouse tree), browser sign-in (OIDC + PKCE against Dex, tokens in memory, `/config.json`, the CSP `serve.ts` sends), the browser data layer (`reads.svelte.ts`, `*.api.ts`, the bearer provider, same-origin `/api/*` per service), the bell (the reader's own activity log), the `/workbench` dock (horizon-layout), and the gates (oxlint/oxfmt, svelte-check, vitest, the Playwright suite behind `e2e/edge.ts` and a mock issuer). Use when touching any `.svelte` or `frontend/` file, `#lib/api`, `#lib/flow` or `#lib/dock`; when adding a route, a page, a read or write, or a frontend dependency; when wiring nav or a guard; when building a dock or panel; when the bell lists a write wrongly or not at all; or when sign-in loops, a call 401s/404s from the browser, the CSP blocks something, or a frontend gate fails.
+description: The console — rask's one SvelteKit 3 + Svelte 5 single-page app in `frontend/` with no backend of its own: its route tree (the console lives inside a project) and its one navigation (the sidebar, the project switcher and the warehouse tree), browser sign-in (OIDC + PKCE against Dex, tokens in memory, `/config.json`, the CSP `serve.ts` sends), the browser data layer (`reads.svelte.ts`, `*.api.ts`, the bearer provider, same-origin `/api/*` per service), the bell (the reader's own activity log), the `/workbench` dock (`@ui-kit/core/dock`), and the gates (oxlint/oxfmt, svelte-check, vitest, the Playwright suite behind `e2e/edge.ts` and a mock issuer). Use when touching any `.svelte` or `frontend/` file, `#lib/api`, `#lib/flow` or `#lib/dock`; when adding a route, a page, a read or write, or a frontend dependency; when wiring nav or a guard; when building a dock or panel; when the bell lists a write wrongly or not at all; or when sign-in loops, a call 401s/404s from the browser, the CSP blocks something, or a frontend gate fails.
 ---
 
 # rask frontend — the console
@@ -16,7 +16,7 @@ The workspace has **one member**, the console (`workspaces = ["console"]`, ADR 0
 `console/package.json`; its `exports` name its `src/`, so the console compiles it from source and nothing builds
 first. A component is changed in that repository and reaches the console by moving the pin, never by a patch here. Code
 with one consumer lives in that consumer: the console's shell is `#lib/shell`, its API client `#lib/api`, its graph
-views `#lib/flow`, its dock `#lib/dock`.
+views `#lib/flow`, its workbench's panels and named views `#lib/dock`.
 
 Styling and component authoring live in **`rask-styling`**. Svelte 5 and SvelteKit idioms live in `svelte-skills:*`
 and the `svelte` MCP. This skill is the plane above them: the app, its data, its sign-in, its gates.
@@ -453,12 +453,12 @@ a thrown error (a schema refusal included), which is recorded and re-thrown. Rea
 renders on its own page. The log lives in `sessionStorage` under the signed-in principal, in memory when storage is
 unavailable (every access in try/catch), at most 100 entries and none older than 24 h, and `activity.forget()` clears
 it at sign-out. Not `localStorage`: the next person on the same browser profile would find it. Nothing in it is read
-from or sent to a service. The bell and its panel are `#lib/shell/activity-center.svelte`, fed through props and
-callbacks (the shell imports none of the console's data): the badge counts entries since the panel was last opened, and
-the panel lists newest first, grouped by day, and can clear the log.
+from or sent to a service. The bell and its list are the design system's `@ui-kit/core/activity-center`, which the root layout puts in the
+shell's `headerActions`; `bellEntry` gives it each entry with its outcome and our words for it: 0 and a 5xx are "Not
+confirmed", and a success is its mark alone, with "Succeeded" for a screen reader.
 
 **A principal is shown by its name, with its key behind a copy control** (`#lib/access/identity`'s `Subject`, used
-wherever the console shows one, the bell included through the feed's `principal` snippet). A stored subject is first
+wherever the console shows one, the bell included through its `about` snippet). A stored subject is first
 read as its principal key (`#lib/access/principal.ts`'s `principalKey`: `user:` dropped and the id percent-decoded, a
 userset as written), the form every access door takes back and what the copy control writes. A machine's name is read off
 its key with no lookup (`kubernetes~system:serviceaccount:<ns>:<name>` is `<name>`, `<idp>-client~<client>` is
@@ -499,7 +499,8 @@ before the answer comes, so move the reader on only from the page they asked on 
 
 **A moment in a sentence, in a table's versions and in a trash list is `#lib/Moment.svelte`**: `22 Dec, 03:14` in the
 reader's time zone, with the year where it is not this one, and the whole moment in its title. Under a heading that says
-the day (the bell, Events, Activity) it is `<Moment at clock />`: `14:03`. The lists of tables, warehouses and commits print
+the day (Events, Activity) it is `<Moment at clock />`: `14:03`; the bell's times are the design system's, in the
+browser's locale. The lists of tables, warehouses and commits print
 it whole, `YYYY-MM-DD HH:mm:ss UTC+01:00` (`@ui-kit/core/utils`' `formatZoned`).
 
 **What happened is one list, `#lib/changes/`**, on Events, a project's Activity and the Overview's newest five lines.
@@ -526,19 +527,22 @@ page to say, and the feed polls again, ending only on a 403. It polls only while
 another reader's pages read on mount and after their own writes. A timer is right only when nothing publishes the change (a liveness probe)
 or time itself is the change (a countdown).
 
-## The workbench — `horizon-layout`
+## The workbench — `@ui-kit/core/dock`
 
-The dock lives at `/workbench` (`#lib/dock/`, ADR 0200) on **horizon-layout** (pinned exactly in the console's
-`package.json`): headless, Svelte 5, MIT, with keyboard control built in (the tab list takes arrows, Shift/Ctrl/Alt
-moves and splits; the resizer is a focusable `separator`, the window-splitter pattern). Its tab list points at the
-active tab with `aria-activedescendant` and owns its tabs by `aria-owns`, so the tabs are not the list's DOM descendants
-(`e2e/workbench/dock.spec.ts` reads the owned ids), and after a keyboard move or split the focus goes to the tab list
-of the group the tab landed in. Five panels: `RowsPanel`, `VersionsPanel` and `LineagePanel` draw the table page's own components for the table in `?table=` (`TablePanel.svelte` reads it; `?version=` chosen in Versions is what Rows shows), and are the first layout; closed at first are `EventsPanel` (the catalog's commit feed through the workbench's
-one `EventFeed`, `#lib/dock/bench.svelte.ts`) and `TablesPanel` (the very registry a project's Tables page renders, the first tables of every project). A panel
-RENDERS THE PAGE'S COMPONENT: it is not a smaller re-implementation. `Dock.svelte` adds what the library leaves to its
-host, from `@ui-kit/core` components: a close button on each tab (`tabControls`), and per group (`tabgroupControls`) the panel
-picker for closed panels, maximize (with a Restore bar above the dock while one is maximized) and pop out. There are no
-floating groups and no context menu.
+`/workbench` draws its panels in the design system's `Dock` (ADR 0200, ADR 0223), over **horizon-layout** (pinned exactly in
+the console's `package.json`, within the design system's peer range): the library closes, opens, maximizes, pops out and docks
+back where a panel stood, and has keyboard control built in (the tab list takes arrows, Shift/Ctrl/Alt moves and splits; the
+resizer is a focusable `separator`). Its tab list points at the active tab with `aria-activedescendant` and owns its tabs by
+`aria-owns`, so the tabs are not the list's DOM descendants (`e2e/workbench/dock.spec.ts` reads the owned ids). The page
+(`routes/workbench/+page.svelte`) binds one `Arranged`, names each panel, and passes `onfollow`, so that the page follows a link
+clicked in a panel's own window. `#lib/dock` holds what is the console's: the panel ids and the first layout (`panels.ts`), what
+the panels show (`panels/`), what they share (`bench.svelte.ts`), and the named views and their store.
+
+Five panels: `RowsPanel`, `VersionsPanel` and `LineagePanel` draw the table page's own components for the table in `?table=`
+(`TablePanel.svelte` reads it; `?version=` chosen in Versions is what Rows shows), and are the first layout; closed at first are
+`EventsPanel` (the catalog's commit feed through the workbench's one `EventFeed`, `#lib/dock/bench.svelte.ts`) and `TablesPanel`
+(the very registry a project's Tables page renders, the first tables of every project). A panel RENDERS THE PAGE'S COMPONENT: it
+is not a smaller re-implementation. A new panel is an id in `PANEL_IDS` and its entry in the page's `PANELS`.
 
 **Four invariants.** Break any and the dock is wrong:
 
@@ -552,10 +556,10 @@ floating groups and no context menu.
    properties onto that window, so the theme, mode and accent follow. A bits-ui overlay portals to the page's document unless the panel
    sets another: `TablePanel` gives a layer in its own window through `BitsConfig`. Bits UI gives the focus back in the
    page's own window alone, so an overlay whose focus must come back names its own `onCloseAutoFocus`.
-3. **The layout is one value.** The page binds one `LayoutConfig`; every control writes a new value through
-   `#lib/dock/layout.ts`, and a stored layout is read with `parseLayoutConfig` then `validateConfig` (`readStoredLayout`).
+3. **The arrangement is one value.** The page binds one `Arranged`; what is stored, or saved as a view, is `homeOf` of it, a
+   popped-out panel docked where it stood. A stored layout is read with the library's `readStoredLayout` against `PANEL_IDS`.
    Its three outcomes are `ok` / `absent` / **`unreadable`**, which shows the default with a notice and refuses every
-   save (`autosave.ts`, `views.svelte.ts`) until the person presses Reset layout, so nothing is written over a layout
+   save (the library's `LayoutAutosave`, `views.svelte.ts`) until the person presses Reset layout, so nothing is written over a layout
    that exists and could not be read. Where layouts and named views are kept is decided in `#lib/dock/store.ts` alone:
    this browser's `localStorage`, one key per person (`rask-workbench:` and the SHA-256 of the principal's id), holding
    the layout, the views and the last table's id and nothing else; memory where storage is refused, said in one line. Sign-out keeps them

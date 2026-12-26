@@ -21,13 +21,13 @@
         "@dagrejs/dagre": "^3.1.5",
         "@lucide/svelte": "^1.72.0",
         "@tailwindcss/vite": "^4.3.5",
-        "@ui-kit/core": "github:AI-Riksarkivet/ui#0aa5fd53e8e2fc47687ef1092044483ef2e34ea0",
+        "@ui-kit/core": "github:AI-Riksarkivet/ui#1baa2c651ed3abe869d80efc41a3f8185c756ec5",
         "@xyflow/svelte": "^1.7.1",
         "apache-arrow": "^21.2.0",
         "bits-ui": "2.18.1",
         "d3-scale": "4.0.3",
         "gsap": "^3.15.1",
-        "horizon-layout": "2.0.2",
+        "horizon-layout": "2.1.1",
         "oidc-client-ts": "^3.5.0",
         "svelte-sonner": "^1.2.3",
         "tailwindcss": "^4.3.5",
@@ -403,7 +403,7 @@
 
     "@types/node": ["@types/node@26.6.6", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-MzQj+8Kx3XI40OmUAE6Qoh58ZMNstNNMwn2nfd3qWsfe7nDNSqJNzes4njhz6AHwrSHOffSLwXU6yb474Q4aog=="],
 
-    "@ui-kit/core": ["@ui-kit/core@github:AI-Riksarkivet/ui#0aa5fd5", { "dependencies": { "@fontsource/ibm-plex-mono": "^5.2.7", "@fontsource/ibm-plex-sans": "^5.2.8", "@lucide/svelte": "^1.27.0", "@tanstack/table-core": "^8.21.3", "clsx": "^2.1.1", "tailwind-merge": "^3.6.0", "tailwind-variants": "^3.2.2", "tw-animate-css": "^1.4.0" }, "peerDependencies": { "@internationalized/date": "^3.8.1", "bits-ui": "^2.18.1", "gsap": "^3.15.0", "svelte": "^5.56.8", "svelte-sonner": "^1.2.3", "tailwindcss": "^4.3.3", "vite": "^8.3.8" }, "optionalPeers": ["gsap", "svelte-sonner"] }, "AI-Riksarkivet-ui-0aa5fd5", "sha512-UR/Nj7dXbl+QzYtUGora5TMCvhWKwILUs6g5JzNET1Uwe7m4HO1922Bm9nm8RtF+fW5NKDcGMFww9ljNquvrLQ=="],
+    "@ui-kit/core": ["@ui-kit/core@github:AI-Riksarkivet/ui#1baa2c6", { "dependencies": { "@fontsource/ibm-plex-mono": "^5.2.7", "@fontsource/ibm-plex-sans": "^5.2.8", "@lucide/svelte": "^1.27.0", "@tanstack/table-core": "^8.21.3", "clsx": "^2.1.1", "tailwind-merge": "^3.6.0", "tailwind-variants": "^3.2.2", "tw-animate-css": "^1.4.0" }, "peerDependencies": { "@internationalized/date": "^3.8.1", "bits-ui": "^2.18.1", "gsap": "^3.15.0", "horizon-layout": "~2.1.1", "svelte": "^5.56.8", "svelte-sonner": "^1.2.3", "tailwindcss": "^4.3.3", "vite": "^8.3.8" }, "optionalPeers": ["gsap", "horizon-layout", "svelte-sonner"] }, "AI-Riksarkivet-ui-1baa2c6", "sha512-/17qr1d+Av4Dfta8/wA12VkVdHILyoAQG+5U4HfefBtu97EzUmnXKzxCBPHceCLRgxGMMDIdfbTrrzgF2eFtNw=="],
 
     "@vitest/mocker": ["@vitest/mocker@5.1.0", "", { "dependencies": { "@jridgewell/trace-mapping": "0.3.31", "@vitest/spy": "5.1.0", "estree-walker": "^3.0.3", "magic-string": "^1.4.3" }, "peerDependencies": { "msw": "^2.4.9 || ^3.0.0", "vite": "^6.0.0 || ^7.0.0 || ^8.0.0" }, "optionalPeers": ["msw", "vite"] }, "sha512-5umB9/jlWcqVS6fsrFmv5Gdnpu6wAUio/lEOwAmvB7v+lFo/IW2B9FhAD0p19GCULTgMzLCdUmuCDCnAzWgppQ=="],
 
@@ -519,7 +519,7 @@
 
     "gsap": ["gsap@3.15.1", "", {}, "sha512-63yjWRFWj3QRP1UOuD8kcidCcy3nxb1mMRpwHr/xJRvPfm9GtWOXFAYUiL0ro1fgPq2nY53LR+98pAgy9BumBg=="],
 
-    "horizon-layout": ["horizon-layout@2.0.2", "", { "peerDependencies": { "svelte": "^5.29.0" } }, "sha512-arYRkkW/Ppr9SNv99YFOW6Vt1bdsMvDFStz/WYVHu1whv6qhFv2YJeCR6uc1x5Ce07329hNUzrcy7Kbtz/ecWA=="],
+    "horizon-layout": ["horizon-layout@2.1.1", "", { "peerDependencies": { "svelte": "^5.29.0" } }, "sha512-7421qTFMGmtLes3re658HEKyXGCtwgnkFr96jcZZgTC3lo/p8GjdJDZ8DZW20tbyznSFbZkawSU4L59Fbxg1Cw=="],
 
     "https-proxy-agent": ["https-proxy-agent@7.0.6", "", { "dependencies": { "agent-base": "^7.1.2", "debug": "4" } }, "sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw=="],
 

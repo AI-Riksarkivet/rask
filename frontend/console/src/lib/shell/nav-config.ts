@@ -4,29 +4,6 @@ import type { Snippet } from 'svelte';
 /** Every Lucide icon has this type. */
 export type IconComponent = typeof Database;
 
-/** A write the reader made and how it ended. `status` is 0 when the service could not be reached and `null` when the
- *  write failed before any answer. */
-export type ActivityEntryLike = {
-	id: string;
-	label: string;
-	at: number;
-	/** The principal keys that the label names. */
-	principals?: readonly string[];
-} & ({ ok: true } | { ok: false; status: number | null; detail: string });
-
-/** What the bell shows. */
-export type ActivityFeed = {
-	/** Newest first. */
-	entries: readonly ActivityEntryLike[];
-	/** How many entries were added since the panel was last opened. */
-	unread: number;
-	/** Must mark every entry as seen. */
-	onopen?: () => void;
-	onclear?: () => void;
-	/** Draws a principal key. */
-	principal?: Snippet<[string]>;
-};
-
 /** A row of the sidebar. */
 export type PageNavLeaf = {
 	title: string;

@@ -4,8 +4,8 @@
  * Changes to the layout never change the active view: they are autosaved as the live layout, and the view is
  * overwritten only by `save`.
  */
-import type { LayoutConfig } from 'horizon-layout';
-import { readStoredLayout, type LayoutRead } from './layout.ts';
+import { readStoredLayout, type LayoutConfig, type LayoutRead } from '@ui-kit/core/dock';
+import { PANEL_IDS } from './panels.ts';
 import type { StoredView, ViewsStore } from './store.ts';
 
 /** JSON with sorted keys, because the dock and the storage may list the same layout's keys in different orders. */
@@ -120,7 +120,7 @@ export class DockViews {
 	select(id: string): LayoutRead {
 		const view = this.#views.find((v) => v.id === id);
 		if (view === undefined) return { status: 'absent' };
-		return readStoredLayout(view.layout);
+		return readStoredLayout(view.layout, PANEL_IDS);
 	}
 
 	/** Marks a view as active, once its layout is on screen. */
