@@ -625,7 +625,7 @@ e2e-container-deletes: ## A recoverable namespace cascade and its undrop, vs a d
 # ---- one target per e2e suite marker -----------------------------------------
 # Each needs a deployed release and fails without its variables. A suite's marker, its target and its E2E_SUITES entry go
 # together. This .PHONY must follow the assignment, because make expands prerequisites as it reads them.
-E2E_SUITES = byo-branch byo-erasure byo-pipeline cas chaos compaction edge load observability phase1 soak
+E2E_SUITES = byo-branch byo-erasure byo-pipeline cas chaos cleanup compaction edge load observability phase1 soak
 .PHONY: $(addprefix e2e-,$(E2E_SUITES))
 
 e2e-byo-branch:     ## A stock client commits on a branch with a vended credential, and main is unchanged
@@ -650,11 +650,18 @@ e2e-chaos:          ## Outage drills: each takes one dependency of the live rele
 	@test -n "$(LANCE_E2E_NATS_URL)" || { echo "  !! e2e-chaos needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_S3, and kubectl on the release's cluster"; exit 1; }
 	@test -n "$(LANCE_E2E_S3)" || { echo "  !! e2e-chaos needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_S3, and kubectl on the release's cluster"; exit 1; }
 	LANCE_E2E_CATALOG_URL=$(LANCE_E2E_CATALOG_URL) LANCE_E2E_DEX=$(LANCE_E2E_DEX) LANCE_E2E_NATS_URL=$(LANCE_E2E_NATS_URL) LANCE_E2E_S3=$(LANCE_E2E_S3) uv run pytest tests/e2e-py -m chaos -v --require-live --chaos
-e2e-compaction:     ## The deployed maintenance worker's pass over a table after a commit
-	@test -n "$(LANCE_E2E_CATALOG_URL)" || { echo "  !! e2e-compaction needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_CREDENTIALS"; exit 1; }
-	@test -n "$(LANCE_E2E_DEX)" || { echo "  !! e2e-compaction needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_CREDENTIALS"; exit 1; }
-	@test -n "$(LANCE_E2E_CREDENTIALS)" || { echo "  !! e2e-compaction needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_CREDENTIALS"; exit 1; }
-	LANCE_E2E_CATALOG_URL=$(LANCE_E2E_CATALOG_URL) LANCE_E2E_DEX=$(LANCE_E2E_DEX) LANCE_E2E_CREDENTIALS=$(LANCE_E2E_CREDENTIALS) uv run pytest tests/e2e-py -m compaction -v --require-live
+e2e-cleanup:        ## Maintenance's removal of a table's old versions and the event it leaves, which waits fifteen minutes for them to stop being readable
+	@test -n "$(LANCE_E2E_CATALOG_URL)" || { echo "  !! e2e-cleanup needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_GREPTIME_URL"; exit 1; }
+	@test -n "$(LANCE_E2E_DEX)" || { echo "  !! e2e-cleanup needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_GREPTIME_URL"; exit 1; }
+	@test -n "$(LANCE_E2E_NATS_URL)" || { echo "  !! e2e-cleanup needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_GREPTIME_URL"; exit 1; }
+	@test -n "$(LANCE_E2E_GREPTIME_URL)" || { echo "  !! e2e-cleanup needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_GREPTIME_URL"; exit 1; }
+	LANCE_E2E_CATALOG_URL=$(LANCE_E2E_CATALOG_URL) LANCE_E2E_DEX=$(LANCE_E2E_DEX) LANCE_E2E_NATS_URL=$(LANCE_E2E_NATS_URL) LANCE_E2E_GREPTIME_URL=$(LANCE_E2E_GREPTIME_URL) uv run pytest tests/e2e-py -m cleanup -v --require-live
+e2e-compaction:     ## The deployed maintenance worker's pass over a table after a commit, and what the owner's compaction of it leaves
+	@test -n "$(LANCE_E2E_CATALOG_URL)" || { echo "  !! e2e-compaction needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_CREDENTIALS"; exit 1; }
+	@test -n "$(LANCE_E2E_DEX)" || { echo "  !! e2e-compaction needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_CREDENTIALS"; exit 1; }
+	@test -n "$(LANCE_E2E_NATS_URL)" || { echo "  !! e2e-compaction needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_CREDENTIALS"; exit 1; }
+	@test -n "$(LANCE_E2E_CREDENTIALS)" || { echo "  !! e2e-compaction needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, LANCE_E2E_NATS_URL, LANCE_E2E_CREDENTIALS"; exit 1; }
+	LANCE_E2E_CATALOG_URL=$(LANCE_E2E_CATALOG_URL) LANCE_E2E_DEX=$(LANCE_E2E_DEX) LANCE_E2E_NATS_URL=$(LANCE_E2E_NATS_URL) LANCE_E2E_CREDENTIALS=$(LANCE_E2E_CREDENTIALS) uv run pytest tests/e2e-py -m compaction -v --require-live
 # `--dist loadfile` keeps a file's tests on one worker. Some files share process-wide state between their tests, such as
 # the `lance.audit` logger.
 check-fast: $(OPENFGA_BIN) $(POSTGRES_STAMP) $(OPENBAO_BIN) ## The root unit, chart and integration tests in parallel

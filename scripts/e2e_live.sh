@@ -207,7 +207,7 @@ else
   printf '   the catalog admits %s data base(s), so the multibase fan-out leg is left out of the default selection\n' "${#DATA_BASES[@]}"
 fi
 
-# `--require-live` fails the run on a skip. The two markers left out each run in a Dagger lane of their own (`nats-auth`,
-# `rustfs-provisioning`).
-[ "$#" -gt 0 ] || set -- -m "e2e and not nats_auth and not rustfs_provisioning" "${NOT_SERVED[@]}"
+# `--require-live` fails the run on a skip. Three markers are left out: `nats_auth` and `rustfs_provisioning` each run in a
+# Dagger lane of their own, and `cleanup` waits fifteen minutes for a superseded version to stop being readable (`-m cleanup`).
+[ "$#" -gt 0 ] || set -- -m "e2e and not nats_auth and not rustfs_provisioning and not cleanup" "${NOT_SERVED[@]}"
 PYTHONPATH=services uv run pytest "${ROOT[@]}" "$@" -v --require-live

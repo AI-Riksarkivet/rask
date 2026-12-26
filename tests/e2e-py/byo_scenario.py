@@ -136,6 +136,14 @@ def due_record_at(identity: Identity, table_uuid: str, *, version: int) -> dict[
     return record
 
 
+def due_record_once_cleared(identity: Identity, table_uuid: str) -> dict[str, Any] | None:
+    """`None` once a pass has taken the table off the due list, or the record that still stands after `COMMIT_PASS_SECONDS`."""
+    deadline = time.monotonic() + COMMIT_PASS_SECONDS
+    while (record := _due_record(identity, table_uuid)) is not None and time.monotonic() < deadline:
+        time.sleep(5)
+    return record
+
+
 def end_tenant(name: str, *, kind: tenants.Kind = "project") -> list[str]:
     """End the tenant or warehouse `name` as the estate admin, signed in again for it; what failed."""
     try:

@@ -6,12 +6,9 @@ head, so an event missing from such a read was left out by the feed, and is no d
 
 import copy
 import json
-import os
 import time
 import uuid
 from collections import Counter
-from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 import bus
@@ -19,32 +16,18 @@ import byo_scenario as scenario
 import pytest
 from bus import BusMessage
 from byo_scenario import Identity, ScenarioRun, Tenant
-from commit_feed import head, lance_facet, lineage_event, read_forward, written
+from commit_feed import head, lance_facet, lineage_event, read_forward
 from correctness import feed_of, uuids_of
-from jsonschema import Draft202012Validator, FormatChecker
+from event_contract import CATALOG_SIGNER, commit_of, envelope_errors, facets_of, lineage_errors, stamp_of, tables_of, uuids_named
 from pydantic import BaseModel, ValidationError
-from referencing import Registry, Resource
-from referencing.jsonschema import DRAFT202012
 
-from lakehouse.events.control_events import CatalogControlEvent, control_signer_role
-from lakehouse.events.lineage_events import dataset_uuids, event_identity
+from lakehouse.events.control_events import CatalogControlEvent
+from lakehouse.events.lineage_events import event_identity
 from lakehouse.governed.fga_ids import user_object
-from tests.unit.rask_facets import rask_facet_errors
 
-
-RELEASE = os.environ.get("LANCE_E2E_RELEASE", "rask")
-RELEASE_NAMESPACE = os.environ.get("LANCE_E2E_RELEASE_NAMESPACE", "default")
-#: The identity the catalog signs as: its ServiceAccount, as the cluster's issuer names it.
-CATALOG_SIGNER = f"kubernetes~system:serviceaccount:{RELEASE_NAMESPACE}:{RELEASE}-sa-catalog"
 
 LINEAGE_TOPIC = "lineage.events.v1"
 CONTROL_TOPIC = "catalog.control.v1"
-
-_REPO = Path(__file__).resolve().parents[2]
-_OPENLINEAGE: dict[str, Any] = json.loads((_REPO / "spec" / "openlineage" / "openlineage.io" / "spec" / "2-0-2" / "OpenLineage.json").read_text())
-_SIGNATURE_FACET: dict[str, Any] = json.loads((_REPO / "spec" / "facets" / "rask" / "RaskSignatureRunFacet.json").read_text())
-#: The facet schema refers to OpenLineage's `RunFacet` by its published URL, which this resolves to the copy in `spec/`.
-_REGISTRY: Registry[Any] = Registry().with_resource(_OPENLINEAGE["$id"], Resource.from_contents(_OPENLINEAGE, default_specification=DRAFT202012))
 
 pytestmark = [
     pytest.mark.e2e,
@@ -90,89 +73,6 @@ def _kept_by_the_catalog(admin: Identity, *, forged: str, marker: str) -> list[s
         time.sleep(2)
 
 
-def _facets(event: dict[str, Any]) -> dict[str, Any]:
-    """The facets that hold the author and the signature: the run's on a RunEvent, the dataset's on a DatasetEvent."""
-    carrier = event.get("run") if "run" in event else event.get("dataset")
-    facets = carrier.get("facets") if isinstance(carrier, dict) else None
-    return facets if isinstance(facets, dict) else {}
-
-
-def _tables_of(event: dict[str, Any]) -> set[str]:
-    """The tables an OpenLineage event says it wrote."""
-    names = (dataset.get("name") for dataset in written(event))
-    return {name for name in names if isinstance(name, str)}
-
-
-def _uuids_named(event: dict[str, Any]) -> dict[str, str | None]:
-    """Each table an OpenLineage event says it wrote, with the uuid the event gives for it."""
-    return {str(dataset.get("name")): dataset_uuids(dataset).table_uuid for dataset in written(event)}
-
-
-def _commit(row: dict[str, Any]) -> tuple[str, str, int | None]:
-    """`(table, operation, version)` of a feed row. A change that commits no data names no version."""
-    facet = lance_facet(row)
-    return (str(written(lineage_event(row))[0]["name"]), str(facet.get("operation")), facet.get("version"))
-
-
-def _openlineage_errors(event: dict[str, Any]) -> list[str]:
-    definition = "RunEvent" if "run" in event else "DatasetEvent"
-    root = {"$ref": f"#/$defs/{definition}", "$defs": _OPENLINEAGE["$defs"], "$id": _OPENLINEAGE["$id"]}
-    return [f"{definition}: {error.message}" for error in Draft202012Validator(root, format_checker=FormatChecker()).iter_errors(event)]
-
-
-def _signature_facet_errors(event: dict[str, Any]) -> list[str]:
-    validator = Draft202012Validator(_SIGNATURE_FACET, registry=_REGISTRY, format_checker=FormatChecker())
-    return [f"rask_signature: {error.message}" for error in validator.iter_errors(_facets(event))]
-
-
-def _instant(text: object) -> datetime | None:
-    try:
-        return datetime.fromisoformat(str(text))
-    except ValueError:
-        return None
-
-
-def _envelope_of(event: dict[str, Any]) -> dict[str, Any]:
-    """The CloudEvent attributes that `docs/COMMIT-EVENTS.md` § The envelope on the bus gives for `event`."""
-    if "action" in event:
-        return {
-            "id": event["event_id"],
-            "source": f"rask/{control_signer_role(event['action'])}",
-            "type": f"rask.catalog.control.{event['action']}.v1",
-            "subject": event["object_id"] or None,
-            "time": _instant(event["occurred_at"]),
-        }
-    state = event.get("eventType", "COMPLETE")
-    datasets = written(event)
-    uuid = dataset_uuids(datasets[0]).table_uuid if len(datasets) == 1 else None
-    return {
-        "id": f"{event_identity(event)}@{state}",
-        "source": event["producer"],
-        "type": f"rask.lineage.run.{state.lower()}.v1" if "run" in event else "rask.lineage.dataset.v1",
-        "subject": f"table:{uuid}" if uuid else None,
-        "time": _instant(event["eventTime"]),
-        "dataschema": event["schemaURL"],
-    }
-
-
-#: The attributes an envelope may carry beside the contract's: its trace context.
-_TRACE_ATTRIBUTES = frozenset({"traceparent", "tracestate"})
-
-
-def _envelope_errors(message: BusMessage) -> list[str]:
-    """How the stored message differs from the envelope its contract gives, in attributes, content type and message id."""
-    carried = message.envelope | {"time": _instant(message.envelope.get("time"))}
-    expected = _envelope_of(message.event) | {"specversion": "1.0", "datacontenttype": "application/json"}
-    errors = [f"{name} is {carried.get(name)!r}, not {value!r}" for name, value in expected.items() if carried.get(name) != value]
-    if added := sorted(set(carried) - set(expected) - {"data"} - _TRACE_ATTRIBUTES):
-        errors.append(f"carries {added}, which the envelope's contract does not write")
-    if message.headers.get("Content-Type") != "application/cloudevents+json":
-        errors.append(f"stored as {message.headers.get('Content-Type')!r}, not as a structured CloudEvent")
-    if message.headers.get("Nats-Msg-Id") != carried.get("id"):
-        errors.append(f"stored under Nats-Msg-Id {message.headers.get('Nats-Msg-Id')!r}, not its id {carried.get('id')!r}")
-    return errors
-
-
 def _forged(message: BusMessage, event: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """`message`'s envelope carrying `event` under a new id, and that id."""
     envelope_id = str(uuid.uuid4())
@@ -206,7 +106,7 @@ def _grants_to(captured: Captured, person: Identity) -> list[BusMessage]:
 @pytest.fixture(scope="module")
 def captured(byo_tenant: Tenant, byo_run: ScenarioRun) -> Captured:
     tables = {byo_run.raw_table, byo_run.cleaned_table}
-    lineage = [message for message in bus.messages_since("LINEAGE", byo_tenant.created_at) if _tables_of(message.event) & tables]
+    lineage = [message for message in bus.messages_since("LINEAGE", byo_tenant.created_at) if tables_of(message.event) & tables]
     control = [message for message in bus.messages_since("CATALOG_CONTROL", byo_tenant.created_at) if _of_the_scenario(byo_tenant, _named(message.event))]
     return Captured(feed=feed_of(byo_tenant.pipeline, byo_run), lineage=lineage, control=control)
 
@@ -218,7 +118,7 @@ def redelivery(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> 
     It is sent without a `Nats-Msg-Id`, on which the stream would drop it as a duplicate.
     """
     pipeline = byo_tenant.pipeline
-    insert = [row for row in captured.feed if _commit(row) == (byo_run.cleaned_table, "insert", 2)]
+    insert = [row for row in captured.feed if commit_of(row) == (byo_run.cleaned_table, "insert", 2)]
     assert len(insert) == 1, f"the feed holds {len(insert)} rows for cleaned's insert"
     identity = event_identity(lineage_event(insert[0]))
     stored = [message for message in captured.lineage if event_identity(message.event) == identity]
@@ -242,7 +142,7 @@ def forgeries(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> F
     insert = [
         message
         for message in captured.lineage
-        if _tables_of(message.event) == {byo_run.cleaned_table} and _facets(message.event).get("rask_lance", {}).get("operation") == "insert"
+        if tables_of(message.event) == {byo_run.cleaned_table} and facets_of(message.event).get("rask_lance", {}).get("operation") == "insert"
     ]
     grant = next((message for message in _grants_to(captured, pipeline) if _named(message.event) == byo_tenant.raw), None)
     assert insert and grant, "the capture holds no cleaned insert or no grant to the pipeline to forge"
@@ -273,17 +173,13 @@ def forgeries(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> F
 def test_every_event_is_the_shape_its_contract_writes(captured: Captured) -> None:
     published = [(f"bus {message.stream} #{message.seq}", message.event) for message in captured.lineage]
     served = [(f"feed #{row['seq']}", lineage_event(row)) for row in captured.feed]
-    errors = [
-        f"{where}: {error}"
-        for where, event in published + served
-        for error in _openlineage_errors(event) + _signature_facet_errors(event) + rask_facet_errors(event)
-    ]
+    errors = [f"{where}: {error}" for where, event in published + served for error in lineage_errors(event)]
     for message in captured.control:
         try:
             CatalogControlEvent.model_validate_json(json.dumps(message.event), strict=True)
         except ValidationError as exc:
             errors.append(f"bus {message.stream} #{message.seq}: {exc}")
-    errors += [f"bus {message.stream} #{message.seq}: {error}" for message in captured.lineage + captured.control for error in _envelope_errors(message)]
+    errors += [f"bus {message.stream} #{message.seq}: {error}" for message in captured.lineage + captured.control for error in envelope_errors(message)]
 
     assert published and served and captured.control, "the capture holds no event to judge"
     assert errors == []
@@ -294,18 +190,8 @@ def test_the_catalog_announced_each_event_as_the_person_who_called_its_door(capt
     pipeline = byo_tenant.pipeline.principal
     people = {f"user:{identity.principal}" for identity in (byo_tenant.admin, byo_tenant.pipeline, byo_tenant.consumer)}
 
-    def stamp(event: dict[str, Any], project: object) -> dict[str, object]:
-        facets = _facets(event)
-        signature = facets.get("rask_signature") or {}
-        return {
-            "author": (facets.get("rask_author") or {}).get("sub"),
-            "project": project,
-            "signer": signature.get("identity"),
-            "for": signature.get("onBehalfOf"),
-        }
-
-    expected = {"author": pipeline, "project": byo_tenant.project, "signer": CATALOG_SIGNER, "for": pipeline}
-    recorded = {row["seq"]: stamp(lineage_event(row), lance_facet(row).get("project")) for row in captured.feed}
+    expected = {"author": pipeline, "signer": CATALOG_SIGNER, "for": pipeline, "project": byo_tenant.project}
+    recorded = {row["seq"]: stamp_of(lineage_event(row)) | {"project": lance_facet(row).get("project")} for row in captured.feed}
     announced = {
         message.seq: (
             message.event.get("actor") in people,
@@ -335,7 +221,7 @@ def test_each_event_names_the_person_it_grants_and_the_table_it_wrote_by_the_uui
         part: sorted((_named(message.event), str((message.event.get("extra") or {}).get("relation"))) for message in _grants_to(captured, person))
         for part, person in tenant.people.items()
     }
-    named = {where: _uuids_named(event) for where, event in events}
+    named = {where: uuids_named(event) for where, event in events}
 
     assert granted == {
         "admin": [(f"project:{tenant.project}", "admin")],
@@ -354,7 +240,7 @@ def test_each_event_is_served_once_and_a_redelivery_is_served_under_its_own_id(c
     keys = Counter(str(row["event"]["id"]) for row in captured.feed)
     commits = {
         table: sorted(
-            ((operation, version) for named, operation, version in map(_commit, captured.feed) if named == table),
+            ((operation, version) for named, operation, version in map(commit_of, captured.feed) if named == table),
             key=lambda commit: (commit[1] is not None, commit[1] or 0),
         )
         for table in (byo_run.raw_table, byo_run.cleaned_table)

@@ -5,9 +5,8 @@ the catalog and GreptimeDB are reached.
 """
 
 import os
-import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 import pyarrow as pa
@@ -17,13 +16,13 @@ from commit_feed import follow, head
 from credentials import Credential, credential
 from liveness import skip_unless_live
 from principals import DEX_CLIENT, DEX_SCOPE
+from telemetry import GREPTIME, RECENT, eventually, spans_of, sql
 from topology import namespace_id
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
 CATALOG = os.environ.get("LANCE_E2E_CATALOG_URL", "")
-GREPTIME = os.environ.get("LANCE_E2E_GREPTIME_URL", "")
 DEX = os.environ.get("LANCE_E2E_DEX", "http://localhost:5556/dex")
 DEX_SECRET = credential(Credential.DEX_SECRET, "lance-catalog-secret")
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
@@ -69,38 +68,9 @@ class _FeedReader:
         self.http.headers.update(auth)
 
 
-def _eventually(fn: Callable[[], Any], *, timeout: float = 60.0, interval: float = 3.0) -> Any:
-    """Ask `fn` until it answers something truthy, else fail with its last answer or error.
-
-    Metrics, traces and logs are exported in batches, so each arrives some seconds after what it describes.
-    """
-    deadline = time.monotonic() + timeout
-    last: Any = None
-    while time.monotonic() < deadline:
-        try:
-            last = fn()
-            if last:
-                return last
-        except Exception as exc:
-            last = exc
-        time.sleep(interval)
-    pytest.fail(f"condition not met within {timeout}s (last={last!r})")
-
-
-#: Every query is bounded by time. Unbounded, a count over a large table runs GreptimeDB out of memory (HTTP 500), and it
-#: would pass on old rows after the collector had stopped.
-_RECENT = "timestamp > now() - INTERVAL '15 minutes'"
-
 #: The opposite question cannot be asked: GreptimeDB answers 500 to a predicate that must match NULL in `trace_id`, which
 #: is indexed.
 _HAS_TRACE = "trace_id IS NOT NULL AND trace_id != ''"
-
-
-def _gt_sql(query: str) -> list[list[Any]]:
-    """Run SQL against GreptimeDB and return the result rows."""
-    r = requests.get(f"{GREPTIME}/v1/sql", params={"db": "public", "sql": query}, timeout=10)
-    r.raise_for_status()
-    return r.json()["output"][0]["records"]["rows"]
 
 
 def _gt_promql_sum(query: str) -> float:
@@ -165,7 +135,7 @@ def test_custom_metric_incremented(pipeline_run: dict[str, Any]) -> None:
         after = _gt_promql_sum(query)
         return after if after > before else None
 
-    assert _eventually(metric_increased) > before
+    assert eventually(metric_increased) > before
 
 
 def test_distributed_trace_spans_catalog_to_the_maintenance_worker(pipeline_run: dict[str, Any]) -> None:
@@ -174,15 +144,14 @@ def test_distributed_trace_spans_catalog_to_the_maintenance_worker(pipeline_run:
     The wait is for those two spans by name. The worker's span is exported when it ends, after the calls it made, so the
     worker already appears in the trace before it.
     """
-    query = f"SELECT DISTINCT service_name, span_name FROM opentelemetry_traces WHERE trace_id = '{pipeline_run['trace_id']}' AND {_RECENT}"
     joined = {("catalog-rows", f"publish {LINEAGE_TOPIC}"), (MAINTENANCE, f"process {LINEAGE_TOPIC}")}
 
     def joined_trace() -> set[tuple[str, str]]:
-        named = {(service, name) for service, name in _gt_sql(query)}
+        named = spans_of(pipeline_run["trace_id"])
         assert joined <= named, f"the trace lacks {sorted(joined - named)}; it holds {sorted(named)}"
         return named
 
-    _eventually(joined_trace)
+    eventually(joined_trace)
 
 
 def test_logs_populated(pipeline_run: dict[str, Any]) -> None:
@@ -194,12 +163,12 @@ def test_logs_populated(pipeline_run: dict[str, Any]) -> None:
     def app_and_infra_logs_present() -> bool | None:
         # A line a service logs inside a request carries a trace id, and a line read from a pod's log file carries none.
         # The second kind is counted by subtraction, since GreptimeDB fails the direct question (`_HAS_TRACE`).
-        app = int(_gt_sql(f"SELECT count(*) FROM opentelemetry_logs WHERE {_RECENT} AND {_HAS_TRACE}")[0][0])
-        total = int(_gt_sql(f"SELECT count(*) FROM opentelemetry_logs WHERE {_RECENT}")[0][0])
+        app = int(sql(f"SELECT count(*) FROM opentelemetry_logs WHERE {RECENT} AND {_HAS_TRACE}")[0][0])
+        total = int(sql(f"SELECT count(*) FROM opentelemetry_logs WHERE {RECENT}")[0][0])
         infra = total - app
         return (app > 0 and infra > 0) or None
 
-    assert _eventually(app_and_infra_logs_present)
+    assert eventually(app_and_infra_logs_present)
 
     # The catalog logs a refused query inside its request, so that line carries this request's trace.
     trace_id = uuid.uuid4().hex
@@ -210,4 +179,4 @@ def test_logs_populated(pipeline_run: dict[str, Any]) -> None:
         timeout=30,
     )
     assert refused.status_code == 404, refused.text
-    _eventually(lambda: int(_gt_sql(f"SELECT count(*) FROM opentelemetry_logs WHERE {_RECENT} AND trace_id = '{trace_id}'")[0][0]) > 0)
+    eventually(lambda: int(sql(f"SELECT count(*) FROM opentelemetry_logs WHERE {RECENT} AND trace_id = '{trace_id}'")[0][0]) > 0)

@@ -412,11 +412,12 @@ mint_service_token
 PYTEST=(env PYTHONPATH=services uv run pytest -v -rs --durations=10 -p no:cacheprovider --require-live)
 failed=()
 
-# E2E_SESSIONS: `all` runs every session on this stack. CI runs `lane` and `phase1` side by side, each on its own stack.
+# E2E_SESSIONS: `all` runs `lane` and `phase1` on this stack. CI runs those two side by side for each push, each on its own
+# stack, and `cleanup` at night.
 SESSIONS="${E2E_SESSIONS:-all}"
 case "$SESSIONS" in
-  all|lane|phase1) ;;
-  *) echo "!! E2E_SESSIONS is '$SESSIONS': all, lane or phase1"; exit 2 ;;
+  all|lane|phase1|cleanup) ;;
+  *) echo "!! E2E_SESSIONS is '$SESSIONS': all, lane, phase1 or cleanup"; exit 2 ;;
 esac
 runs() { [ "$SESSIONS" = all ] || [ "$SESSIONS" = "$1" ]; }
 
@@ -425,8 +426,9 @@ runs() { [ "$SESSIONS" = all ] || [ "$SESSIONS" = "$1" ]; }
 #   nats_auth            `dagger call nats-auth`, which runs a bus in operator mode
 #   rustfs_provisioning  `dagger call rustfs-provisioning`, on a throwaway store
 #   edge                 the Gateway's routes, which this stack does not render
+#   cleanup              the last session
 if runs lane; then
-  "${PYTEST[@]}" tests/e2e-py -m "not phase1 and not nats_auth and not rustfs_provisioning and not edge" \
+  "${PYTEST[@]}" tests/e2e-py -m "not phase1 and not nats_auth and not rustfs_provisioning and not edge and not cleanup" \
     || failed+=("the lane's suites")
 fi
 
@@ -444,6 +446,12 @@ if runs phase1; then
   else
     failed+=("Phase 1's acceptance")
   fi
+fi
+
+# Maintenance's removal of a table's old versions. A superseded version stays readable for fifteen minutes
+# (`vending.ttlSeconds`), and the test waits that out, so `all` leaves it out.
+if [ "$SESSIONS" = cleanup ]; then
+  "${PYTEST[@]}" tests/e2e-py -m cleanup || failed+=("the clean-up")
 fi
 
 if [ "${#failed[@]}" -gt 0 ]; then
