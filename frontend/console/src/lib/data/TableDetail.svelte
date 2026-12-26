@@ -39,7 +39,7 @@
 	import TableHealth from './table-detail/TableHealth.svelte';
 	import TableSettings from './table-detail/TableSettings.svelte';
 	import { branchesIn, tagsIn } from './table-parts.ts';
-	import type { SchemaField } from './table-detail/type-name';
+	import { classifiedColumns, type SchemaField } from './table-detail/type-name';
 	import Fact from '#lib/Fact.svelte';
 	import { figure } from '#lib/plural.ts';
 	import ReadFailed from '#lib/ReadFailed.svelte';
@@ -247,7 +247,7 @@
 					<TableLineage {table} lastWrite={detail.lastWrite} />
 				{/key}
 			{:else if tab === 'connect'}
-				<ConnectSnippets id={table} kind="table" />
+				<ConnectSnippets id={table} kind="table" classified={classifiedColumns(schemaFields)} />
 			{:else if tab === 'access'}
 				{@render access()}
 			{:else}

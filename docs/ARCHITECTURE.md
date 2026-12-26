@@ -67,6 +67,9 @@ vend the tier the caller's grants allow, and a write credential reaches neither 
 2. **Mode B (`ModeBVendor`, `mode_b`).** No credential is vended; the client uses the catalog's server-mediated
    Arrow-IPC endpoints. Backend-agnostic; nothing is delegated.
 
+In either mode the catalog vends no client a credential for a table with a classified column, its owner included: no store
+policy can leave a column out of a file (ADR 0148). Its rows are read and written through the catalog's endpoints.
+
 **Why STS is the right default for a *governed* lakehouse:**
 
 - **Least privilege, per table.** The session policy means a token minted for `acme$silver$features`
@@ -74,7 +77,9 @@ vend the tier the caller's grants allow, and a write credential reaches neither 
   **projected onto the storage layer**, so authorization still holds on the direct-I/O fast path —
   not just at the API.
 - **Short-lived.** Tokens expire in minutes (`expires_at_millis`); a leaked one has a small,
-  bounded blast radius instead of being a standing key.
+  bounded blast radius instead of being a standing key. The store does not ask the catalog, so a token handed out before
+  a grant was taken back works until it expires, at most `vending.ttlSeconds` (900 s, the shortest STS allows); the
+  catalog refuses the next one at once.
 - **No durable secrets on compute.** A client's jobs never hold long-lived storage keys — they
   get a fresh scoped token per table and authenticate to the catalog with **workload identity**.
 - **Direct I/O, no proxy bottleneck.** Bytes flow client ↔ storage (not through the catalog), so

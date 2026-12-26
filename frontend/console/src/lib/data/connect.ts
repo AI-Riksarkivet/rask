@@ -31,8 +31,8 @@ const READS = {
 	warehouse: 'Lists the namespaces of the warehouse',
 } as const satisfies Record<ConnectRequest['kind'], string>;
 
-/** The comment above a snippet. */
-function header({ id, kind, signIn }: ConnectRequest): string {
+/** The comment above a snippet, up to who signs in. */
+function opening({ id, kind, signIn }: ConnectRequest): string {
 	const lines = [
 		`# ${READS[kind]} ${catalogPath(id)} through the lakehouse's catalog, a Lance REST namespace.`,
 	];
@@ -46,14 +46,12 @@ function header({ id, kind, signIn }: ConnectRequest): string {
 				: `# RASK_TOKEN is a bearer from ${signIn.issuer} that the lakehouse accepts.`,
 		);
 	}
-	if (kind === 'table') {
-		lines.push(
-			'# The catalog vends a short-lived storage credential for the table on each open:',
-			'# no storage key is written here.',
-		);
-	}
 	return lines.join('\n');
 }
+
+const VENDED = `
+# The catalog vends a short-lived storage credential for the table on each open:
+# no storage key is written here.`;
 
 /** The namespace client's properties, as a Python dict literal. */
 function properties({ catalogUrl, signIn }: ConnectRequest): string {
@@ -64,11 +62,33 @@ function properties({ catalogUrl, signIn }: ConnectRequest): string {
 	return `{\n        "uri": ${JSON.stringify(catalogUrl)},${auth}\n    }`;
 }
 
+const importsOf = ({ signIn }: ConnectRequest): string => (signIn === null ? '' : 'import os\n\n');
+
+/** Opens the catalog with the client that comes with pylance. */
+const connected = (request: ConnectRequest): string =>
+	`catalog = lance_namespace.connect(\n    "rest",\n    ${properties(request)},\n)\n`;
+
+/** Reads a table's rows through the catalog, which hands nobody the files of one with a classified column. */
+export function rowsSnippet(table: Omit<ConnectRequest, 'kind'>): string {
+	const request: ConnectRequest = { ...table, kind: 'table' };
+	return `${opening(request)}
+# The catalog reads the rows and sends them: no file of the table is opened here.
+${importsOf(request)}import lance_namespace
+import pyarrow as pa
+from lance_namespace import CountTableRowsRequest, QueryTableRequest
+
+${connected(request)}table = ${pyList(request.id.split(DELIMITER))}
+print(catalog.count_table_rows(CountTableRowsRequest(id=table)).count)
+# The first 10 rows. The request needs a \`vector\`: an empty one searches for nothing.
+answer = catalog.query_table(QueryTableRequest(id=table, vector={}, k=10))
+print(pa.ipc.open_file(answer.data).read_all().to_pylist())
+`;
+}
+
 export function connectSnippets(request: ConnectRequest): { pylance: string; lancedb: string } {
 	const segments = request.id.split(DELIMITER);
-	const head = header(request);
-	const imports = request.signIn === null ? '' : 'import os\n\n';
-	const props = properties(request);
+	const head = `${opening(request)}${request.kind === 'table' ? VENDED : ''}`;
+	const imports = importsOf(request);
 	const name = segments.at(-1) ?? '';
 	const parent = pyList(segments.slice(0, -1));
 
@@ -83,14 +103,14 @@ export function connectSnippets(request: ConnectRequest): { pylance: string; lan
 		namespace: 'import lance_namespace\nfrom lance_namespace import ListTablesRequest\n',
 		warehouse: 'import lance_namespace\nfrom lance_namespace import ListNamespacesRequest\n',
 	}[request.kind];
-	const pylance = `${head}\n${imports}${pylanceImports}\ncatalog = lance_namespace.connect(\n    "rest",\n    ${props},\n)\n${pylanceUse}`;
+	const pylance = `${head}\n${imports}${pylanceImports}\n${connected(request)}${pylanceUse}`;
 
 	const lancedbUse = {
 		table: `table = db.open_table(${JSON.stringify(name)}, namespace_path=${parent})\nprint(table.count_rows())\n`,
 		namespace: `print(db.list_tables(namespace_path=${id}).tables)\n`,
 		warehouse: `print(db.list_namespaces(namespace_path=${id}).namespaces)\n`,
 	}[request.kind];
-	const lancedb = `${head}\n${imports}import lancedb\n\ndb = lancedb.connect_namespace(\n    "rest",\n    ${props},\n)\n${lancedbUse}`;
+	const lancedb = `${head}\n${imports}import lancedb\n\ndb = lancedb.connect_namespace(\n    "rest",\n    ${properties(request)},\n)\n${lancedbUse}`;
 
 	return { pylance, lancedb };
 }

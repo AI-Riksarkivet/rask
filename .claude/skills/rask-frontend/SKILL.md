@@ -196,9 +196,12 @@ the console reads a tier: a namespace's layer, where a project wants one, is a l
 LanceDB snippet that reach a table, a namespace or a warehouse through the catalog's Lance REST namespace
 (`lance_namespace.connect("rest", {"uri": <origin>/api/catalog, "headers.Authorization": ...})`), with the bearer read from
 `RASK_TOKEN` and the storage credential the catalog vends on each open; it names the issuer and the audience scope from
-`/config.json` (`auth.issuer`, `auth.scopes`) and holds no secret. Its Copy token button puts the reader's own access token
-on the clipboard and nowhere else (never the page, storage, or the bell: it is no `command`), and the page says that it
-carries all their rights and when it ends. Each snippet was run as written against the dev estate (2026-11-15).
+`/config.json` (`auth.issuer`, `auth.scopes`) and holds no secret. A table with a classified column gets one snippet
+instead (`rowsSnippet`), which reads the rows through `CountTableRows` and `QueryTable`: the catalog vends nobody a
+credential for it (ADR 0148), so code that opens its files fails. The page judges that on main's schema, as `describe`
+answers it; a column classified only on a branch does not show there. The Copy token button puts the reader's own access
+token on the clipboard and nowhere else (never the page, storage, or the bell: it is no `command`), and the page says that
+it carries all their rights and when it ends. Run a changed snippet as written against a real catalog before it ships.
 
 **One navigation, the sidebar, on every page** (ADR 0236). At its top a project switcher
 (`#lib/sidebar/ProjectSwitcher.svelte`, the shell's `sidebarHeader`): the open project, and the projects the reader

@@ -31,6 +31,19 @@ const extensionOf = (field: SchemaField): string | undefined =>
 export const isBlobColumn = (field: SchemaField): boolean =>
 	extensionOf(field) === 'lance.blob.v2' || field.metadata?.['lance-encoding:blob'] === 'true';
 
+/** What the column itself is classified as, such as `pii`. */
+export const classificationOf = (field: SchemaField): string | undefined =>
+	field.metadata?.['rask.classification'];
+
+/** The paths of the classified columns, those inside another included. */
+export function classifiedColumns(fields: readonly SchemaField[], above = ''): string[] {
+	return fields.flatMap((field) => {
+		const path = `${above}${field.name}`;
+		const inside = classifiedColumns(sent(field).fields, `${path}.`);
+		return classificationOf(field) === undefined ? inside : [path, ...inside];
+	});
+}
+
 const SHORT_EXTENSIONS: Readonly<Record<string, string>> = {
 	'lance.json': 'json',
 	'arrow.json': 'json',

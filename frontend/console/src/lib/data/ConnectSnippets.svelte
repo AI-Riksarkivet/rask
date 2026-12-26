@@ -1,5 +1,6 @@
 <script lang="ts">
-	// The Connect tab: a pylance and a LanceDB snippet that open this table, namespace or warehouse.
+	// The Connect tab: a pylance and a LanceDB snippet that open this table, namespace or warehouse, or one that reads the
+	// rows through the catalog where it hands out no file.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import * as CodeBlock from '@ui-kit/core/code-block';
@@ -7,22 +8,34 @@
 	import { auth, expired, renew } from '#lib/auth.svelte.ts';
 	import { shortMoment } from '#lib/moment.ts';
 	import { CATALOG_API } from '#lib/upstreams.ts';
-	import { connectSnippets, type ConnectRequest } from './connect';
+	import { connectSnippets, rowsSnippet, type ConnectRequest } from './connect';
 
-	let { id, kind }: { id: string; kind: ConnectRequest['kind'] } = $props();
+	let {
+		id,
+		kind,
+		classified = [],
+	}: {
+		id: string;
+		kind: ConnectRequest['kind'];
+		/** The table's classified columns. With any, the catalog gives nobody a storage credential for it. */
+		classified?: string[];
+	} = $props();
 
-	const snippets = $derived(
-		connectSnippets({
-			catalogUrl: `${location.origin}${CATALOG_API}`,
-			id,
-			kind,
-			signIn: auth.enabled && auth.issuer ? { issuer: auth.issuer, scopes: auth.scopes } : null,
-		}),
-	);
-	const clients = $derived([
-		{ name: 'pylance', install: 'pylance lance-namespace', code: snippets.pylance },
-		{ name: 'LanceDB', install: 'lancedb', code: snippets.lancedb },
-	]);
+	const request = $derived<ConnectRequest>({
+		catalogUrl: `${location.origin}${CATALOG_API}`,
+		id,
+		kind,
+		signIn: auth.enabled && auth.issuer ? { issuer: auth.issuer, scopes: auth.scopes } : null,
+	});
+	const clients = $derived.by(() => {
+		if (classified.length > 0)
+			return [{ name: 'Python', install: 'pylance lance-namespace', code: rowsSnippet(request) }];
+		const { pylance, lancedb } = connectSnippets(request);
+		return [
+			{ name: 'pylance', install: 'pylance lance-namespace', code: pylance },
+			{ name: 'LanceDB', install: 'lancedb', code: lancedb },
+		];
+	});
 
 	const ending = (expiresAt: number): string =>
 		expiresAt > 0 ? `until ${shortMoment(expiresAt * 1000)}` : 'without an end';
@@ -51,8 +64,19 @@
 
 <section class="flex flex-col gap-4" data-testid="connect">
 	<p class="text-muted-foreground max-w-[78ch] text-sm">
-		Any engine reaches this {kind} through the catalog's Lance REST namespace, signed in as you. Set
-		<code class="font-mono">RASK_TOKEN</code> to your bearer and run one of these.
+		{#if classified.length > 0}
+			The catalog gives nobody the files of this table, because
+			{#if classified.length === 1}
+				its column <code class="font-mono">{classified[0]}</code> is classified.
+			{:else}
+				{classified.length} of its columns are classified.
+			{/if}
+			It reads the rows itself and sends them to whoever may read the table. Set
+			<code class="font-mono">RASK_TOKEN</code> to your bearer and run this.
+		{:else}
+			Any engine reaches this {kind} through the catalog's Lance REST namespace, signed in as you. Set
+			<code class="font-mono">RASK_TOKEN</code> to your bearer and run one of these.
+		{/if}
 	</p>
 	{#if auth.session}
 		<div class="flex flex-col gap-2">

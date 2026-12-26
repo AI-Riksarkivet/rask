@@ -2031,6 +2031,38 @@ test('a missing table reads as one the reader may not see, and is offered no rec
 	await expect(page.getByTestId('read-failed')).toHaveCount(0);
 });
 
+test('a classified column is marked in the schema, and Connect says so and reads the rows through the catalog', async ({
+	page,
+}) => {
+	const field = (name: string, type: unknown, metadata = {}) => ({
+		name,
+		type,
+		nullable: true,
+		metadata,
+	});
+	const ssn = field('ssn', { type: 'utf8' }, { 'rask.classification': 'pii' });
+	const fields = [
+		field('id', { type: 'int64' }),
+		field('person', { type: 'struct', fields: [ssn] }),
+	];
+	await seed(page, {
+		[`POST /v1/table/${TABLE}/describe`]: { ...DESCRIBE, schema: { fields } },
+	});
+	await page.goto('/projects/acme/tables/db1%24t');
+	await page.getByRole('button', { name: 'Fields of person' }).click();
+	const schema = page.getByRole('region', { name: 'Schema' });
+	await expect(schema.locator('tbody tr').nth(2)).toHaveText(/ssn\s*Classified as pii\s*utf8/);
+
+	await page.getByRole('tab', { name: 'connect' }).click();
+	const connect = page.getByTestId('connect');
+	await expect(connect).toContainText('because its column person.ssn is classified.');
+	await expect(connect.getByTestId('connect-python')).toContainText('table = ["db1", "t"]');
+	await expect(connect.getByTestId('connect-python')).toContainText('catalog.query_table(');
+	// The catalog gives no key for such a table, so code that opens its files would fail.
+	await expect(connect).not.toContainText('lance.dataset(');
+	await expect(connect).not.toContainText('open_table(');
+});
+
 test('Connect copies the reader’s own token, says what it carries and when it ends, and shows it nowhere', async ({
 	context,
 	page,

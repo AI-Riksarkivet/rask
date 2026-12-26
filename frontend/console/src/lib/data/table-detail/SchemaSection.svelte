@@ -1,11 +1,12 @@
 <script lang="ts">
 	// A table's columns, read only; `SchemaEditor` changes them. One that holds fields opens into them.
 	import { ChevronRight } from '@lucide/svelte';
+	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
 	import * as Table from '@ui-kit/core/table';
 	import { SvelteSet } from 'svelte/reactivity';
 	import NothingHere from '#lib/NothingHere.svelte';
-	import { nestedFields, type SchemaField } from './type-name';
+	import { classificationOf, nestedFields, type SchemaField } from './type-name';
 	import TypeName from './TypeName.svelte';
 
 	let { fields }: { fields: SchemaField[] } = $props();
@@ -51,6 +52,7 @@
 			<Table.Body>
 				{#each lines as { field, path, depth, holds } (path)}
 					{@const description = field.metadata?.description}
+					{@const classification = classificationOf(field)}
 					<Table.Row>
 						<Table.Cell class="whitespace-normal [overflow-wrap:anywhere]">
 							<div class="flex items-start gap-1" style:padding-left="{depth * 1.25}rem">
@@ -73,6 +75,9 @@
 								{/if}
 								<div>
 									<span class="font-mono">{field.name}</span>
+									{#if classification !== undefined}
+										<Badge variant="outline" class="ml-1.5">Classified as {classification}</Badge>
+									{/if}
 									{#if description}
 										<p class="text-muted-foreground text-sm">{description}</p>
 									{/if}
