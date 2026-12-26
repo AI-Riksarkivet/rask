@@ -44,7 +44,7 @@ tested version of each from `deploy/fixtures/<name>` (each fixture's `fixture.en
 | **The IdP** | An https OIDC issuer; issues tokens with audience `auth.oidc.audience` (`rask-lakehouse`) to the clients it trusts, through `auth.oidc.audienceScope`; registers the console's public client (`console.oidc.clientId`, `rask-console`: PKCE, no secret, redirect `https://<host>/auth/callback`) | `auth.oidc.issuer`, `auth.oidc.idpId`, `auth.oidc.egress` (and `connectors`/`subjectClaims`/`providers` as its shape needs) | deployment.md § Development stand-ins, Dex fixture |
 | **OTLP gateway** | OTLP/HTTP, https; admits a token of `observability.identity.audience` (`rask-otlp`) signed by the cluster's issuer; routes the `lance.audit` instrumentation scope to a store that refuses unauthenticated writes and deletes | `observability.export.endpoint`, `observability.export.egress` | [ADR 0215](../adr/0215-each-service-exports-its-telemetry-to-the-platforms-gateway-as-itself.md); `deploy/fixtures/observability` |
 | **Alert evaluator** | Loads `deploy/alerting/rules.yml` (Prometheus rule-file format) | — | Prove the file with `make alert-rules-check` before loading |
-| **Argo CD** | Can read the chart registry and the platform's git | — | `scripts/gitops_from_empty.sh` pins v3.6.7 for its proof |
+| **Argo CD** | Can read the chart registry and the platform's git | — | the `gitops-from-empty` lane installs v3.6.7 (`.dagger/gitops.go`) |
 
 Verify each by its own procedure before step 2. rask's own reading of each comes in step 7.
 

@@ -12,9 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The core install is the controllers without the API server, the UI or Dex.
-ARGOCD_VERSION="${ARGOCD_VERSION:?the Argo CD release, pinned in .dagger/gitops.go (argoCDVersion), which the Dagger lane passes}"
-ARGOCD_MANIFEST="https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/core-install.yaml"
+ARGOCD_MANIFEST="${ARGOCD_MANIFEST:?a file holding the core-install.yaml of the Argo CD release that .dagger/gitops.go pins}"
 
 RELEASE=rask
 TIMEOUT="${TIMEOUT:-900s}"
@@ -341,15 +339,11 @@ EOF
 kubectl -n "$REPO_NAMESPACE" rollout status deploy/rask-charts --timeout=300s
 kubectl get --raw "/api/v1/namespaces/$REPO_NAMESPACE/services/rask-charts:80/proxy/index.yaml" | grep -E '^\s+version:|^\s+- http'
 
-echo "==> Argo CD $ARGOCD_VERSION, pinned"
-MANIFEST="$(mktemp)"
-curl -fsSL -o "$MANIFEST" "$ARGOCD_MANIFEST"
-echo "manifest sha256=$(sha256sum "$MANIFEST" | cut -d' ' -f1) bytes=$(wc -c <"$MANIFEST")"
-grep -E '^kind:' "$MANIFEST" | sort | uniq -c
-grep -E '^\s+image:' "$MANIFEST" | sort -u || true
+echo "==> Argo CD"
+grep -E '^\s+image:' "$ARGOCD_MANIFEST" | sort -u || true
 kubectl create namespace argocd
 # Server-side, because the CRDs are too large for the annotation a client-side apply writes.
-kubectl -n argocd apply --server-side --force-conflicts -f "$MANIFEST" >/dev/null
+kubectl -n argocd apply --server-side --force-conflicts -f "$ARGOCD_MANIFEST" >/dev/null
 kubectl -n argocd patch configmap argocd-cm --type merge --patch-file deploy/argocd/lakehouse-health.yaml
 for w in $(kubectl -n argocd get deploy,statefulset -o name); do kubectl -n argocd rollout status "$w" --timeout=300s; done
 
